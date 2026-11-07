@@ -1,0 +1,59 @@
+import { isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+
+import {
+  applyTheme,
+  DARK_QUERY,
+  readPreference,
+  resolveTheme,
+  writePreference,
+  type ResolvedTheme,
+  type ThemePreference,
+} from '../lib/theme';
+
+function subscribeSystemTheme(onChange: () => void): () => void {
+  const query = window.matchMedia(DARK_QUERY);
+  query.addEventListener('change', onChange);
+  return () => {
+    query.removeEventListener('change', onChange);
+  };
+}
+
+function systemPrefersDark(): boolean {
+  return window.matchMedia(DARK_QUERY).matches;
+}
+
+export interface ThemeController {
+  preference: ThemePreference;
+  resolved: ResolvedTheme;
+  setPreference: (preference: ThemePreference) => void;
+}
+
+/** 只在 App 根部调用一次；子页面通过 props 拿到返回值。 */
+export function useTheme(): ThemeController {
+  const [preference, setPreferenceState] = useState(readPreference);
+  const systemDark = useSyncExternalStore(subscribeSystemTheme, systemPrefersDark);
+  const resolved = resolveTheme(preference, systemDark);
+
+  useEffect(() => {
+    applyTheme(resolved);
+  }, [resolved]);
+
+  // 原生标题栏默认跟随系统；用户强制浅色/深色时同步过去，否则会出现深色界面配浅色标题栏
+  useEffect(() => {
+    if (!isTauri()) return;
+    getCurrentWindow()
+      .setTheme(preference === 'system' ? null : preference)
+      .catch((error: unknown) => {
+        console.warn('同步窗口主题失败', error);
+      });
+  }, [preference]);
+
+  const setPreference = useCallback((next: ThemePreference) => {
+    setPreferenceState(next);
+    writePreference(next);
+  }, []);
+
+  return { preference, resolved, setPreference };
+}

@@ -1,0 +1,13 @@
+[package]
+name = "fluxgate-svc"
+description = "FluxGate 提权服务：以 SYSTEM 身份启停 mihomo 内核并净化配置"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+svc-proto.workspace = true
+
+[lints]
+workspace = true

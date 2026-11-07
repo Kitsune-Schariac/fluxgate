@@ -1,0 +1,99 @@
+@import 'tailwindcss';
+
+/* 主题由 <html data-theme="light|dark"> 决定（见 src/lib/theme.ts）。
+   dark: 变体绑定到 data-theme 而不是媒体查询，这样「浅色 / 深色 / 跟随系统」三种偏好都能生效 */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/* 颜色令牌：一个主色（青绿）+ 中性色。组件里只用这些语义色，不直接写色值 */
+:root {
+  --canvas: #f6f7f7;
+  --surface: #ffffff;
+  --surface-2: #eef1f0;
+  --line: #dfe4e3;
+  --fg: #17201f;
+  --fg-muted: #56625f;
+  --accent: #0f766e;
+  --accent-fg: #ffffff;
+  --accent-soft: #e3f2ef;
+  --danger: #b42318;
+  color-scheme: light;
+}
+
+/* 首帧兜底：JS 写入 data-theme 之前按系统偏好着色，避免深色系统下闪白 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --canvas: #0f1413;
+    --surface: #161c1b;
+    --surface-2: #1e2625;
+    --line: #2b3534;
+    --fg: #e5ebe9;
+    --fg-muted: #98a6a3;
+    --accent: #2dd4bf;
+    --accent-fg: #042f2e;
+    --accent-soft: #123330;
+    --danger: #f97066;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] {
+  --canvas: #0f1413;
+  --surface: #161c1b;
+  --surface-2: #1e2625;
+  --line: #2b3534;
+  --fg: #e5ebe9;
+  --fg-muted: #98a6a3;
+  --accent: #2dd4bf;
+  --accent-fg: #042f2e;
+  --accent-soft: #123330;
+  --danger: #f97066;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --font-sans:
+    'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC',
+    sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 桌面应用：界面文字默认不可选中，避免拖动时误选；需要复制的内容（路径等）单独加 select-text */
+#root {
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

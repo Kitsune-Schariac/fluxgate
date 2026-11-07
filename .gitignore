@@ -16,3 +16,12 @@ desktop.ini
 .vscode/
 .idea/
 *.log
+
+# 构建产物
+/target/
+/dist/
+node_modules/
+/src-tauri/gen/
+
+# 内置的 mihomo 内核与 geo 数据在构建时拉取，不提交（父任务 design.md §9）
+/resources/

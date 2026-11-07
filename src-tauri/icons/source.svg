@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="224" fill="#0f766e"/>
+  <!-- 两根门柱 + 门楣：「Gate」 -->
+  <path d="M232 300h560v96H232z" fill="#ecfdf5"/>
+  <path d="M296 396h96v380h-96zM632 396h96v380h-96z" fill="#ecfdf5"/>
+  <!-- 穿门而过的流线：「Flux」 -->
+  <path d="M168 620c120-110 240-110 344 0s224 110 344 0" fill="none" stroke="#5eead4" stroke-width="64" stroke-linecap="round"/>
+</svg>
