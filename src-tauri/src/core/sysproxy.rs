@@ -20,6 +20,7 @@ pub fn ours(port: u16) -> ProxySnapshot {
         server: Some(format!("127.0.0.1:{port}")),
         bypass: Some(BYPASS.into()),
         autoconfig_url: None,
+        raw: Vec::new(),
     }
 }
 
@@ -46,7 +47,11 @@ pub fn restore_decision(current: &ProxySnapshot, port: u16) -> Restore {
 pub fn enable(existing_backup: Option<ProxySnapshot>, port: u16) -> std::io::Result<ProxySnapshot> {
     let backup = match existing_backup {
         Some(b) => b,
-        None => win32::query_proxy()?,
+        None => {
+            let mut b = win32::query_proxy()?;
+            b.raw = win32::read_raw_connections()?;
+            b
+        }
     };
     win32::set_proxy(&ours(port))?;
     tracing::info!(port, "已开启系统代理");
@@ -58,8 +63,12 @@ pub fn restore(backup: &ProxySnapshot, port: u16) -> std::io::Result<()> {
     let current = win32::query_proxy()?;
     match restore_decision(&current, port) {
         Restore::WriteBackup => {
+            // 先走 API 让 WinINet 内存状态落到原设置，再按原始字节覆盖注册表，消除字符串转码带来的差异
             win32::set_proxy(backup)?;
-            tracing::info!("已恢复原系统代理设置");
+            if !backup.raw.is_empty() {
+                win32::write_raw_connections(&backup.raw)?;
+            }
+            tracing::info!(raw_values = backup.raw.len(), "已恢复原系统代理设置");
         }
         Restore::KeepCurrent => {
             tracing::info!("系统代理已被用户修改，保留当前设置");
@@ -79,6 +88,10 @@ mod tests {
             server: Some("127.0.0.1:7890".into()),
             bypass: Some("*.zhihu.com;<local>".into()),
             autoconfig_url: Some("file://C:/x/proxy.pac".into()),
+            raw: vec![win32::RawRegValue {
+                name: "DefaultConnectionSettings".into(),
+                hex: "46000000be10".into(),
+            }],
         }
     }
 
@@ -112,6 +125,23 @@ mod tests {
             ..ours(17890)
         };
         assert_eq!(restore_decision(&off, 17890), Restore::KeepCurrent);
+    }
+
+    #[test]
+    fn hex_round_trips_and_rejects_garbage() {
+        let bytes = [0u8, 0x46, 0xbe, 0xff];
+        assert_eq!(win32::to_hex(&bytes), "0046beff");
+        assert_eq!(win32::from_hex("0046beff").as_deref(), Some(&bytes[..]));
+        assert_eq!(win32::from_hex("abc"), None);
+        assert_eq!(win32::from_hex("zz"), None);
+    }
+
+    #[test]
+    fn old_backup_without_raw_field_still_loads() {
+        // 本字段加入前存下的备份（只有四项字符串）也要能读出来并恢复
+        let old = r#"{"flags":3,"server":"127.0.0.1:7890","bypass":null,"autoconfig_url":null}"#;
+        let b: ProxySnapshot = serde_json::from_str(old).expect("parse");
+        assert!(b.raw.is_empty());
     }
 
     #[test]
