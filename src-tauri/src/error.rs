@@ -15,6 +15,10 @@ pub enum AppError {
     #[error("数据库版本 v{found} 高于本程序支持的 v{supported}，请升级 FluxGate 后再打开")]
     SchemaTooNew { found: u32, supported: u32 },
 
+    /// 内核 / 服务相关的失败，消息已经是面向用户的完整句子
+    #[error("{0}")]
+    Core(String),
+
     #[error("内部错误：{0}")]
     Internal(String),
 }

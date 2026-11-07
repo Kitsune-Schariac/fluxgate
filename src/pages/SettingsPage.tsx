@@ -1,7 +1,8 @@
-import { Monitor, Moon, Sun, type LucideIcon } from 'lucide-react';
+import { Monitor, Moon, Sun } from 'lucide-react';
 
 import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
+import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
 import { useAutostart } from '../hooks/useAutostart';
 import type { ThemeController } from '../hooks/useTheme';
@@ -12,7 +13,7 @@ interface SettingsPageProps {
   theme: ThemeController;
 }
 
-const THEME_OPTIONS: { value: ThemePreference; label: string; icon: LucideIcon }[] = [
+const THEME_OPTIONS: readonly SegmentOption<ThemePreference>[] = [
   { value: 'system', label: '跟随系统', icon: Monitor },
   { value: 'light', label: '浅色', icon: Sun },
   { value: 'dark', label: '深色', icon: Moon },
@@ -30,36 +31,12 @@ export function SettingsPage({ summary, theme }: SettingsPageProps) {
             <span id="theme-label" className="text-sm">
               主题
             </span>
-            <div
-              role="radiogroup"
-              aria-labelledby="theme-label"
-              className="inline-flex rounded-md border border-line bg-surface-2 p-0.5"
-            >
-              {THEME_OPTIONS.map(({ value, label, icon: Icon }) => {
-                const selected = theme.preference === value;
-                return (
-                  <button
-                    key={value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => {
-                      theme.setPreference(value);
-                    }}
-                    className={[
-                      'flex h-7 items-center gap-1.5 rounded px-3 text-sm outline-none',
-                      'focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
-                      selected
-                        ? 'bg-surface font-medium text-fg shadow-sm'
-                        : 'text-fg-muted hover:text-fg',
-                    ].join(' ')}
-                  >
-                    <Icon aria-hidden size={15} />
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              labelledBy="theme-label"
+              options={THEME_OPTIONS}
+              value={theme.preference}
+              onChange={theme.setPreference}
+            />
           </div>
         </Panel>
         <Panel title="启动">

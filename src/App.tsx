@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { useTheme, type ThemeController } from './hooks/useTheme';
 import { NAV_ITEMS, type NavItem, type PageId } from './navigation';
+import { LogsPage } from './pages/LogsPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -31,12 +32,13 @@ function renderPage(item: NavItem, theme: ThemeController) {
       return <OverviewPage summary={item.summary} />;
     case 'settings':
       return <SettingsPage summary={item.summary} theme={theme} />;
+    case 'logs':
+      return <LogsPage summary={item.summary} />;
     case 'subscriptions':
     case 'orchestration':
     case 'rules':
     case 'connections':
     case 'stats':
-    case 'logs':
       return <PlaceholderPage title={item.label} summary={item.summary} />;
   }
 }

@@ -1,9 +1,12 @@
 //! 暴露给前端的 Tauri 命令。返回值字段用 camelCase，与前端 `src/lib/ipc.ts` 的类型一一对应。
 
+use std::sync::Arc;
+
 use serde::Serialize;
 use tauri::State;
 
 use crate::AppState;
+use crate::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use crate::db;
 use crate::error::{AppError, AppResult};
 
@@ -29,4 +32,33 @@ pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
         // 读库里的真实值而不是常量，界面上看到的就是迁移后的实际结果
         schema_version: db::schema_version(&conn)?,
     })
+}
+
+#[tauri::command]
+pub async fn get_core_status(core: State<'_, Arc<CoreManager>>) -> AppResult<CoreStatus> {
+    Ok(core.status().await)
+}
+
+#[tauri::command]
+pub async fn update_core_settings(
+    core: State<'_, Arc<CoreManager>>,
+    patch: SettingsPatch,
+) -> AppResult<CoreStatus> {
+    core.update_settings(patch).await.map_err(AppError::Core)
+}
+
+#[tauri::command]
+pub async fn restart_core(core: State<'_, Arc<CoreManager>>) -> AppResult<()> {
+    core.restart().await.map_err(AppError::Core)
+}
+
+/// 日志页打开时订阅，日志以 `core-log` 事件推送；离开页面或窗口销毁时停止。
+#[tauri::command]
+pub fn start_core_logs(core: State<'_, Arc<CoreManager>>, level: LogLevel) {
+    core.start_logs(level);
+}
+
+#[tauri::command]
+pub fn stop_core_logs(core: State<'_, Arc<CoreManager>>) {
+    core.stop_logs();
 }

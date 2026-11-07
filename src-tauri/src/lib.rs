@@ -5,19 +5,22 @@
 //! 只有托盘菜单的「退出」才真正退出。
 
 mod commands;
+mod core;
 mod db;
 mod error;
 mod logging;
+mod win32;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
+use crate::core::{CoreManager, Mode, SettingsPatch, TrayItems};
 use crate::error::{AppError, AppResult};
 
 /// 与 tauri.conf.json 里窗口配置的 label 保持一致。
@@ -53,7 +56,10 @@ pub fn run() {
             })?;
             app.manage(state);
 
-            build_tray(app.handle())?;
+            let core = CoreManager::new(app.handle().clone());
+            app.manage(Arc::clone(&core));
+            build_tray(app.handle(), &core)?;
+            core.spawn();
 
             let launched_by_autostart = std::env::args().any(|arg| arg == AUTOSTART_ARG);
             if !launched_by_autostart {
@@ -61,19 +67,33 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::get_app_info])
+        .on_window_event(|window, event| {
+            // 日志订阅只服务于窗口；窗口销毁后不再占用内核 WebSocket
+            if let WindowEvent::Destroyed = event {
+                window.app_handle().state::<Arc<CoreManager>>().stop_logs();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_app_info,
+            commands::get_core_status,
+            commands::update_core_settings,
+            commands::restart_core,
+            commands::start_core_logs,
+            commands::stop_core_logs,
+        ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");
 
-    app.run(|_app, event| {
+    app.run(|app, event| match event {
         // 最后一个窗口关闭时 Tauri 会发出 code 为 None 的退出请求，这里拦下以保持托盘常驻；
         // 托盘「退出」调用 app.exit(0) 时 code 为 Some(0)，放行
-        if let RunEvent::ExitRequested {
+        RunEvent::ExitRequested {
             code: None, api, ..
-        } = event
-        {
-            api.prevent_exit();
-        }
+        } => api.prevent_exit(),
+        // 真正退出前把系统代理还给用户。降级模式的服务与内核在 Job 里，随进程退出自动结束；
+        // 服务模式下内核继续运行（父任务 design.md §10）
+        RunEvent::Exit => app.state::<Arc<CoreManager>>().on_exit(),
+        _ => {}
     });
 }
 
@@ -88,10 +108,42 @@ fn init_state(data_dir: PathBuf) -> AppResult<AppState> {
     })
 }
 
-fn build_tray(app: &AppHandle) -> AppResult<()> {
+fn build_tray(app: &AppHandle, core: &Arc<CoreManager>) -> AppResult<()> {
     let open = MenuItem::with_id(app, "open", "打开主界面", true, None::<&str>)?;
+    // 勾选状态的真实来源是内核设置，这里的初始值只是占位，CoreManager 首次推送状态时会刷新
+    let tun = CheckMenuItem::with_id(app, "tun", "TUN 模式", false, false, None::<&str>)?;
+    let modes = [Mode::Rule, Mode::Global, Mode::Direct]
+        .into_iter()
+        .map(|m| {
+            CheckMenuItem::with_id(
+                app,
+                mode_menu_id(m),
+                m.label(),
+                true,
+                m == Mode::Rule,
+                None::<&str>,
+            )
+            .map(|item| (m, item))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mode_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = modes
+        .iter()
+        .map(|(_, item)| item as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
+    let mode_menu = Submenu::with_items(app, "出站模式", true, &mode_refs)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &PredefinedMenuItem::separator(app)?,
+            &tun,
+            &mode_menu,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
+    core.set_tray(TrayItems { tun, modes });
     let icon = app
         .default_window_icon()
         .cloned()
@@ -109,7 +161,21 @@ fn build_tray(app: &AppHandle) -> AppResult<()> {
                 tracing::info!("用户从托盘退出");
                 app.exit(0);
             }
-            _ => {}
+            "tun" => tray_update(app, |s| SettingsPatch {
+                tun: Some(!s.tun),
+                ..SettingsPatch::default()
+            }),
+            id => {
+                if let Some(mode) = [Mode::Rule, Mode::Global, Mode::Direct]
+                    .into_iter()
+                    .find(|m| mode_menu_id(*m) == id)
+                {
+                    tray_update(app, move |_| SettingsPatch {
+                        mode: Some(mode),
+                        ..SettingsPatch::default()
+                    });
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -123,6 +189,29 @@ fn build_tray(app: &AppHandle) -> AppResult<()> {
         })
         .build(app)?;
     Ok(())
+}
+
+fn mode_menu_id(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Rule => "mode:rule",
+        Mode::Global => "mode:global",
+        Mode::Direct => "mode:direct",
+    }
+}
+
+/// 托盘发起的设置修改。失败时强制刷新托盘，把被原生控件自动翻转的勾选状态拉回来。
+fn tray_update(
+    app: &AppHandle,
+    make: impl FnOnce(&core::CoreSettings) -> SettingsPatch + Send + 'static,
+) {
+    let core = Arc::clone(&app.state::<Arc<CoreManager>>());
+    tauri::async_runtime::spawn(async move {
+        let patch = make(&core.status().await.settings);
+        if let Err(e) = core.update_settings(patch).await {
+            tracing::warn!(error = %e, "托盘操作失败");
+            core.publish(true).await;
+        }
+    });
 }
 
 /// 窗口在就前置，不在（关窗后已销毁）就按 tauri.conf.json 的配置重建。

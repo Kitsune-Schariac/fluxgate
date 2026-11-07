@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::{AppError, AppResult};
 
@@ -55,6 +55,41 @@ pub fn migrate(conn: &mut Connection) -> AppResult<u32> {
         tracing::info!(version = next, "数据库迁移完成");
     }
     Ok(SCHEMA_VERSION)
+}
+
+/// 读取 `settings` 表中以 JSON 保存的值。键不存在返回 None；值损坏（手改过、旧版本格式）按不存在处理并记日志，
+/// 让调用方回退到默认值，而不是让整个功能起不来。
+pub fn get_setting<T: serde::de::DeserializeOwned>(
+    conn: &Connection,
+    key: &str,
+) -> AppResult<Option<T>> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(raw.and_then(|s| match serde_json::from_str(&s) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            tracing::warn!(key, error = %e, "设置值无法解析，按默认值处理");
+            None
+        }
+    }))
+}
+
+pub fn set_setting<T: serde::Serialize>(conn: &Connection, key: &str, value: &T) -> AppResult<()> {
+    let json = serde_json::to_string(value).map_err(|e| AppError::Internal(e.to_string()))?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, json.as_str()],
+    )?;
+    Ok(())
+}
+
+pub fn delete_setting(conn: &Connection, key: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+    Ok(())
 }
 
 pub fn schema_version(conn: &Connection) -> AppResult<u32> {
@@ -110,6 +145,31 @@ mod tests {
             })
             .expect("select");
         assert_eq!(value, "v");
+    }
+
+    #[test]
+    fn settings_round_trip_overwrite_and_delete() {
+        let mut conn = Connection::open_in_memory().expect("memory db");
+        migrate(&mut conn).expect("migrate");
+
+        assert_eq!(get_setting::<u32>(&conn, "k").expect("get"), None);
+        set_setting(&conn, "k", &1u32).expect("set");
+        set_setting(&conn, "k", &2u32).expect("overwrite");
+        assert_eq!(get_setting::<u32>(&conn, "k").expect("get"), Some(2));
+        delete_setting(&conn, "k").expect("delete");
+        assert_eq!(get_setting::<u32>(&conn, "k").expect("get"), None);
+    }
+
+    #[test]
+    fn corrupt_setting_reads_as_missing() {
+        let mut conn = Connection::open_in_memory().expect("memory db");
+        migrate(&mut conn).expect("migrate");
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('k', 'not json')",
+            [],
+        )
+        .expect("insert");
+        assert_eq!(get_setting::<u32>(&conn, "k").expect("get"), None);
     }
 
     #[test]

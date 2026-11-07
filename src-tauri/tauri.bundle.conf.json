@@ -1,0 +1,17 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "mainBinaryName": "FluxGate",
+  "bundle": {
+    "externalBin": ["binaries/fluxgate-svc"],
+    "resources": {
+      "../resources/mihomo.exe": "resources/mihomo.exe",
+      "../resources/geosite.dat": "resources/geosite.dat",
+      "../resources/country.mmdb": "resources/country.mmdb"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    }
+  }
+}

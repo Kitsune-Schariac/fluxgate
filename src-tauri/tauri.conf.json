@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.fluxgate.desktop",
   "build": {
-    "beforeDevCommand": "pnpm dev",
+    "beforeDevCommand": "cargo build -p fluxgate-svc && pnpm dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "pnpm build",
     "frontendDist": "../dist"

@@ -3,9 +3,27 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
+import { updateCoreSettings, type CoreStatus } from './lib/ipc';
+
+// 降级模式：服务未安装，TUN 不可用
+const userModeStatus: CoreStatus = {
+  backend: 'user',
+  core: { state: 'running', pid: 4242 },
+  settings: { mode: 'rule', tun: false, allowLan: false, mixedPort: 17890, systemProxy: false },
+  tunAvailable: false,
+  error: null,
+};
 
 vi.mock('./lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./lib/ipc')>()),
+  getCoreStatus: vi.fn(() => Promise.resolve(userModeStatus)),
+  onCoreStatus: vi.fn(() => Promise.resolve(() => undefined)),
+  updateCoreSettings: vi.fn((patch: object) =>
+    Promise.resolve({ ...userModeStatus, settings: { ...userModeStatus.settings, ...patch } }),
+  ),
+  onCoreLog: vi.fn(() => Promise.resolve(() => undefined)),
+  startCoreLogs: vi.fn(() => Promise.resolve()),
+  stopCoreLogs: vi.fn(() => Promise.resolve()),
   getAppInfo: vi.fn(() =>
     Promise.resolve({
       version: '0.1.0',
@@ -56,5 +74,26 @@ describe('App shell', () => {
     expect(document.documentElement.dataset.theme).toBe('dark');
     expect(screen.getByRole('radio', { name: '深色' }).getAttribute('aria-checked')).toBe('true');
     expect(localStorage.getItem('fluxgate.theme')).toBe('dark');
+  });
+
+  it('shows degraded mode and disables TUN with a reason', async () => {
+    render(<App />);
+
+    expect(await screen.findByText('降级模式（未安装服务，以当前用户权限运行）')).toBeDefined();
+    expect(screen.getByText('PID 4242')).toBeDefined();
+    const tun = screen.getByRole('switch', { name: 'TUN 模式' });
+    expect((tun as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('未安装 FluxGate 服务，TUN 模式不可用')).toBeDefined();
+  });
+
+  it('sends only the changed setting and reflects the backend result', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const proxy = await screen.findByRole('switch', { name: '系统代理' });
+
+    await user.click(proxy);
+
+    expect(vi.mocked(updateCoreSettings)).toHaveBeenCalledWith({ systemProxy: true });
+    expect(screen.getByRole('switch', { name: '系统代理' }).getAttribute('aria-checked')).toBe('true');
   });
 });

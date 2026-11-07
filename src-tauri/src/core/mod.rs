@@ -1,0 +1,533 @@
+//! 内核运行时管理（本任务 design.md §1、§4）。
+//!
+//! 连接顺序：先找 SYSTEM 服务（系统管道），找不到就以用户权限拉起同一个 fluxgate-svc（降级模式，TUN 不可用）。
+//! 之后每 2 秒 ping 一次同步内核状态；状态变化时推送 `core-status` 事件并刷新托盘。
+//! 所有设置改动都走「保存设置 → 重新生成配置 → apply_config 热重载」这一条路径：
+//! 内核被服务自动拉起时用的是服务端保存的配置，只改运行时状态（PATCH）的话，崩溃一次设置就丢了。
+
+pub mod api;
+pub mod config;
+pub mod svc_client;
+pub mod sysproxy;
+
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use svc_proto::{CoreState, PROTOCOL_VERSION, Request, Response, ServiceMode};
+use tauri::menu::CheckMenuItem;
+use tauri::{AppHandle, Emitter, Manager, Wry};
+use tokio::sync::Mutex;
+
+pub use api::LogLevel;
+pub use config::{CoreSettings, Mode};
+
+use crate::AppState;
+use crate::db;
+use crate::win32::ProxySnapshot;
+
+const SETTINGS_KEY: &str = "core.settings";
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const QUICK: Duration = Duration::from_secs(5);
+/// apply_config 会触发内核热重载（加载 geo 规则约 100ms），留足余量
+const SLOW: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    /// SYSTEM 服务，TUN 可用
+    Service,
+    /// 降级模式（服务未安装），TUN 不可用
+    User,
+    /// 两种方式都连不上
+    Unavailable,
+}
+
+/// 推给前端的内核状态。与 svc_proto::CoreState 一一对应，只是字段改成 camelCase。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum CoreView {
+    Stopped,
+    Running { pid: u32 },
+    Restarting { attempt: u32, delay_ms: u64 },
+    Faulted { reason: String },
+}
+
+impl From<&CoreState> for CoreView {
+    fn from(s: &CoreState) -> Self {
+        match s {
+            CoreState::Stopped => CoreView::Stopped,
+            CoreState::Running { pid } => CoreView::Running { pid: *pid },
+            CoreState::Restarting { attempt, delay_ms } => CoreView::Restarting {
+                attempt: *attempt,
+                delay_ms: *delay_ms,
+            },
+            CoreState::Faulted { reason } => CoreView::Faulted {
+                reason: reason.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreStatus {
+    pub backend: Backend,
+    pub core: CoreView,
+    pub settings: CoreSettings,
+    pub tun_available: bool,
+    /// 连接服务或启动内核时最近一次的错误，成功后清空
+    pub error: Option<String>,
+}
+
+/// 前端可改的设置项。端口暂不开放修改（父任务 implement.md：开发期固定隔离端口 17890）。
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPatch {
+    pub mode: Option<Mode>,
+    pub tun: Option<bool>,
+    pub allow_lan: Option<bool>,
+    pub system_proxy: Option<bool>,
+}
+
+pub struct TrayItems {
+    pub tun: CheckMenuItem<Wry>,
+    pub modes: Vec<(Mode, CheckMenuItem<Wry>)>,
+}
+
+struct Conn {
+    mode: ServiceMode,
+    pipe: String,
+}
+
+struct Inner {
+    conn: Option<Conn>,
+    user_svc: Option<svc_client::UserService>,
+    core: CoreState,
+    endpoint: Option<api::Endpoint>,
+    /// endpoint 对应的内核 PID。PID 变了（手动重启）就要重新取 secret
+    endpoint_pid: Option<u32>,
+    settings: CoreSettings,
+    error: Option<String>,
+}
+
+pub struct CoreManager {
+    app: AppHandle,
+    inner: Mutex<Inner>,
+    last_status: StdMutex<Option<CoreStatus>>,
+    tray: StdMutex<Option<TrayItems>>,
+    logs_task: StdMutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+}
+
+impl CoreManager {
+    pub fn new(app: AppHandle) -> Arc<Self> {
+        let settings = with_db(&app, |conn| {
+            db::get_setting::<CoreSettings>(conn, SETTINGS_KEY)
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+        Arc::new(Self {
+            app,
+            inner: Mutex::new(Inner {
+                conn: None,
+                user_svc: None,
+                core: CoreState::Stopped,
+                endpoint: None,
+                endpoint_pid: None,
+                settings,
+                error: None,
+            }),
+            last_status: StdMutex::new(None),
+            tray: StdMutex::new(None),
+            logs_task: StdMutex::new(None),
+        })
+    }
+
+    /// 启动后台轮询。先处理上次异常退出遗留的系统代理，再开始连接服务。
+    pub fn spawn(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            me.recover_sysproxy().await;
+            loop {
+                me.tick().await;
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+        });
+    }
+
+    pub fn set_tray(&self, items: TrayItems) {
+        if let Ok(mut t) = self.tray.lock() {
+            *t = Some(items);
+        }
+    }
+
+    pub async fn status(&self) -> CoreStatus {
+        status_of(&*self.inner.lock().await)
+    }
+
+    async fn tick(&self) {
+        {
+            let mut inner = self.inner.lock().await;
+            if let Err(e) = self.sync(&mut inner).await {
+                if inner.error.as_deref() != Some(e.as_str()) {
+                    tracing::warn!(error = %e, "内核状态同步失败");
+                }
+                inner.error = Some(e);
+            }
+        }
+        self.publish(false).await;
+    }
+
+    async fn sync(&self, inner: &mut Inner) -> Result<(), String> {
+        if let Some(svc) = inner.user_svc.as_mut()
+            && !svc.is_alive()
+        {
+            tracing::warn!("降级模式服务进程已退出，重新连接");
+            inner.user_svc = None;
+            inner.conn = None;
+        }
+        if inner.conn.is_none() {
+            self.connect(inner).await?;
+        }
+        let Some(conn) = inner.conn.as_ref() else {
+            return Err("未连接服务".into());
+        };
+        let pipe = conn.pipe.clone();
+
+        match svc_client::request(&pipe, &Request::Ping, QUICK).await {
+            Ok(Response::Pong { core, .. }) => inner.core = core,
+            Ok(other) => return Err(format!("服务返回了意外的响应：{other:?}")),
+            Err(e) => {
+                inner.conn = None;
+                inner.user_svc = None;
+                inner.endpoint = None;
+                inner.endpoint_pid = None;
+                inner.core = CoreState::Stopped;
+                return Err(format!("与服务的连接中断：{e}"));
+            }
+        }
+
+        match inner.core {
+            CoreState::Running { pid } if inner.endpoint_pid != Some(pid) => {
+                match svc_client::request(&pipe, &Request::CoreEndpoint, QUICK).await? {
+                    Response::Endpoint { port, secret } => {
+                        inner.endpoint = Some(api::Endpoint { port, secret });
+                        inner.endpoint_pid = Some(pid);
+                    }
+                    Response::Error { message } => return Err(message),
+                    other => return Err(format!("服务返回了意外的响应：{other:?}")),
+                }
+            }
+            // 服务重启过（例如 SCM 拉起）或首次连接：内核没在跑就把它拉起来。
+            // Faulted 不自动拉起，等用户在界面上点「重启内核」
+            CoreState::Stopped => {
+                self.push_config(inner).await?;
+                svc_client::call(&pipe, &Request::StartCore, SLOW).await?;
+            }
+            _ => {}
+        }
+        inner.error = None;
+        Ok(())
+    }
+
+    async fn connect(&self, inner: &mut Inner) -> Result<(), String> {
+        match svc_client::request(svc_proto::PIPE_NAME, &Request::Ping, QUICK).await {
+            Ok(Response::Pong {
+                protocol_version, ..
+            }) if protocol_version == PROTOCOL_VERSION => {
+                tracing::info!("已连接 FluxGate 服务");
+                inner.conn = Some(Conn {
+                    mode: ServiceMode::System,
+                    pipe: svc_proto::PIPE_NAME.into(),
+                });
+                return Ok(());
+            }
+            Ok(Response::Pong {
+                protocol_version, ..
+            }) => {
+                tracing::warn!(
+                    service = protocol_version,
+                    app = PROTOCOL_VERSION,
+                    "服务协议版本不匹配，改用降级模式"
+                );
+            }
+            Ok(Response::Error { message }) => {
+                tracing::warn!(%message, "服务拒绝连接，改用降级模式");
+            }
+            _ => {}
+        }
+
+        let svc = svc_client::UserService::spawn()?;
+        let user = std::env::var("USERNAME").unwrap_or_else(|_| "unknown".into());
+        let pipe = svc_proto::user_pipe_name(&user);
+        // 子进程创建管道需要一点时间，最多等 5 秒
+        let mut last_err = String::new();
+        for _ in 0..50 {
+            match svc_client::request(&pipe, &Request::Ping, QUICK).await {
+                Ok(Response::Pong { .. }) => {
+                    inner.user_svc = Some(svc);
+                    inner.conn = Some(Conn {
+                        mode: ServiceMode::User,
+                        pipe,
+                    });
+                    tracing::info!("降级模式就绪（用户权限，TUN 不可用）");
+                    return Ok(());
+                }
+                Ok(Response::Error { message }) => return Err(message),
+                Ok(_) => {}
+                Err(e) => last_err = e,
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err(format!("降级模式服务未就绪：{last_err}"))
+    }
+
+    fn tun_allowed(inner: &Inner) -> bool {
+        inner
+            .conn
+            .as_ref()
+            .is_some_and(|c| c.mode == ServiceMode::System)
+    }
+
+    async fn push_config(&self, inner: &Inner) -> Result<(), String> {
+        let conn = inner.conn.as_ref().ok_or("未连接服务")?;
+        let yaml = config::build(&inner.settings, Self::tun_allowed(inner));
+        svc_client::call(&conn.pipe, &Request::ApplyConfig { yaml }, SLOW).await
+    }
+
+    pub async fn update_settings(&self, patch: SettingsPatch) -> Result<CoreStatus, String> {
+        let status = {
+            let mut inner = self.inner.lock().await;
+            let prev = inner.settings.clone();
+            let mut next = prev.clone();
+            if let Some(v) = patch.mode {
+                next.mode = v;
+            }
+            if let Some(v) = patch.tun {
+                next.tun = v;
+            }
+            if let Some(v) = patch.allow_lan {
+                next.allow_lan = v;
+            }
+            if let Some(v) = patch.system_proxy {
+                next.system_proxy = v;
+            }
+            if next.tun && !prev.tun && !Self::tun_allowed(&inner) {
+                return Err("未安装 FluxGate 服务，TUN 模式不可用".into());
+            }
+
+            if next.mode != prev.mode || next.tun != prev.tun || next.allow_lan != prev.allow_lan {
+                inner.settings = next.clone();
+                if inner.conn.is_some()
+                    && let Err(e) = self.push_config(&inner).await
+                {
+                    inner.settings = prev;
+                    return Err(e);
+                }
+            }
+            if next.system_proxy != prev.system_proxy {
+                let port = next.mixed_port;
+                let result = if next.system_proxy {
+                    self.sysproxy_on(port)
+                } else {
+                    self.sysproxy_off(port)
+                };
+                if let Err(e) = result {
+                    // 配置部分已经生效，只回退系统代理这一项
+                    next.system_proxy = prev.system_proxy;
+                    inner.settings = next.clone();
+                    self.save_settings(&next);
+                    return Err(e);
+                }
+            }
+            inner.settings = next.clone();
+            self.save_settings(&next);
+            tracing::info!(mode = ?next.mode, tun = next.tun, allow_lan = next.allow_lan, system_proxy = next.system_proxy, "设置已更新");
+            status_of(&inner)
+        };
+        self.publish(true).await;
+        Ok(status)
+    }
+
+    /// 重启内核。也用于从故障状态恢复：服务端 start 会清零失败计数。
+    pub async fn restart(&self) -> Result<(), String> {
+        {
+            let mut inner = self.inner.lock().await;
+            if inner.conn.is_none() {
+                self.connect(&mut inner).await?;
+            }
+            self.push_config(&inner).await?;
+            let pipe = inner.conn.as_ref().ok_or("未连接服务")?.pipe.clone();
+            svc_client::call(&pipe, &Request::RestartCore, SLOW).await?;
+            inner.endpoint_pid = None;
+        }
+        self.tick().await;
+        Ok(())
+    }
+
+    fn save_settings(&self, settings: &CoreSettings) {
+        if let Err(e) = with_db(&self.app, |conn| {
+            db::set_setting(conn, SETTINGS_KEY, settings)
+        }) {
+            tracing::error!(error = %e, "保存内核设置失败");
+        }
+    }
+
+    fn sysproxy_on(&self, port: u16) -> Result<(), String> {
+        with_db(&self.app, |conn| {
+            let existing = db::get_setting::<ProxySnapshot>(conn, sysproxy::BACKUP_KEY)?;
+            let backup = sysproxy::enable(existing, port)?;
+            db::set_setting(conn, sysproxy::BACKUP_KEY, &backup)
+        })
+        .map_err(|e| format!("开启系统代理失败：{e}"))
+    }
+
+    fn sysproxy_off(&self, port: u16) -> Result<(), String> {
+        with_db(&self.app, |conn| {
+            if let Some(backup) = db::get_setting::<ProxySnapshot>(conn, sysproxy::BACKUP_KEY)? {
+                sysproxy::restore(&backup, port)?;
+                db::delete_setting(conn, sysproxy::BACKUP_KEY)?;
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("恢复系统代理失败：{e}"))
+    }
+
+    /// 启动时：设置里开着系统代理就重新指向自己；关着但还留有备份（上次异常退出），就先恢复。
+    async fn recover_sysproxy(&self) {
+        let settings = self.inner.lock().await.settings.clone();
+        let result = if settings.system_proxy {
+            self.sysproxy_on(settings.mixed_port)
+        } else {
+            self.sysproxy_off(settings.mixed_port)
+        };
+        if let Err(e) = result {
+            tracing::error!(error = %e, "启动时处理系统代理失败");
+        }
+    }
+
+    /// 进程退出前调用（主线程，同步）：把系统代理还给用户。设置本身保留，下次启动会重新开启。
+    pub fn on_exit(&self) {
+        self.stop_logs();
+        let enabled = self.last_status.lock().ok().and_then(|s| {
+            s.as_ref()
+                .map(|s| (s.settings.system_proxy, s.settings.mixed_port))
+        });
+        if let Some((true, port)) = enabled
+            && let Err(e) = self.sysproxy_off(port)
+        {
+            tracing::error!(error = %e, "退出时恢复系统代理失败");
+        }
+    }
+
+    pub fn start_logs(self: &Arc<Self>, level: LogLevel) {
+        self.stop_logs();
+        let me = Arc::clone(self);
+        let handle = tauri::async_runtime::spawn(async move {
+            loop {
+                let ep = me.inner.lock().await.endpoint.clone();
+                if let Some(ep) = ep {
+                    let app = me.app.clone();
+                    if let Err(e) = api::stream_logs(&ep, level, |entry| {
+                        let _ = app.emit("core-log", entry);
+                    })
+                    .await
+                    {
+                        tracing::debug!(error = %e, "内核日志连接断开");
+                    }
+                }
+                // 内核重启期间 endpoint 会变化，断开后稍等再重连
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        if let Ok(mut task) = self.logs_task.lock() {
+            *task = Some(handle);
+        }
+    }
+
+    pub fn stop_logs(&self) {
+        if let Ok(mut task) = self.logs_task.lock()
+            && let Some(handle) = task.take()
+        {
+            handle.abort();
+        }
+    }
+
+    /// 状态有变化（或 force）时推送事件、刷新托盘。托盘勾选项被点击时原生控件会先自己翻转，
+    /// 所以托盘发起的操作失败时要 force 刷新，把勾选状态拉回到真实设置。
+    pub async fn publish(&self, force: bool) {
+        let status = self.status().await;
+        let changed = self
+            .last_status
+            .lock()
+            .map(|mut last| {
+                let changed = last.as_ref() != Some(&status);
+                *last = Some(status.clone());
+                changed
+            })
+            .unwrap_or(true);
+        if changed {
+            let _ = self.app.emit("core-status", &status);
+        }
+        if changed || force {
+            self.refresh_tray(&status);
+        }
+    }
+
+    pub fn refresh_tray(&self, status: &CoreStatus) {
+        if let Ok(tray) = self.tray.lock()
+            && let Some(items) = tray.as_ref()
+        {
+            let _ = items.tun.set_checked(status.settings.tun);
+            let _ = items.tun.set_enabled(status.tun_available);
+            for (mode, item) in &items.modes {
+                let _ = item.set_checked(*mode == status.settings.mode);
+            }
+        }
+        if let Some(tray) = self.app.tray_by_id("main") {
+            let state = match &status.core {
+                CoreView::Running { .. } => "运行中",
+                CoreView::Restarting { .. } => "重启中",
+                CoreView::Faulted { .. } => "内核故障",
+                CoreView::Stopped => "未运行",
+            };
+            let _ = tray.set_tooltip(Some(format!(
+                "FluxGate · {} · {state}",
+                status.settings.mode.label()
+            )));
+        }
+    }
+}
+
+fn status_of(inner: &Inner) -> CoreStatus {
+    let backend = match inner.conn.as_ref().map(|c| c.mode) {
+        Some(ServiceMode::System) => Backend::Service,
+        Some(ServiceMode::User) => Backend::User,
+        None => Backend::Unavailable,
+    };
+    CoreStatus {
+        backend,
+        core: CoreView::from(&inner.core),
+        settings: inner.settings.clone(),
+        tun_available: backend == Backend::Service,
+        error: inner.error.clone(),
+    }
+}
+
+/// 在数据库锁内执行一小段操作。锁内只做本地读写，不做网络 IO（backend/database-guidelines.md）。
+fn with_db<T>(
+    app: &AppHandle,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<T, crate::error::AppError>,
+) -> Result<T, crate::error::AppError> {
+    let state = app.state::<AppState>();
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| crate::error::AppError::Internal("数据库连接锁已损坏".into()))?;
+    f(&conn)
+}

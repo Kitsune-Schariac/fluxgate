@@ -1,0 +1,420 @@
+//! 配置净化（父任务 design.md §2，本任务 design.md §3）。
+//!
+//! 服务以 SYSTEM 身份运行内核，App 传来的配置一律视为不可信：
+//! 控制接口只能落在本机、带服务生成的 secret；不能借内核读写工作目录以外的文件。
+//! 这里是纯函数，所有规则都有单元测试。
+
+use serde_json::{Map, Value};
+
+/// 输入 YAML 的大小上限。正常的订阅合并配置在几 MiB 以内。
+pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// 一律删除的顶层字段：命名管道 / unix socket 上的控制接口不校验 secret；
+/// TLS 控制接口、外部 UI、DoH 服务端都会额外监听端口或读写文件。
+const FORBIDDEN_TOP_LEVEL_KEYS: &[&str] = &[
+    "external-controller-pipe",
+    "external-controller-unix",
+    "external-controller-tls",
+    "external-controller-cors",
+    "external-ui",
+    "external-ui-name",
+    "external-ui-url",
+    "external-doh-server",
+];
+
+/// 值为文件路径的键（出现在树的任意位置都要检查）。
+const PATH_KEYS: &[&str] = &["path"];
+/// 值可能是路径、也可能是内嵌 PEM 内容的键。
+const CERT_KEYS: &[&str] = &["certificate", "private-key", "ech-key"];
+
+#[derive(Debug, Clone)]
+pub struct Policy {
+    /// 控制接口端口（服务生成，监听 127.0.0.1）。
+    pub controller_port: u16,
+    pub secret: String,
+    /// 降级模式（用户权限）下强制关闭 TUN：没有管理员权限开不了，开了只会让内核反复启动失败。
+    pub force_tun_off: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SanitizeError {
+    #[error("配置过大（{0} 字节），上限 {MAX_INPUT_BYTES} 字节")]
+    TooLarge(usize),
+    #[error("配置不是合法的 YAML：{0}")]
+    Parse(String),
+    #[error("配置顶层必须是映射")]
+    NotAMapping,
+    #[error("配置中 `{key}` 的路径 `{value}` 不允许：只能使用内核工作目录内的相对路径")]
+    UnsafePath { key: String, value: String },
+}
+
+/// 净化配置，返回写给内核的配置文本（JSON 格式，是合法的 YAML，mihomo 可直接读取）。
+pub fn sanitize(yaml: &str, policy: &Policy) -> Result<String, SanitizeError> {
+    if yaml.len() > MAX_INPUT_BYTES {
+        return Err(SanitizeError::TooLarge(yaml.len()));
+    }
+    // 默认 Budget 已限制别名展开次数、别名/锚点比例、节点数与嵌套深度，能挡住 billion laughs 一类输入
+    let options = serde_saphyr::options! {
+        budget: Some(serde_saphyr::Budget::default()),
+    };
+    let mut root: Value = serde_saphyr::from_str_with_options(yaml, options)
+        .map_err(|e| SanitizeError::Parse(e.to_string()))?;
+    let Value::Object(map) = &mut root else {
+        return Err(SanitizeError::NotAMapping);
+    };
+
+    for key in FORBIDDEN_TOP_LEVEL_KEYS {
+        // shift_remove 保持其余键的顺序（preserve_order 下 remove 等同 swap_remove，会把最后一个键挪到这里）
+        map.shift_remove(*key);
+    }
+    map.insert(
+        "external-controller".into(),
+        Value::String(format!("127.0.0.1:{}", policy.controller_port)),
+    );
+    map.insert("secret".into(), Value::String(policy.secret.clone()));
+
+    if policy.force_tun_off {
+        match map.get_mut("tun") {
+            Some(Value::Object(tun)) => {
+                tun.insert("enable".into(), Value::Bool(false));
+            }
+            Some(_) | None => {
+                map.shift_remove("tun");
+            }
+        }
+    }
+
+    // 远程 provider 的缓存路径不信任调用方，统一改写到工作目录下的固定位置；
+    // 必须先改写再做全树路径检查，否则会因为原始路径非法而误拒本可修正的配置
+    rewrite_http_provider_paths(map, "rule-providers", "rule");
+    rewrite_http_provider_paths(map, "proxy-providers", "proxy");
+
+    check_paths(&root)?;
+
+    serde_json::to_string_pretty(&root).map_err(|e| SanitizeError::Parse(e.to_string()))
+}
+
+fn rewrite_http_provider_paths(root: &mut Map<String, Value>, section: &str, kind: &str) {
+    let Some(Value::Object(providers)) = root.get_mut(section) else {
+        return;
+    };
+    for (name, provider) in providers.iter_mut() {
+        let Value::Object(provider) = provider else {
+            continue;
+        };
+        if provider.get("type").and_then(Value::as_str) != Some("http") {
+            continue;
+        }
+        let ext = provider
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(|p| p.rsplit_once('.'))
+            .map(|(_, ext)| ext)
+            .filter(|ext| {
+                !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+            .unwrap_or("yaml")
+            .to_ascii_lowercase();
+        provider.insert(
+            "path".into(),
+            Value::String(format!("providers/{kind}/{}.{ext}", safe_file_stem(name))),
+        );
+    }
+}
+
+/// provider 名可能含中文、空格、斜杠；文件名只保留安全字符，其余按码点编码，保证不同名字不撞文件。
+fn safe_file_stem(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            out.push(c);
+        } else {
+            out.push_str(&format!("u{:x}", c as u32));
+        }
+    }
+    if out.is_empty() {
+        "unnamed".into()
+    } else {
+        out
+    }
+}
+
+fn check_paths(value: &Value) -> Result<(), SanitizeError> {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if let Value::String(s) = child {
+                    let is_path_key = PATH_KEYS.contains(&key.as_str());
+                    let is_cert_key = CERT_KEYS.contains(&key.as_str());
+                    // 证书字段允许直接内嵌 PEM 内容
+                    let inline_pem = is_cert_key && s.contains("-----BEGIN");
+                    if (is_path_key || is_cert_key) && !inline_pem && !is_safe_relative_path(s) {
+                        return Err(SanitizeError::UnsafePath {
+                            key: key.clone(),
+                            value: s.clone(),
+                        });
+                    }
+                }
+                check_paths(child)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => items.iter().try_for_each(check_paths),
+        _ => Ok(()),
+    }
+}
+
+/// 只接受指向工作目录内部的相对路径。
+fn is_safe_relative_path(path: &str) -> bool {
+    if path.is_empty() || path.contains('\0') {
+        return false;
+    }
+    // 绝对路径、盘符（C:foo 这种「驱动器相对路径」也算）、UNC、设备路径（\\?\、\\.\）、根相对路径
+    if path.starts_with(['/', '\\']) || path.contains(':') {
+        return false;
+    }
+    // 环境变量展开（%SystemRoot%）与 ~：mihomo 不展开，但防止将来某处展开后越界
+    if path.contains('%') || path.starts_with('~') {
+        return false;
+    }
+    !path.split(['/', '\\']).any(|segment| {
+        // Win32 路径规范化会去掉路径段末尾的点和空格，`.. `、`...` 可能被当成上级目录；单个 `.` 无害
+        let trimmed = segment.trim_end_matches([' ', '.']);
+        segment == ".." || (trimmed.is_empty() && segment.len() > 1)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy() -> Policy {
+        Policy {
+            controller_port: 50123,
+            secret: "s3cr3t".into(),
+            force_tun_off: false,
+        }
+    }
+
+    fn run(yaml: &str) -> Value {
+        let out = sanitize(yaml, &policy()).expect("sanitize");
+        serde_json::from_str(&out).expect("output is json")
+    }
+
+    #[test]
+    fn forces_local_controller_and_secret() {
+        let v = run("external-controller: 0.0.0.0:9090\nsecret: ''\nmixed-port: 17890\n");
+        assert_eq!(v["external-controller"], "127.0.0.1:50123");
+        assert_eq!(v["secret"], "s3cr3t");
+        assert_eq!(v["mixed-port"], 17890);
+    }
+
+    #[test]
+    fn adds_controller_when_missing() {
+        let v = run("mode: rule\n");
+        assert_eq!(v["external-controller"], "127.0.0.1:50123");
+    }
+
+    #[test]
+    fn removes_unauthenticated_and_extra_listeners() {
+        let v = run(r#"
+external-controller-pipe: \\.\pipe\mihomo
+external-controller-unix: mihomo.sock
+external-controller-tls: 0.0.0.0:9443
+external-controller-cors: { allow-origins: ["*"] }
+external-ui: C:\Windows\System32
+external-ui-name: x
+external-ui-url: https://evil.example/ui.zip
+external-doh-server: /dns-query
+mode: rule
+"#);
+        for key in FORBIDDEN_TOP_LEVEL_KEYS {
+            assert!(v.get(key).is_none(), "{key} should be removed");
+        }
+        assert_eq!(v["mode"], "rule");
+    }
+
+    #[test]
+    fn keeps_allow_lan_choice() {
+        assert_eq!(run("allow-lan: true\n")["allow-lan"], true);
+        assert_eq!(run("allow-lan: false\n")["allow-lan"], false);
+    }
+
+    #[test]
+    fn rejects_absolute_and_escaping_paths_anywhere() {
+        let cases = [
+            r"C:\Windows\System32\config\SAM",
+            "C:relative-to-drive",
+            "/etc/passwd",
+            r"\Windows",
+            r"\\server\share\x",
+            r"\\?\C:\x",
+            r"\\.\PhysicalDrive0",
+            "../outside.yaml",
+            r"rules\..\..\x",
+            "rules/.. /x",
+            "rules/.../x",
+            "rules/x.yaml:stream",
+            "%SystemRoot%/x",
+            "~/x",
+            "",
+        ];
+        for bad in cases {
+            let yaml = format!(
+                "rule-providers:\n  r:\n    type: file\n    path: '{}'\n",
+                bad.replace('\'', "''")
+            );
+            let err = sanitize(&yaml, &policy()).expect_err(bad);
+            assert!(
+                matches!(err, SanitizeError::UnsafePath { .. }),
+                "{bad}: {err}"
+            );
+        }
+        // 嵌套在任意深度（例如 listeners 里）同样检查
+        let nested = "listeners:\n  - name: in\n    certificate: C:\\keys\\a.pem\n";
+        assert!(matches!(
+            sanitize(nested, &policy()),
+            Err(SanitizeError::UnsafePath { .. })
+        ));
+    }
+
+    #[test]
+    fn accepts_relative_paths_inside_home_and_inline_pem() {
+        let v = run(r#"
+rule-providers:
+  local:
+    type: file
+    path: ./rules/local.yaml
+tls:
+  certificate: |
+    -----BEGIN CERTIFICATE-----
+    MIIB
+    -----END CERTIFICATE-----
+  private-key: certs/key.pem
+"#);
+        assert_eq!(v["rule-providers"]["local"]["path"], "./rules/local.yaml");
+        assert_eq!(v["tls"]["private-key"], "certs/key.pem");
+    }
+
+    #[test]
+    fn rewrites_http_provider_paths_into_home() {
+        let v = run(r#"
+rule-providers:
+  广告:
+    type: http
+    url: https://example.com/ads.mrs
+    path: C:\Windows\System32\drivers\etc\hosts.mrs
+  "a/b":
+    type: http
+    url: https://example.com/x
+proxy-providers:
+  sub:
+    type: http
+    url: https://example.com/sub
+    path: ../../evil.yaml
+"#);
+        assert_eq!(
+            v["rule-providers"]["广告"]["path"],
+            "providers/rule/u5e7fu544a.mrs"
+        );
+        assert_eq!(
+            v["rule-providers"]["a/b"]["path"],
+            "providers/rule/au2fb.yaml"
+        );
+        assert_eq!(
+            v["proxy-providers"]["sub"]["path"],
+            "providers/proxy/sub.yaml"
+        );
+    }
+
+    #[test]
+    fn force_tun_off_disables_or_drops_tun() {
+        let user = Policy {
+            force_tun_off: true,
+            ..policy()
+        };
+        let out = sanitize("tun:\n  enable: true\n  stack: mixed\n", &user).expect("sanitize");
+        let v: Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(v["tun"]["enable"], false);
+        assert_eq!(v["tun"]["stack"], "mixed");
+        // 服务模式不动用户的 TUN 设置
+        assert_eq!(run("tun:\n  enable: true\n")["tun"]["enable"], true);
+    }
+
+    #[test]
+    fn rejects_non_mapping_and_garbage() {
+        assert_eq!(
+            sanitize("- a\n- b\n", &policy()),
+            Err(SanitizeError::NotAMapping)
+        );
+        assert!(matches!(
+            sanitize("a: [unclosed\n", &policy()),
+            Err(SanitizeError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_oversized_input() {
+        let big = "a".repeat(MAX_INPUT_BYTES + 1);
+        assert_eq!(
+            sanitize(&big, &policy()),
+            Err(SanitizeError::TooLarge(MAX_INPUT_BYTES + 1))
+        );
+    }
+
+    #[test]
+    fn rejects_alias_bomb() {
+        // billion laughs：9 层、每层 9 倍展开
+        let mut yaml = String::from("a0: &a0 [x, x, x, x, x, x, x, x, x]\n");
+        for i in 1..10 {
+            let prev = format!("*a{}", i - 1);
+            yaml.push_str(&format!(
+                "a{i}: &a{i} [{p}, {p}, {p}, {p}, {p}, {p}, {p}, {p}, {p}]\n",
+                p = prev
+            ));
+        }
+        let err = sanitize(&yaml, &policy()).expect_err("bomb must be rejected");
+        // 必须是被资源预算拦下，而不是 YAML 本身写错了（否则这条测试什么也没证明）
+        let SanitizeError::Parse(msg) = err else {
+            panic!("unexpected error {err:?}");
+        };
+        assert!(msg.to_lowercase().contains("budget"), "{msg}");
+        // 同样结构、少一层的正常配置可以通过，证明语法没问题
+        let small = yaml.lines().take(3).collect::<Vec<_>>().join(
+            "
+",
+        );
+        assert!(sanitize(&small, &policy()).is_ok());
+    }
+
+    #[test]
+    fn supports_merge_keys_used_by_real_configs() {
+        let v = run(r#"
+base: &base { type: ss, cipher: aes-128-gcm }
+proxies:
+  - <<: *base
+    name: a
+    server: 1.2.3.4
+"#);
+        assert_eq!(v["proxies"][0]["type"], "ss");
+        assert_eq!(v["proxies"][0]["name"], "a");
+    }
+
+    #[test]
+    fn preserves_key_order_even_after_removals() {
+        let out = sanitize(
+            "mode: rule
+external-ui: ui
+mixed-port: 1
+tun: {enable: true}
+rules: [MATCH,DIRECT]
+",
+            &policy(),
+        )
+        .expect("sanitize");
+        let pos = |k: &str| out.find(&format!("\"{k}\"")).expect(k);
+        assert!(pos("mode") < pos("mixed-port"));
+        assert!(pos("mixed-port") < pos("tun"));
+        assert!(pos("tun") < pos("rules"));
+    }
+}

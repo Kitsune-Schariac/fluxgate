@@ -12,16 +12,23 @@ publish = false
 [workspace.dependencies]
 svc-proto = { path = "crates/svc-proto" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
 thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 tracing-appender = "0.2.5"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "signal"] }
+# 只访问 127.0.0.1 上的内核 API，不需要 TLS
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+getrandom = "0.4.3"
+windows-sys = "0.61.2"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Win32 调用（命名管道调用方、Job 对象、ACL、WinINet）离不开 unsafe：只在 win32 模块里 #![allow]，
+# 其余代码仍然禁止。用 deny 而不是 forbid，是因为 forbid 不能被局部 allow 覆盖
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 dbg_macro = "warn"

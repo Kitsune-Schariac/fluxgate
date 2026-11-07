@@ -6,8 +6,34 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# 开发放宽：管道调用方路径不符时只记 warn 不拒绝。发布构建绝不能打开
+dev-relax-caller = []
+
 [dependencies]
 svc-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+getrandom.workspace = true
+serde-saphyr = "2.1.1"
+windows-service = "0.8.1"
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
