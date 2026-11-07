@@ -4,11 +4,13 @@
 //! - `run`：Windows 服务入口，只能由 SCM 调用
 //! - `user`：降级模式，由 App 以用户权限拉起（服务未安装时），使用用户管道，TUN 被强制关闭
 //! - `install` / `uninstall`：注册 / 删除服务，供 NSIS 安装钩子调用，需要管理员权限
+//! - `purge-data <目录>...`：卸载时删除数据目录（用户勾选「删除应用数据」时由 NSIS 调用），不穿透链接
 
 mod backoff;
 mod caller;
 mod core;
 mod layout;
+mod purge;
 mod sanitize;
 mod server;
 mod service;
@@ -28,6 +30,7 @@ fn main() -> ExitCode {
         "user" => run_user_mode(),
         "install" => service::install().map_err(|e| format!("安装服务失败：{e}")),
         "uninstall" => service::uninstall().map_err(|e| format!("卸载服务失败：{e}")),
+        "purge-data" => purge::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         "--version" | "-V" => {
             println!(
                 "fluxgate-svc {} (protocol v{})",
@@ -36,7 +39,9 @@ fn main() -> ExitCode {
             );
             Ok(())
         }
-        _ => Err("用法：fluxgate-svc <run|user|install|uninstall|--version>".into()),
+        _ => Err(
+            "用法：fluxgate-svc <run|user|install|uninstall|purge-data <目录>...|--version>".into(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
