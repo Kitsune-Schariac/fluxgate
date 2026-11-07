@@ -200,7 +200,14 @@ impl CoreManager {
         let pipe = conn.pipe.clone();
 
         match svc_client::request(&pipe, &Request::Ping, QUICK).await {
-            Ok(Response::Pong { core, .. }) => inner.core = core,
+            Ok(Response::Pong { core, .. }) => {
+                // 内核不在运行就丢掉旧端点：否则日志订阅会拿着失效的端口每秒重连（故障状态下实测）
+                if !matches!(core, CoreState::Running { .. }) {
+                    inner.endpoint = None;
+                    inner.endpoint_pid = None;
+                }
+                inner.core = core;
+            }
             Ok(other) => return Err(format!("服务返回了意外的响应：{other:?}")),
             Err(e) => {
                 inner.conn = None;
