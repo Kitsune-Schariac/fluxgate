@@ -22,10 +22,10 @@ const FORBIDDEN_TOP_LEVEL_KEYS: &[&str] = &[
     "external-doh-server",
 ];
 
-/// 值为文件路径的键（出现在树的任意位置都要检查）。
+/// 值为文件路径的键（出现在树的任意位置都要检查；节点传输层参数里的 URL 路径除外，见 `check_proxy`）。
 const PATH_KEYS: &[&str] = &["path"];
-/// 值可能是路径、也可能是内嵌 PEM 内容的键。
-const CERT_KEYS: &[&str] = &["certificate", "private-key", "ech-key"];
+/// 值可能是路径、也可能是内嵌 PEM 内容的键。`ca` 是 hysteria 节点的自定义 CA 文件（内嵌内容用 `ca-str`）。
+const CERT_KEYS: &[&str] = &["certificate", "private-key", "ech-key", "ca"];
 
 #[derive(Debug, Clone)]
 pub struct Policy {
@@ -89,7 +89,7 @@ pub fn sanitize(yaml: &str, policy: &Policy) -> Result<String, SanitizeError> {
     rewrite_http_provider_paths(map, "rule-providers", "rule");
     rewrite_http_provider_paths(map, "proxy-providers", "proxy");
 
-    check_paths(&root)?;
+    check_root(&root)?;
 
     serde_json::to_string_pretty(&root).map_err(|e| SanitizeError::Parse(e.to_string()))
 }
@@ -139,29 +139,74 @@ fn safe_file_stem(name: &str) -> String {
     }
 }
 
+/// 顶层 `proxies` 里的节点按节点规则检查，其余部分整树检查。
+fn check_root(root: &Value) -> Result<(), SanitizeError> {
+    let Value::Object(map) = root else {
+        return check_paths(root);
+    };
+    for (key, child) in map {
+        match (key.as_str(), child) {
+            ("proxies", Value::Array(items)) => items.iter().try_for_each(check_proxy)?,
+            _ => check_entry(key, child)?,
+        }
+    }
+    Ok(())
+}
+
+/// 节点里有两类同名字段不是文件路径，按路径检查会把正常节点整份拒掉（fg-subscription 发现）：
+/// `ws-opts` / `h2-opts` / `xhttp-opts` / `plugin-opts` 等传输层参数里的 `path` 是 URL 路径（`/ws`）；
+/// WireGuard 的 `private-key` 是 base64 密钥（约 1/64 的密钥以 `/` 开头）。
+/// 只放行这两处：`*-opts` 里的其他字段、节点上的 `certificate` / `ca` 等仍按文件路径检查。
+fn check_proxy(proxy: &Value) -> Result<(), SanitizeError> {
+    let Value::Object(map) = proxy else {
+        return check_paths(proxy);
+    };
+    let wireguard = map.get("type").and_then(Value::as_str) == Some("wireguard");
+    for (key, child) in map {
+        if wireguard && key == "private-key" && child.is_string() {
+            continue;
+        }
+        if key.ends_with("-opts")
+            && let Value::Object(opts) = child
+        {
+            for (opt_key, opt_value) in opts {
+                if opt_key == "path" && opt_value.is_string() {
+                    continue;
+                }
+                check_entry(opt_key, opt_value)?;
+            }
+            continue;
+        }
+        check_entry(key, child)?;
+    }
+    Ok(())
+}
+
 fn check_paths(value: &Value) -> Result<(), SanitizeError> {
     match value {
-        Value::Object(map) => {
-            for (key, child) in map {
-                if let Value::String(s) = child {
-                    let is_path_key = PATH_KEYS.contains(&key.as_str());
-                    let is_cert_key = CERT_KEYS.contains(&key.as_str());
-                    // 证书字段允许直接内嵌 PEM 内容
-                    let inline_pem = is_cert_key && s.contains("-----BEGIN");
-                    if (is_path_key || is_cert_key) && !inline_pem && !is_safe_relative_path(s) {
-                        return Err(SanitizeError::UnsafePath {
-                            key: key.clone(),
-                            value: s.clone(),
-                        });
-                    }
-                }
-                check_paths(child)?;
-            }
-            Ok(())
-        }
+        Value::Object(map) => map
+            .iter()
+            .try_for_each(|(key, child)| check_entry(key, child)),
         Value::Array(items) => items.iter().try_for_each(check_paths),
         _ => Ok(()),
     }
+}
+
+/// 检查映射里的一个键值对：键是路径类字段时校验字符串值，再递归检查子树。
+fn check_entry(key: &str, child: &Value) -> Result<(), SanitizeError> {
+    if let Value::String(s) = child {
+        let is_path_key = PATH_KEYS.contains(&key);
+        let is_cert_key = CERT_KEYS.contains(&key);
+        // 证书字段允许直接内嵌 PEM 内容
+        let inline_pem = is_cert_key && s.contains("-----BEGIN");
+        if (is_path_key || is_cert_key) && !inline_pem && !is_safe_relative_path(s) {
+            return Err(SanitizeError::UnsafePath {
+                key: key.to_owned(),
+                value: s.clone(),
+            });
+        }
+    }
+    check_paths(child)
 }
 
 /// 只接受指向工作目录内部的相对路径。
@@ -325,6 +370,50 @@ proxy-providers:
             v["proxy-providers"]["sub"]["path"],
             "providers/proxy/sub.yaml"
         );
+    }
+
+    #[test]
+    fn accepts_url_paths_in_proxy_transport_opts_and_wireguard_keys() {
+        let v = run(r#"
+proxies:
+  - { name: ws, type: vmess, server: e.com, port: 443, uuid: u, network: ws, ws-opts: { path: /ray, headers: { Host: cdn.e.com } } }
+  - { name: h2, type: vmess, server: e.com, port: 443, uuid: u, network: h2, h2-opts: { host: [e.com], path: /h2 } }
+  - { name: http, type: vmess, server: e.com, port: 80, uuid: u, network: http, http-opts: { path: [/a, /b] } }
+  - { name: xhttp, type: vless, server: e.com, port: 443, uuid: u, network: xhttp, xhttp-opts: { path: /x } }
+  - { name: plugin, type: ss, server: e.com, port: 443, cipher: aes-128-gcm, password: p, plugin: v2ray-plugin, plugin-opts: { mode: websocket, path: /v2 } }
+  - { name: wg, type: wireguard, server: e.com, port: 51820, ip: 172.16.0.2, private-key: /AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=, public-key: x }
+"#);
+        assert_eq!(v["proxies"][0]["ws-opts"]["path"], "/ray");
+        assert_eq!(v["proxies"][4]["plugin-opts"]["path"], "/v2");
+        assert_eq!(
+            v["proxies"][5]["private-key"],
+            "/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        );
+    }
+
+    #[test]
+    fn proxy_exemptions_do_not_open_real_file_fields() {
+        let cases = [
+            // 节点上的证书、CA 仍是文件路径
+            r"proxies: [{ name: a, type: trojan, server: e.com, port: 443, certificate: 'C:\x.pem' }]",
+            "proxies: [{ name: a, type: hysteria, server: e.com, port: 443, ca: /etc/ca.pem }]",
+            // 非 WireGuard 节点的 private-key 仍按路径检查
+            "proxies: [{ name: a, type: ssh, server: e.com, port: 22, private-key: /root/.ssh/id_rsa }]",
+            // *-opts 里只放行 path，其他路径类字段照常检查
+            r"proxies: [{ name: a, type: vmess, server: e.com, port: 443, ws-opts: { certificate: 'C:\x.pem' } }]",
+            // 放行只限顶层 proxies，别处的 *-opts.path 仍是文件路径
+            "listeners:\n  - name: in\n    ws-opts: { path: /etc/passwd }\n",
+            "proxy-providers:\n  p:\n    type: file\n    path: /etc/x.yaml\n",
+        ];
+        for yaml in cases {
+            assert!(
+                matches!(
+                    sanitize(yaml, &policy()),
+                    Err(SanitizeError::UnsafePath { .. })
+                ),
+                "{yaml}"
+            );
+        }
     }
 
     #[test]
