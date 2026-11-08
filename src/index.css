@@ -16,6 +16,7 @@
   --accent-fg: #ffffff;
   --accent-soft: #e3f2ef;
   --danger: #b42318;
+  --scrim: rgb(23 32 31 / 0.35);
   color-scheme: light;
 }
 
@@ -32,6 +33,7 @@
     --accent-fg: #042f2e;
     --accent-soft: #123330;
     --danger: #f97066;
+    --scrim: rgb(0 0 0 / 0.55);
     color-scheme: dark;
   }
 }
@@ -47,6 +49,7 @@
   --accent-fg: #042f2e;
   --accent-soft: #123330;
   --danger: #f97066;
+  --scrim: rgb(0 0 0 / 0.55);
   color-scheme: dark;
 }
 
@@ -61,6 +64,8 @@
   --color-accent-fg: var(--accent-fg);
   --color-accent-soft: var(--accent-soft);
   --color-danger: var(--danger);
+  /* 模态对话框背后的遮罩：两种主题都压暗背景，而不是用前景色把深色页面刷灰 */
+  --color-scrim: var(--scrim);
   --font-sans:
     'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC',
     sans-serif;

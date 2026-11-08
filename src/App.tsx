@@ -7,6 +7,7 @@ import { LogsPage } from './pages/LogsPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SubscriptionsPage } from './pages/SubscriptionsPage';
 
 export function App() {
   const theme = useTheme();
@@ -35,6 +36,7 @@ function renderPage(item: NavItem, theme: ThemeController) {
     case 'logs':
       return <LogsPage summary={item.summary} />;
     case 'subscriptions':
+      return <SubscriptionsPage summary={item.summary} />;
     case 'orchestration':
     case 'rules':
     case 'connections':

@@ -21,7 +21,7 @@ tracing-appender.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 getrandom.workspace = true
-serde-saphyr = "2.1.1"
+serde-saphyr.workspace = true
 windows-service = "0.8.1"
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

@@ -93,3 +93,105 @@ export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
 }
+
+// ---- 订阅（src-tauri/src/subscription.rs、subscription/store.rs） ----
+
+export type SubscriptionKind = 'remote' | 'local';
+
+export interface Subscription {
+  id: number;
+  name: string;
+  kind: SubscriptionKind;
+  /** 本地订阅为 null */
+  url: string | null;
+  userAgent: string;
+  viaProxy: boolean;
+  /** 0 表示不自动更新 */
+  intervalMin: number;
+  enabled: boolean;
+  /** Unix 秒：最近一次成功更新 */
+  updatedAt: number | null;
+  /** Unix 秒：最近一次尝试（成功或失败） */
+  attemptedAt: number | null;
+  /** 最近一次失败原因，成功后清空 */
+  lastError: string | null;
+  /** 以下四项来自 subscription-userinfo，单位字节 / Unix 秒；订阅没提供就是 null */
+  upload: number | null;
+  download: number | null;
+  total: number | null;
+  expireAt: number | null;
+  skipped: number;
+  filtered: number;
+  nodeCount: number;
+  updating: boolean;
+}
+
+export interface Node {
+  id: number;
+  name: string;
+  type: string;
+  /** ISO 3166-1 alpha-2，识别不出为 null */
+  region: string | null;
+  subscriptionId: number;
+  subscriptionName: string;
+}
+
+export interface RemoteSubscriptionInput {
+  name?: string;
+  url: string;
+  userAgent?: string;
+  viaProxy: boolean;
+  intervalMin?: number;
+}
+
+export interface LocalSubscriptionInput {
+  name?: string;
+  content: string;
+}
+
+/** 对应 Rust 的 SubscriptionPatch：只传要改的项 */
+export type SubscriptionPatch = Partial<
+  Pick<Subscription, 'name' | 'userAgent' | 'viaProxy' | 'intervalMin' | 'enabled'> & {
+    url: string;
+  }
+>;
+
+export function listSubscriptions(): Promise<Subscription[]> {
+  return invoke<Subscription[]>('list_subscriptions');
+}
+
+export function listNodes(): Promise<Node[]> {
+  return invoke<Node[]>('list_nodes');
+}
+
+/** 先拉取解析，成功才建档；失败时 reject 原因文本 */
+export function addRemoteSubscription(input: RemoteSubscriptionInput): Promise<Subscription> {
+  return invoke<Subscription>('add_remote_subscription', { input });
+}
+
+export function addLocalSubscription(input: LocalSubscriptionInput): Promise<Subscription> {
+  return invoke<Subscription>('add_local_subscription', { input });
+}
+
+export function editSubscription(id: number, patch: SubscriptionPatch): Promise<Subscription> {
+  return invoke<Subscription>('edit_subscription', { id, patch });
+}
+
+export function replaceLocalContent(id: number, content: string): Promise<Subscription> {
+  return invoke<Subscription>('replace_local_content', { id, content });
+}
+
+export function refreshSubscription(id: number): Promise<Subscription> {
+  return invoke<Subscription>('refresh_subscription', { id });
+}
+
+export function deleteSubscription(id: number): Promise<void> {
+  return invoke('delete_subscription', { id });
+}
+
+/** 订阅或节点有任何变化时由 Rust 推送（无载荷），收到后重新读取列表 */
+export function onSubscriptionsChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen('subscriptions-changed', () => {
+    handler();
+  });
+}

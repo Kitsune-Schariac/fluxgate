@@ -1,0 +1,8 @@
+trojan://fake@a.example.com:443#%E5%A5%BD%E8%8A%82%E7%82%B9%20A
+ssr://ZmFrZQ
+vless://uuid@no-port.example.com#missing-port
+
+ss://!!!notbase64!!!#bad
+this line is garbage
+trojan://fake@info.example.com:443#%E5%89%A9%E4%BD%99%E6%B5%81%E9%87%8F%EF%BC%9A10GB
+hy2://fake@b.example.com:8443#%E5%A5%BD%E8%8A%82%E7%82%B9%20B

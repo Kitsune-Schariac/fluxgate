@@ -1,0 +1,13 @@
+# 手工构造的脱敏样例：只有 proxy-providers、没有 proxies 的配置
+proxy-providers:
+  airport:
+    type: http
+    url: https://sub.example.com/api/v1/client?token=FAKE
+    interval: 3600
+    path: ./providers/airport.yaml
+proxy-groups:
+  - name: PROXY
+    type: select
+    use: [airport]
+rules:
+  - MATCH,PROXY

@@ -24,6 +24,9 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
   onCoreLog: vi.fn(() => Promise.resolve(() => undefined)),
   startCoreLogs: vi.fn(() => Promise.resolve()),
   stopCoreLogs: vi.fn(() => Promise.resolve()),
+  listSubscriptions: vi.fn(() => Promise.resolve([])),
+  listNodes: vi.fn(() => Promise.resolve([])),
+  onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
   getAppInfo: vi.fn(() =>
     Promise.resolve({
       version: '0.1.0',

@@ -27,6 +27,12 @@ tracing-appender.workspace = true
 rusqlite.workspace = true
 svc-proto.workspace = true
 tokio.workspace = true
+# 拉取订阅需要 https。用 native-tls（系统 schannel）而不是 rustls：reqwest 0.13 的 rustls 默认带 aws-lc-rs，
+# Windows 上编译要 cmake / NASM，体积也更大
+reqwest = { workspace = true, features = ["native-tls"] }
+serde-saphyr.workspace = true
+base64 = "0.22.1"
+percent-encoding = "2.3.2"
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 windows-sys = { workspace = true, features = [

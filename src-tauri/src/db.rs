@@ -16,6 +16,41 @@ const MIGRATIONS: &[&str] = &[
         key   TEXT PRIMARY KEY NOT NULL,
         value TEXT NOT NULL
     ) STRICT;",
+    // v2：订阅与节点（fg-subscription）。节点按 (subscription_id, origin_name, origin_seq) 保持稳定身份，
+    // 订阅更新时 upsert 而不是删光重插，探测样本、手动组等按 nodes.id 的引用才不会随更新失效
+    "CREATE TABLE subscriptions (
+        id           INTEGER PRIMARY KEY,
+        name         TEXT    NOT NULL,
+        kind         TEXT    NOT NULL CHECK (kind IN ('remote', 'local')),
+        url          TEXT,
+        user_agent   TEXT    NOT NULL,
+        via_proxy    INTEGER NOT NULL DEFAULT 0,
+        interval_min INTEGER NOT NULL,
+        enabled      INTEGER NOT NULL DEFAULT 1,
+        updated_at   INTEGER,
+        attempted_at INTEGER,
+        last_error   TEXT,
+        upload       INTEGER,
+        download     INTEGER,
+        total        INTEGER,
+        expire_at    INTEGER,
+        skipped      INTEGER NOT NULL DEFAULT 0,
+        filtered     INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE TABLE nodes (
+        id              INTEGER PRIMARY KEY,
+        subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+        origin_name     TEXT    NOT NULL,
+        origin_seq      INTEGER NOT NULL,
+        position        INTEGER NOT NULL,
+        name            TEXT    NOT NULL UNIQUE,
+        type            TEXT    NOT NULL,
+        server          TEXT    NOT NULL,
+        port            INTEGER NOT NULL,
+        region          TEXT,
+        raw             TEXT    NOT NULL,
+        UNIQUE (subscription_id, origin_name, origin_seq)
+    ) STRICT;",
 ];
 
 /// 本程序认识的最新 schema 版本。
@@ -120,6 +155,8 @@ mod tests {
         assert!(path.exists());
         assert_eq!(schema_version(&conn).expect("version"), SCHEMA_VERSION);
         assert!(table_exists(&conn, "settings"));
+        assert!(table_exists(&conn, "subscriptions"));
+        assert!(table_exists(&conn, "nodes"));
         let mode: String = conn
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .expect("journal_mode");
@@ -158,6 +195,33 @@ mod tests {
         assert_eq!(get_setting::<u32>(&conn, "k").expect("get"), Some(2));
         delete_setting(&conn, "k").expect("delete");
         assert_eq!(get_setting::<u32>(&conn, "k").expect("get"), None);
+    }
+
+    #[test]
+    fn deleting_subscription_cascades_to_nodes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // 走 open 而不是裸连接：级联依赖 open 里打开的 foreign_keys
+        let conn = open(&dir.path().join("fluxgate.db")).expect("open");
+        conn.execute(
+            "INSERT INTO subscriptions (id, name, kind, user_agent, interval_min)
+             VALUES (1, 's', 'local', 'clash.meta', 0)",
+            [],
+        )
+        .expect("insert subscription");
+        conn.execute(
+            "INSERT INTO nodes (subscription_id, origin_name, origin_seq, position, name, type, server, port, raw)
+             VALUES (1, 'a', 1, 0, 'a', 'ss', 'example.com', 443, '{}')",
+            [],
+        )
+        .expect("insert node");
+
+        conn.execute("DELETE FROM subscriptions WHERE id = 1", [])
+            .expect("delete");
+
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM nodes", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(left, 0);
     }
 
     #[test]

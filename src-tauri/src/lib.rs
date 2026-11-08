@@ -9,6 +9,7 @@ mod core;
 mod db;
 mod error;
 mod logging;
+mod subscription;
 mod win32;
 
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ use tauri_plugin_autostart::MacosLauncher;
 
 use crate::core::{CoreManager, Mode, SettingsPatch, TrayItems};
 use crate::error::{AppError, AppResult};
+use crate::subscription::SubscriptionManager;
 
 /// 与 tauri.conf.json 里窗口配置的 label 保持一致。
 const MAIN_WINDOW: &str = "main";
@@ -61,6 +63,10 @@ pub fn run() {
             build_tray(app.handle(), &core)?;
             core.spawn();
 
+            let subscriptions = SubscriptionManager::new(app.handle().clone());
+            app.manage(Arc::clone(&subscriptions));
+            subscriptions.spawn();
+
             let launched_by_autostart = std::env::args().any(|arg| arg == AUTOSTART_ARG);
             if !launched_by_autostart {
                 show_main_window(app.handle());
@@ -80,6 +86,14 @@ pub fn run() {
             commands::restart_core,
             commands::start_core_logs,
             commands::stop_core_logs,
+            commands::list_subscriptions,
+            commands::list_nodes,
+            commands::add_remote_subscription,
+            commands::add_local_subscription,
+            commands::edit_subscription,
+            commands::replace_local_content,
+            commands::refresh_subscription,
+            commands::delete_subscription,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");

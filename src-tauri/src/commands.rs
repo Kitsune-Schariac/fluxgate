@@ -9,6 +9,9 @@ use crate::AppState;
 use crate::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::subscription::{
+    LocalInput, NodeView, RemoteInput, SubscriptionManager, SubscriptionPatch, SubscriptionView,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,4 +64,64 @@ pub fn start_core_logs(core: State<'_, Arc<CoreManager>>, level: LogLevel) {
 #[tauri::command]
 pub fn stop_core_logs(core: State<'_, Arc<CoreManager>>) {
     core.stop_logs();
+}
+
+#[tauri::command]
+pub fn list_subscriptions(
+    subs: State<'_, Arc<SubscriptionManager>>,
+) -> AppResult<Vec<SubscriptionView>> {
+    subs.list()
+}
+
+#[tauri::command]
+pub fn list_nodes(subs: State<'_, Arc<SubscriptionManager>>) -> AppResult<Vec<NodeView>> {
+    subs.nodes()
+}
+
+/// 先拉取解析，成功才建档；失败时错误原样返回，不留下空订阅。
+#[tauri::command]
+pub async fn add_remote_subscription(
+    subs: State<'_, Arc<SubscriptionManager>>,
+    input: RemoteInput,
+) -> AppResult<SubscriptionView> {
+    subs.add_remote(input).await
+}
+
+#[tauri::command]
+pub async fn add_local_subscription(
+    subs: State<'_, Arc<SubscriptionManager>>,
+    input: LocalInput,
+) -> AppResult<SubscriptionView> {
+    subs.add_local(input).await
+}
+
+#[tauri::command]
+pub fn edit_subscription(
+    subs: State<'_, Arc<SubscriptionManager>>,
+    id: i64,
+    patch: SubscriptionPatch,
+) -> AppResult<SubscriptionView> {
+    subs.edit(id, patch)
+}
+
+#[tauri::command]
+pub async fn replace_local_content(
+    subs: State<'_, Arc<SubscriptionManager>>,
+    id: i64,
+    content: String,
+) -> AppResult<SubscriptionView> {
+    subs.replace_local(id, content).await
+}
+
+#[tauri::command]
+pub async fn refresh_subscription(
+    subs: State<'_, Arc<SubscriptionManager>>,
+    id: i64,
+) -> AppResult<SubscriptionView> {
+    subs.refresh(id).await
+}
+
+#[tauri::command]
+pub fn delete_subscription(subs: State<'_, Arc<SubscriptionManager>>, id: i64) -> AppResult<()> {
+    subs.delete(id)
 }

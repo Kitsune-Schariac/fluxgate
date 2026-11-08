@@ -1,0 +1,93 @@
+# 手工构造的脱敏样例：模仿机场返回的完整 Clash 配置，服务器、凭据均为虚构
+mixed-port: 7890
+allow-lan: false
+mode: rule
+proxies:
+  - name: "剩余流量：88.5 GB"
+    type: ss
+    server: info.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: info
+  - name: "套餐到期：2026-12-31"
+    type: ss
+    server: info.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: info
+  - name: "🇯🇵 日本 01"
+    type: vmess
+    server: jp1.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    alterId: 0
+    cipher: auto
+    tls: true
+    servername: jp1.example.com
+    network: ws
+    ws-opts:
+      path: /ray
+      headers:
+        Host: cdn.example.com
+    x-unknown-field: kept
+  - name: JP-Tokyo
+    type: trojan
+    server: jp2.example.com
+    port: 443
+    password: fake-password
+    sni: jp2.example.com
+    udp: true
+  - name: 新加坡 IPLC
+    type: vless
+    server: sg1.example.com
+    port: 443
+    uuid: 22222222-3333-4444-5555-666666666666
+    tls: true
+    servername: www.microsoft.com
+    flow: xtls-rprx-vision
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: ERERERERERERERERERERERERERERERERERERERERERE
+      short-id: 0123abcd
+  - name: 123
+    type: ss
+    server: 10.0.0.1
+    port: "8388"
+    cipher: chacha20-ietf-poly1305
+    password: numeric-name
+  - name: WG
+    type: wireguard
+    server: wg.example.com
+    port: 51820
+    ip: 172.16.0.2
+    private-key: /FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFA=
+    public-key: FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK=
+  - name: 香港 01
+    type: hysteria2
+    server: hk1.example.com
+    port: 443
+    password: fake
+    sni: hk1.example.com
+  - name: 缺服务器
+    type: ss
+    port: 443
+    cipher: aes-128-gcm
+    password: x
+  - name: 端口越界
+    type: ss
+    server: e.example.com
+    port: 70000
+    cipher: aes-128-gcm
+    password: x
+  - name: 本地证书
+    type: trojan
+    server: e.example.com
+    port: 443
+    password: x
+    certificate: C:\certs\client.pem
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: ["🇯🇵 日本 01", JP-Tokyo]
+rules:
+  - MATCH,PROXY

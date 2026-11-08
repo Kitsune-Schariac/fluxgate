@@ -527,7 +527,7 @@ fn status_of(inner: &Inner) -> CoreStatus {
 }
 
 /// 在数据库锁内执行一小段操作。锁内只做本地读写，不做网络 IO（backend/database-guidelines.md）。
-fn with_db<T>(
+pub(crate) fn with_db<T>(
     app: &AppHandle,
     f: impl FnOnce(&rusqlite::Connection) -> Result<T, crate::error::AppError>,
 ) -> Result<T, crate::error::AppError> {
