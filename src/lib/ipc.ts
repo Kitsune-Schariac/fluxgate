@@ -314,6 +314,8 @@ export interface CompilerSettings {
   overrideYaml: string;
   /** 全局测速地址，智能组的 probe.url 为 null 时使用 */
   probeUrl: string;
+  /** 识别连接所属进程：开 = find-process-mode always，关 = strict */
+  findProcess: boolean;
 }
 
 export interface Orchestration {
@@ -502,4 +504,123 @@ export function onEngineGroupUpdated(handler: (groupId: number) => void): Promis
   return listen<{ groupId: number }>('engine-group-updated', (event) => {
     handler(event.payload.groupId);
   });
+}
+
+// ---- 流量统计与连接（src-tauri/src/stats.rs、stats/store.rs） ----
+
+export interface ConnectionView {
+  id: string;
+  /** 拿不到时为空串 */
+  host: string;
+  /** 关闭进程识别或查不到时为空串 */
+  process: string;
+  /** `Match` 或 `RuleSet,geosite-cn` 这样的「规则名,内容」 */
+  rule: string;
+  /** 出站链，从最终节点到最外层的组 */
+  chains: string[];
+  network: string;
+  /** 累计字节 */
+  upload: number;
+  download: number;
+  /** 字节每秒（与约 1 秒前的快照相差） */
+  uploadSpeed: number;
+  downloadSpeed: number;
+  /** RFC 3339 */
+  start: string;
+}
+
+export function startConnectionsFeed(): Promise<void> {
+  return invoke('start_connections_feed');
+}
+
+export function stopConnectionsFeed(): Promise<void> {
+  return invoke('stop_connections_feed');
+}
+
+/** 连接页打开期间每秒推送一次全量连接列表 */
+export function onConnections(handler: (connections: ConnectionView[]) => void): Promise<UnlistenFn> {
+  return listen<{ connections: ConnectionView[] }>('stats-connections', (event) => {
+    handler(event.payload.connections);
+  });
+}
+
+export function closeConnection(id: string): Promise<void> {
+  return invoke('close_connection', { id });
+}
+
+export function closeAllConnections(): Promise<void> {
+  return invoke('close_all_connections');
+}
+
+export interface TrafficRate {
+  /** 字节每秒 */
+  up: number;
+  down: number;
+}
+
+export function startRealtime(): Promise<void> {
+  return invoke('start_realtime');
+}
+
+export function stopRealtime(): Promise<void> {
+  return invoke('stop_realtime');
+}
+
+export function onTraffic(handler: (rate: TrafficRate) => void): Promise<UnlistenFn> {
+  return listen<TrafficRate>('core-traffic', (event) => {
+    handler(event.payload);
+  });
+}
+
+/** 内核内存占用，字节 */
+export function onMemory(handler: (inuse: number) => void): Promise<UnlistenFn> {
+  return listen<{ inuse: number }>('core-memory', (event) => {
+    handler(event.payload.inuse);
+  });
+}
+
+export type Granularity = 'minute' | 'hour';
+export type Dimension = 'host' | 'process' | 'node' | 'rule';
+
+export interface TrafficPoint {
+  /** 分钟或小时起点的 Unix 秒 */
+  at: number;
+  upload: number;
+  download: number;
+}
+
+export interface Volume {
+  upload: number;
+  download: number;
+}
+
+export interface TopItem extends Volume {
+  /** 维度取值；空串表示拿不到 */
+  key: string;
+}
+
+export interface TrafficTop {
+  items: TopItem[];
+  /** 范围内总量（来自内核全局计数） */
+  total: Volume;
+  /** 总量减去各维度明细之和：快照没看到的短连接 */
+  unattributed: Volume;
+}
+
+/** `[from, to)` 内的总量序列（Unix 秒），没有流量的时间点不返回 */
+export function getTrafficTrend(
+  from: number,
+  to: number,
+  granularity: Granularity,
+): Promise<TrafficPoint[]> {
+  return invoke<TrafficPoint[]>('get_traffic_trend', { from, to, granularity });
+}
+
+export function getTrafficTop(
+  from: number,
+  to: number,
+  dimension: Dimension,
+  limit: number,
+): Promise<TrafficTop> {
+  return invoke<TrafficTop>('get_traffic_top', { from, to, dimension, limit });
 }

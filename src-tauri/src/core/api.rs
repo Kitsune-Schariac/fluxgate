@@ -49,27 +49,44 @@ struct RawLog {
     payload: String,
 }
 
-/// 订阅 `/logs`，每收到一条就回调。连接断开（内核重启等）时返回，由调用方决定是否重连。
-pub async fn stream_logs(
+/// 订阅内核的一个 WebSocket 推送（`/logs`、`/connections`、`/traffic`、`/memory`），每条消息按 JSON 解析后回调；
+/// 解析不了的消息跳过。连接断开（内核重启等）时返回，由调用方决定是否重连。
+async fn stream_json<T: serde::de::DeserializeOwned>(
     ep: &Endpoint,
-    level: LogLevel,
-    mut on_entry: impl FnMut(LogEntry),
+    path_and_query: &str,
+    mut on_item: impl FnMut(T),
 ) -> Result<(), String> {
-    let url = format!("ws://127.0.0.1:{}/logs?level={}", ep.port, level.as_query());
+    let url = format!("ws://127.0.0.1:{}{path_and_query}", ep.port);
     let mut req = url.into_client_request().map_err(|e| e.to_string())?;
     let auth =
         HeaderValue::from_str(&format!("Bearer {}", ep.secret)).map_err(|e| e.to_string())?;
     req.headers_mut().insert("Authorization", auth);
     let (mut ws, _) = tokio_tungstenite::connect_async(req)
         .await
-        .map_err(|e| format!("连接内核日志失败：{e}"))?;
+        .map_err(|e| format!("连接内核推送失败：{e}"))?;
     while let Some(msg) = ws.next().await {
         let text = match msg.map_err(|e| e.to_string())? {
             Message::Text(t) => t,
             Message::Close(_) => break,
             _ => continue,
         };
-        if let Ok(raw) = serde_json::from_str::<RawLog>(&text) {
+        if let Ok(item) = serde_json::from_str::<T>(&text) {
+            on_item(item);
+        }
+    }
+    Ok(())
+}
+
+/// 订阅 `/logs`，每收到一条就回调。
+pub async fn stream_logs(
+    ep: &Endpoint,
+    level: LogLevel,
+    mut on_entry: impl FnMut(LogEntry),
+) -> Result<(), String> {
+    stream_json(
+        ep,
+        &format!("/logs?level={}", level.as_query()),
+        |raw: RawLog| {
             let time = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -78,9 +95,88 @@ pub async fn stream_logs(
                 message: raw.payload,
                 time,
             });
-        }
-    }
-    Ok(())
+        },
+    )
+    .await
+}
+
+/// `/connections` 的一份快照（V1 实测结构，见父任务 research/tech-facts.md）。只声明用到的字段。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionsSnapshot {
+    /// 内核启动以来的全局累计字节，内核重启归零
+    pub upload_total: u64,
+    pub download_total: u64,
+    /// 没有连接时内核给的是 `null` 而不是 `[]`
+    #[serde(default)]
+    pub connections: Option<Vec<Connection>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connection {
+    pub id: String,
+    /// 该连接累计字节
+    #[serde(default)]
+    pub upload: u64,
+    #[serde(default)]
+    pub download: u64,
+    /// RFC 3339，带时区
+    #[serde(default)]
+    pub start: String,
+    /// 出站链，从最终节点到最外层的组，例如 `["节点A", "智能组"]`
+    #[serde(default)]
+    pub chains: Vec<String>,
+    /// `Match` / `DomainSuffix` / `RuleSet` …（驼峰写法，不是配置里的 `DOMAIN-SUFFIX`）
+    #[serde(default)]
+    pub rule: String,
+    #[serde(default)]
+    pub rule_payload: String,
+    #[serde(default)]
+    pub metadata: Metadata,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Metadata {
+    pub network: String,
+    pub host: String,
+    pub sniff_host: String,
+    #[serde(rename = "destinationIP")]
+    pub destination_ip: String,
+    /// 实际连上的地址；经 HTTP 代理按域名访问时 `destinationIP` 为空，只有它有值
+    pub remote_destination: String,
+    /// 进程名；`find-process-mode: strict` 且没有 PROCESS-NAME 规则时为空串
+    pub process: String,
+}
+
+/// 订阅 `/connections?interval=1000`，每秒一份全量快照。
+pub async fn stream_connections(
+    ep: &Endpoint,
+    on_snapshot: impl FnMut(ConnectionsSnapshot),
+) -> Result<(), String> {
+    stream_json(ep, "/connections?interval=1000", on_snapshot).await
+}
+
+/// `/traffic` 的一条：当前每秒上下行字节。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct TrafficRate {
+    pub up: u64,
+    pub down: u64,
+}
+
+pub async fn stream_traffic(ep: &Endpoint, on_rate: impl FnMut(TrafficRate)) -> Result<(), String> {
+    stream_json(ep, "/traffic", on_rate).await
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MemoryUsage {
+    /// 字节
+    pub inuse: u64,
+}
+
+pub async fn stream_memory(ep: &Endpoint, on_usage: impl FnMut(MemoryUsage)) -> Result<(), String> {
+    stream_json(ep, "/memory", on_usage).await
 }
 
 /// 控制接口只在本机，必须 `no_proxy`：环境里的 HTTP(S)_PROXY 会把 127.0.0.1 的请求转给别的代理软件。
@@ -291,6 +387,34 @@ pub async fn close_connections_via(
     Ok(requested)
 }
 
+/// `DELETE /connections/{id}`：断开一条连接（连接页）。
+pub async fn close_connection(ep: &Endpoint, id: &str) -> Result<(), String> {
+    // id 原样拼进路径，所以先校验字符集（见 close_connections_via）
+    if !is_connection_id(id) {
+        return Err("连接 id 不合法".into());
+    }
+    send_delete(ep, &format!("/connections/{id}")).await
+}
+
+/// `DELETE /connections`：断开全部连接。
+pub async fn close_all_connections(ep: &Endpoint) -> Result<(), String> {
+    send_delete(ep, "/connections").await
+}
+
+async fn send_delete(ep: &Endpoint, path: &str) -> Result<(), String> {
+    let resp = http()?
+        .delete(format!("http://127.0.0.1:{}{path}", ep.port))
+        .bearer_auth(&ep.secret)
+        .send()
+        .await
+        .map_err(|e| format!("断开连接失败：{e}"))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("断开连接失败：HTTP {}", resp.status()))
+    }
+}
+
 fn is_connection_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
@@ -311,5 +435,48 @@ mod tests {
         assert!(!is_connection_id(""));
         assert!(!is_connection_id("../configs"));
         assert!(!is_connection_id("a?b"));
+    }
+
+    /// V1 实测时内核返回的原文（只删了与解析无关的几个字段）。
+    const SNAPSHOT: &str = r#"{
+        "downloadTotal": 713964, "uploadTotal": 672,
+        "connections": [{
+            "id": "999d2262-acba-4b46-af89-bc9f62c9ddf0",
+            "metadata": {
+                "network": "tcp", "type": "HTTPS", "sourceIP": "127.0.0.1", "destinationIP": "",
+                "sourceGeoIP": null, "destinationGeoIP": null, "sourcePort": "6654", "destinationPort": "443",
+                "host": "mirrors.aliyun.com", "dnsMode": "normal", "uid": 0, "process": "", "processPath": "",
+                "remoteDestination": "36.136.90.155", "dscp": 0, "sniffHost": ""
+            },
+            "upload": 672, "download": 713964, "start": "2026-11-09T17:20:24.0461956+08:00",
+            "chains": ["DIRECT"], "providerChains": [""], "rule": "Match", "rulePayload": ""
+        }],
+        "memory": 0
+    }"#;
+
+    #[test]
+    fn parses_connections_snapshot_from_kernel() {
+        let snap: ConnectionsSnapshot = serde_json::from_str(SNAPSHOT).expect("parse snapshot");
+        assert_eq!(snap.download_total, 713_964);
+        assert_eq!(snap.upload_total, 672);
+        let conns = snap.connections.expect("connections");
+        let c = &conns[0];
+        assert_eq!(c.id, "999d2262-acba-4b46-af89-bc9f62c9ddf0");
+        assert_eq!((c.upload, c.download), (672, 713_964));
+        assert_eq!(c.chains, ["DIRECT"]);
+        assert_eq!(c.rule, "Match");
+        assert_eq!(c.metadata.host, "mirrors.aliyun.com");
+        assert_eq!(c.metadata.destination_ip, "");
+        assert_eq!(c.metadata.remote_destination, "36.136.90.155");
+        assert_eq!(c.metadata.network, "tcp");
+    }
+
+    #[test]
+    fn null_connections_parse_as_none() {
+        let snap: ConnectionsSnapshot = serde_json::from_str(
+            r#"{"downloadTotal":0,"uploadTotal":0,"connections":null,"memory":0}"#,
+        )
+        .expect("parse");
+        assert!(snap.connections.is_none());
     }
 }

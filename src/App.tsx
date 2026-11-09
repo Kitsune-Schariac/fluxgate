@@ -5,12 +5,13 @@ import { useTheme, type ThemeController } from './hooks/useTheme';
 import type { Issue } from './lib/ipc';
 import { pageOfIssue } from './lib/orchestration';
 import { NAV_ITEMS, type NavItem, type PageId } from './navigation';
+import { ConnectionsPage } from './pages/ConnectionsPage';
 import { LogsPage } from './pages/LogsPage';
 import { OrchestrationPage } from './pages/OrchestrationPage';
 import { OverviewPage } from './pages/OverviewPage';
-import { PlaceholderPage } from './pages/PlaceholderPage';
 import { RulesPage } from './pages/RulesPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { StatsPage } from './pages/StatsPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
 
 interface PageNav {
@@ -69,7 +70,8 @@ function renderPage(item: NavItem, theme: ThemeController, nav: PageNav) {
     case 'rules':
       return <RulesPage summary={item.summary} {...nav} />;
     case 'connections':
+      return <ConnectionsPage summary={item.summary} />;
     case 'stats':
-      return <PlaceholderPage title={item.label} summary={item.summary} />;
+      return <StatsPage summary={item.summary} />;
   }
 }

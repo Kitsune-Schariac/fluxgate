@@ -51,7 +51,7 @@ import {
   nodesBySubscription,
   SCORE_VARIABLES,
 } from '../lib/orchestration';
-import { BUTTON, CONTROL, INPUT, PRIMARY_BUTTON } from '../lib/styles';
+import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import { regionName } from '../lib/subscription';
 
 interface OrchestrationPageProps {
@@ -63,12 +63,6 @@ interface OrchestrationPageProps {
 
 /** 右栏正在编辑的对象：已有的组，或新建某一类 */
 type Selection = { kind: 'group'; id: number } | { kind: 'new'; def: GroupDef['kind'] } | null;
-
-const ICON_BUTTON = [
-  'flex size-7 shrink-0 items-center justify-center rounded-md text-fg-muted outline-none',
-  'hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent',
-  'disabled:cursor-not-allowed disabled:opacity-40 motion-safe:transition-colors',
-].join(' ');
 
 export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPageProps) {
   const { state, reload } = useOrchestration();

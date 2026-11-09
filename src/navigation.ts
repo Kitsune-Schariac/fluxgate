@@ -29,9 +29,9 @@ export interface NavItem {
 }
 
 // 顺序即侧边栏顺序。编排、规则由 fg-compiler 实现（智能组的指标与切换记录归 fg-switch-engine）；
-// 连接、统计仍是占位页，归 fg-stats
+// 连接、统计与概览的实时面板归 fg-stats
 export const NAV_ITEMS: readonly NavItem[] = [
-  { id: 'overview', label: '概览', icon: LayoutDashboard, summary: '运行状态与应用信息。' },
+  { id: 'overview', label: '概览', icon: LayoutDashboard, summary: '运行状态、实时速率与应用信息。' },
   {
     id: 'subscriptions',
     label: '订阅',

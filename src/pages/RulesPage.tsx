@@ -32,7 +32,7 @@ import {
   type Target,
 } from '../lib/ipc';
 import { defaultRule, RULE_TYPES, rulePayloadText, ruleTypeInfo, targetLabel } from '../lib/orchestration';
-import { BUTTON, CONTROL, INPUT } from '../lib/styles';
+import { BUTTON, CONTROL, ICON_BUTTON, INPUT } from '../lib/styles';
 import { hostOf } from '../lib/subscription';
 
 interface RulesPageProps {
@@ -47,12 +47,6 @@ type DialogState =
   | { kind: 'delete-rule'; rule: Rule }
   | { kind: 'delete-provider'; provider: Provider }
   | null;
-
-const ICON_BUTTON = [
-  'flex size-7 shrink-0 items-center justify-center rounded-md text-fg-muted outline-none',
-  'hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent',
-  'disabled:cursor-not-allowed disabled:opacity-40 motion-safe:transition-colors',
-].join(' ');
 
 const PROVIDER_INTERVALS: readonly { value: number; label: string }[] = [
   { value: 0, label: '不自动更新' },

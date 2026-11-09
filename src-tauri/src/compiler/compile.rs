@@ -410,6 +410,15 @@ fn base_config(
     cfg.insert("mode".into(), json!(core.mode));
     cfg.insert("log-level".into(), json!("info"));
     cfg.insert("ipv6".into(), json!(settings.ipv6));
+    // 默认的 strict 在没有 PROCESS-NAME 规则时不查进程，连接的 process 字段为空，统计页就没有进程维度（V1 实测）
+    cfg.insert(
+        "find-process-mode".into(),
+        json!(if settings.find_process {
+            "always"
+        } else {
+            "strict"
+        }),
+    );
     // 手动组的选择由内核记住（按组名存在 cache.db），热重载和重启后保持
     cfg.insert("profile".into(), json!({ "store-selected": true }));
 
@@ -866,6 +875,15 @@ rules: [\"MATCH,REJECT\"]
         assert!(v["dns"].get("fake-ip-range").is_none());
         assert_eq!(v["dns"]["ipv6"], true);
         assert_eq!(v["ipv6"], true);
+    }
+
+    #[test]
+    fn find_process_mode_follows_setting() {
+        let mut f = Fixture::new();
+        assert_eq!(f.value()["find-process-mode"], "always");
+        // 关闭时回到 strict 而不是 off：off 会让 PROCESS-NAME 规则失效
+        f.settings.find_process = false;
+        assert_eq!(f.value()["find-process-mode"], "strict");
     }
 
     #[test]

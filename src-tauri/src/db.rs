@@ -97,6 +97,29 @@ const MIGRATIONS: &[&str] = &[
         snapshot    TEXT    NOT NULL
     ) STRICT;
     CREATE INDEX switch_events_group_at ON switch_events (group_id, switched_at);",
+    // v5：流量统计（fg-stats）。明细按小时 × 四个维度聚合，主键以 hour 打头，时间范围查询走主键范围扫描。
+    // 总量单独两张表：它来自内核全局累计计数，比按连接归属的明细完整（短连接看不到），
+    // 「未归属」= 总量 − 明细之和，30 / 90 天的范围超出分钟表保留期，所以还要一张按小时的总量
+    "CREATE TABLE traffic_hourly (
+        hour     INTEGER NOT NULL,
+        host     TEXT    NOT NULL,
+        process  TEXT    NOT NULL,
+        node     TEXT    NOT NULL,
+        rule     TEXT    NOT NULL,
+        upload   INTEGER NOT NULL,
+        download INTEGER NOT NULL,
+        PRIMARY KEY (hour, host, process, node, rule)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE traffic_hourly_total (
+        hour     INTEGER PRIMARY KEY,
+        upload   INTEGER NOT NULL,
+        download INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE traffic_minute_total (
+        minute   INTEGER PRIMARY KEY,
+        upload   INTEGER NOT NULL,
+        download INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 /// 本程序认识的最新 schema 版本。
@@ -208,6 +231,9 @@ mod tests {
         assert!(table_exists(&conn, "rules"));
         assert!(table_exists(&conn, "probe_samples"));
         assert!(table_exists(&conn, "switch_events"));
+        assert!(table_exists(&conn, "traffic_hourly"));
+        assert!(table_exists(&conn, "traffic_hourly_total"));
+        assert!(table_exists(&conn, "traffic_minute_total"));
         let mode: String = conn
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .expect("journal_mode");

@@ -384,6 +384,9 @@ pub struct CompilerSettings {
     pub override_yaml: String,
     /// 全局测速地址：智能组的 `probe.url` 留空时用它（fg-switch-engine）
     pub probe_url: String,
+    /// 识别连接所属进程（fg-stats）。开 = `find-process-mode: always`，统计页才有进程维度；
+    /// 关 = `strict`（只在有 PROCESS-NAME 规则时查），不用 `off`，那样 PROCESS-NAME 规则会失效
+    pub find_process: bool,
 }
 
 /// generate_204 只回一个空响应，测速流量最小；测速走节点出站，国内直连不通也不影响
@@ -397,6 +400,7 @@ impl Default for CompilerSettings {
             dns_mode: DnsMode::FakeIp,
             override_yaml: String::new(),
             probe_url: DEFAULT_PROBE_URL.to_owned(),
+            find_process: true,
         }
     }
 }
@@ -910,6 +914,7 @@ mod tests {
             "old saved settings get the default"
         );
         assert!(s.ipv6);
+        assert!(s.find_process, "old saved settings get process lookup on");
         assert_eq!(s.final_target, Target::Direct);
         assert_eq!(s.dns_mode, DnsMode::FakeIp);
         assert_eq!(

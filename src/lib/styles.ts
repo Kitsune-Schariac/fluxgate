@@ -18,3 +18,10 @@ export const CONTROL = [
   'outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50',
 ].join(' ');
 export const INPUT = [CONTROL, 'w-full'].join(' ');
+
+// 只有图标的方形按钮（上移 / 下移、删除、断开），必须配 aria-label
+export const ICON_BUTTON = [
+  'flex size-7 shrink-0 items-center justify-center rounded-md text-fg-muted outline-none',
+  'hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent',
+  'disabled:cursor-not-allowed disabled:opacity-40 motion-safe:transition-colors',
+].join(' ');

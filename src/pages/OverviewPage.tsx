@@ -5,8 +5,12 @@ import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
+import { TimeSeriesChart, type ChartLine } from '../components/TimeSeriesChart';
 import { useCoreStatus } from '../hooks/useCoreStatus';
+import { useRealtimeTraffic } from '../hooks/useRealtimeTraffic';
 import { errorMessage, getAppInfo, type AppInfo, type CoreMode, type CoreStatus } from '../lib/ipc';
+import { formatSpeed } from '../lib/stats';
+import { formatBytes } from '../lib/subscription';
 
 interface OverviewPageProps {
   summary: string;
@@ -16,6 +20,12 @@ type InfoState =
   | { status: 'loading' }
   | { status: 'ready'; info: AppInfo }
   | { status: 'error'; message: string };
+
+// 模块级常量：图表按它重建，不能每次渲染新建
+const RATE_LINES: readonly ChartLine[] = [
+  { label: '下载', tone: 'accent' },
+  { label: '上传', tone: 'muted' },
+];
 
 const MODE_OPTIONS: readonly SegmentOption<CoreMode>[] = [
   { value: 'rule', label: '规则' },
@@ -85,6 +95,14 @@ export function OverviewPage({ summary }: OverviewPageProps) {
             <p role="alert" className="mt-3 text-xs text-danger">
               {status.error}
             </p>
+          )}
+        </Panel>
+
+        <Panel title="实时">
+          {status?.core.state === 'running' ? (
+            <RealtimeTraffic />
+          ) : (
+            <p className="text-sm text-fg-muted">内核未运行</p>
           )}
         </Panel>
 
@@ -170,6 +188,44 @@ export function OverviewPage({ summary }: OverviewPageProps) {
           )}
         </Panel>
       </div>
+    </>
+  );
+}
+
+/** 单独成组件：只在内核运行、面板显示时挂载，挂载期间后端才订阅 /traffic 与 /memory */
+function RealtimeTraffic() {
+  const { xs, up, down, memory, error } = useRealtimeTraffic();
+  const lastUp = up.at(-1) ?? 0;
+  const lastDown = down.at(-1) ?? 0;
+  return (
+    <>
+      <dl className="mb-3 flex gap-6 text-sm">
+        <div>
+          <dt className="text-xs text-fg-muted">下载</dt>
+          <dd className="tabular-nums">{formatSpeed(lastDown)}</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-fg-muted">上传</dt>
+          <dd className="tabular-nums">{formatSpeed(lastUp)}</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-fg-muted">内核内存</dt>
+          <dd className="tabular-nums">{memory === null ? '—' : formatBytes(memory)}</dd>
+        </div>
+      </dl>
+      <TimeSeriesChart
+        lines={RATE_LINES}
+        xs={xs}
+        data={[down, up]}
+        formatValue={formatSpeed}
+        label={`最近 60 秒的速率：当前下载 ${formatSpeed(lastDown)}，上传 ${formatSpeed(lastUp)}`}
+        height={140}
+      />
+      {error !== null && (
+        <p role="alert" className="mt-2 text-xs text-danger">
+          订阅实时速率失败：{error}
+        </p>
+      )}
     </>
   );
 }

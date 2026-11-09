@@ -27,6 +27,21 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
   listSubscriptions: vi.fn(() => Promise.resolve([])),
   listNodes: vi.fn(() => Promise.resolve([])),
   onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
+  onTraffic: vi.fn(() => Promise.resolve(() => undefined)),
+  onMemory: vi.fn(() => Promise.resolve(() => undefined)),
+  startRealtime: vi.fn(() => Promise.resolve()),
+  stopRealtime: vi.fn(() => Promise.resolve()),
+  onConnections: vi.fn(() => Promise.resolve(() => undefined)),
+  startConnectionsFeed: vi.fn(() => Promise.resolve()),
+  stopConnectionsFeed: vi.fn(() => Promise.resolve()),
+  getTrafficTrend: vi.fn(() => Promise.resolve([])),
+  getTrafficTop: vi.fn(() =>
+    Promise.resolve({
+      items: [],
+      total: { upload: 0, download: 0 },
+      unattributed: { upload: 0, download: 0 },
+    }),
+  ),
   getAppInfo: vi.fn(() =>
     Promise.resolve({
       version: '0.1.0',
@@ -35,6 +50,11 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
       schemaVersion: 1,
     }),
   ),
+}));
+
+// uPlot 要画 canvas，jsdom 里没有
+vi.mock('./components/TimeSeriesChart', () => ({
+  TimeSeriesChart: ({ label }: { label: string }) => <div role="img" aria-label={label} />,
 }));
 
 vi.mock('@tauri-apps/plugin-autostart', () => ({

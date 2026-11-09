@@ -11,6 +11,7 @@ mod db;
 mod engine;
 mod error;
 mod logging;
+mod stats;
 mod subscription;
 mod win32;
 
@@ -27,6 +28,7 @@ use crate::compiler::CompilerManager;
 use crate::core::{CoreManager, Mode, SettingsPatch, TrayItems};
 use crate::engine::EngineManager;
 use crate::error::{AppError, AppResult};
+use crate::stats::StatsManager;
 use crate::subscription::SubscriptionManager;
 
 /// 与 tauri.conf.json 里窗口配置的 label 保持一致。
@@ -77,6 +79,12 @@ pub fn run() {
             app.manage(Arc::clone(&engine));
             engine.spawn();
 
+            // 统计采集要向内核管理器要 endpoint，放在它之后；用自己的数据库连接，所以要在 AppState 之后（库已迁移）
+            let db_path = app.state::<AppState>().db_path.clone();
+            let stats = StatsManager::new(app.handle().clone(), &db_path)?;
+            app.manage(Arc::clone(&stats));
+            stats.spawn();
+
             let subscriptions = SubscriptionManager::new(app.handle().clone());
             app.manage(Arc::clone(&subscriptions));
             subscriptions.spawn();
@@ -88,9 +96,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 日志订阅只服务于窗口；窗口销毁后不再占用内核 WebSocket
+            // 日志、连接列表、实时速率的推送只服务于窗口；窗口销毁后不再占用内核 WebSocket
             if let WindowEvent::Destroyed = event {
                 window.app_handle().state::<Arc<CoreManager>>().stop_logs();
+                window
+                    .app_handle()
+                    .state::<Arc<StatsManager>>()
+                    .on_window_destroyed();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -128,6 +140,14 @@ pub fn run() {
             commands::select_group_member,
             commands::get_smart_group_status,
             commands::list_switch_events,
+            commands::start_connections_feed,
+            commands::stop_connections_feed,
+            commands::close_connection,
+            commands::close_all_connections,
+            commands::start_realtime,
+            commands::stop_realtime,
+            commands::get_traffic_trend,
+            commands::get_traffic_top,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");
@@ -140,9 +160,10 @@ pub fn run() {
         } => api.prevent_exit(),
         // 真正退出前把系统代理还给用户。降级模式的服务与内核在 Job 里，随进程退出自动结束；
         // 服务模式下内核继续运行（父任务 design.md §10）
-        // 探测样本平时 60 秒落库一次，退出前补写最后一批，重启后指标才连续
+        // 探测样本、流量统计平时 60 秒落库一次，退出前补写最后一批，重启后指标才连续
         RunEvent::Exit => {
             app.state::<Arc<EngineManager>>().flush();
+            app.state::<Arc<StatsManager>>().flush();
             app.state::<Arc<CoreManager>>().on_exit();
         }
         _ => {}

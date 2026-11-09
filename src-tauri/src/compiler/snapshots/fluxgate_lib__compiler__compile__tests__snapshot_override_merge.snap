@@ -8,6 +8,7 @@ expression: "serde_json::to_string_pretty(&v).expect(\"pretty\")"
   "mode": "rule",
   "log-level": "debug",
   "ipv6": false,
+  "find-process-mode": "always",
   "tun": {
     "enable": true,
     "device": "FluxGate",

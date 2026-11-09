@@ -14,6 +14,7 @@ use crate::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use crate::db;
 use crate::engine::{EngineManager, SmartGroupStatus, SwitchEvent};
 use crate::error::{AppError, AppResult};
+use crate::stats::{Dimension, Granularity, StatsManager, TrafficPoint, TrafficTop};
 use crate::subscription::{
     LocalInput, NodeView, RemoteInput, SubscriptionManager, SubscriptionPatch, SubscriptionView,
 };
@@ -267,4 +268,67 @@ pub fn list_switch_events(
     limit: u32,
 ) -> AppResult<Vec<SwitchEvent>> {
     engine.events(group_id, limit)
+}
+
+#[tauri::command]
+pub fn start_connections_feed(stats: State<'_, Arc<StatsManager>>) {
+    stats.set_connections_feed(true);
+}
+
+#[tauri::command]
+pub fn stop_connections_feed(stats: State<'_, Arc<StatsManager>>) {
+    stats.set_connections_feed(false);
+}
+
+#[tauri::command]
+pub async fn close_connection(core: State<'_, Arc<CoreManager>>, id: String) -> AppResult<()> {
+    let ep = core
+        .endpoint()
+        .await
+        .ok_or_else(|| AppError::Core("内核未运行".into()))?;
+    crate::core::api::close_connection(&ep, &id)
+        .await
+        .map_err(AppError::Core)
+}
+
+#[tauri::command]
+pub async fn close_all_connections(core: State<'_, Arc<CoreManager>>) -> AppResult<()> {
+    let ep = core
+        .endpoint()
+        .await
+        .ok_or_else(|| AppError::Core("内核未运行".into()))?;
+    crate::core::api::close_all_connections(&ep)
+        .await
+        .map_err(AppError::Core)
+}
+
+#[tauri::command]
+pub fn start_realtime(stats: State<'_, Arc<StatsManager>>) {
+    stats.start_realtime();
+}
+
+#[tauri::command]
+pub fn stop_realtime(stats: State<'_, Arc<StatsManager>>) {
+    stats.stop_realtime();
+}
+
+#[tauri::command]
+pub async fn get_traffic_trend(
+    stats: State<'_, Arc<StatsManager>>,
+    from: i64,
+    to: i64,
+    granularity: Granularity,
+) -> AppResult<Vec<TrafficPoint>> {
+    stats.trend(from, to, granularity).await
+}
+
+#[tauri::command]
+pub async fn get_traffic_top(
+    stats: State<'_, Arc<StatsManager>>,
+    from: i64,
+    to: i64,
+    dimension: Dimension,
+    limit: u32,
+) -> AppResult<TrafficTop> {
+    stats.top(from, to, dimension, limit).await
 }

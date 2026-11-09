@@ -40,6 +40,7 @@ const model: Orchestration = {
     dnsMode: 'fake-ip',
     overrideYaml: '',
     probeUrl: 'https://www.gstatic.com/generate_204',
+    findProcess: true,
   },
 };
 

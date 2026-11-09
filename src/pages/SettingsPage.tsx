@@ -148,6 +148,22 @@ function CompilerSettingsForm({
           }}
         />
       </div>
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <p className="text-sm">识别进程</p>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            记录每条连接来自哪个程序，统计页才能按进程排行；关闭后只有用到进程规则时才识别
+          </p>
+        </div>
+        <Switch
+          label="识别进程"
+          checked={settings.findProcess}
+          disabled={busy}
+          onChange={(findProcess) => {
+            save({ ...settings, findProcess });
+          }}
+        />
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p id="dns-mode-label" className="text-sm">
