@@ -35,7 +35,8 @@ base64 = "0.22.1"
 percent-encoding = "2.3.2"
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
 # 智能组打分表达式（父任务 research：选 Rhai 是因为第二版开放完整脚本时同一引擎换 compile 即可）
-rhai = "1.27.0"
+# sync：切换引擎在 tokio 任务里持有 Engine / AST，不开时它们内部是 Rc、不能跨任务
+rhai = { version = "1.27.0", features = ["sync"] }
 regex = "1.13.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 windows-sys = { workspace = true, features = [

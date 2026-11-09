@@ -16,7 +16,9 @@ import { CompileStatusBar } from '../components/CompileStatusBar';
 import { Field } from '../components/Field';
 import { DialogActions, Modal } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
+import { Switch } from '../components/Switch';
 import { Panel } from '../components/Panel';
+import { SmartRuntimePanel } from './orchestration/SmartRuntimePanel';
 import { useCompileStatus } from '../hooks/useCompileStatus';
 import { useOrchestration } from '../hooks/useOrchestration';
 import {
@@ -218,6 +220,9 @@ export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPag
         </Panel>
 
         <div className="flex min-w-0 flex-col gap-4">
+          {editing?.definition.kind === 'smart' && (
+            <SmartRuntimePanel key={editing.id} groupId={editing.id} />
+          )}
           {selection === null || (selection.kind === 'group' && editing === undefined) ? (
             <Panel title="编辑">
               <p className="text-sm text-fg-muted">从左侧选择一个组，或新建一个。</p>
@@ -741,6 +746,21 @@ function SmartFields({
             onChange({ ...def, select: { ...def.select, failSwitchAfter } });
           }}
         />
+        <div className="col-span-full flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm">故障切换时断开旧连接</p>
+            <p className="mt-0.5 text-xs text-fg-muted">
+              内核切换节点后，已建立的连接仍走旧节点；旧节点故障时断开它们，让应用重新连接。找到更优节点时的切换不会断开
+            </p>
+          </div>
+          <Switch
+            label="故障切换时断开旧连接"
+            checked={def.select.disconnectOnFailover}
+            onChange={(disconnectOnFailover) => {
+              onChange({ ...def, select: { ...def.select, disconnectOnFailover } });
+            }}
+          />
+        </div>
       </fieldset>
     </>
   );

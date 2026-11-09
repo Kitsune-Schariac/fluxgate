@@ -6,7 +6,8 @@
 
 mod compile;
 mod model;
-mod score;
+// 切换引擎复用同一套引擎构造与变量表
+pub(crate) mod score;
 mod store;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +20,7 @@ use tokio::sync::{Notify, watch};
 
 pub use compile::{Compiled, Issue, SmartPlan, fallback};
 pub use model::{
-    CompilerSettings, Group, GroupDef, Pool, Provider, ProviderInput, Rule, RuleInput,
+    CompilerSettings, Group, GroupDef, Pool, Provider, ProviderInput, Rule, RuleInput, Select,
 };
 
 use crate::core::{CoreManager, CoreSettings, api, with_db};
@@ -125,7 +126,6 @@ impl CompilerManager {
     }
 
     /// 给 fg-switch-engine：每次成功下发后更新的智能组计划。
-    #[expect(dead_code, reason = "fg-switch-engine 订阅")]
     pub fn subscribe_plans(&self) -> watch::Receiver<Arc<Vec<SmartPlan>>> {
         self.plans.subscribe()
     }
@@ -322,7 +322,7 @@ impl CompilerManager {
     }
 
     pub fn update_settings(&self, settings: CompilerSettings) -> AppResult<CompilerSettings> {
-        model::parse_override(&settings.override_yaml).map_err(AppError::Compiler)?;
+        let settings = model::validate_settings(&settings).map_err(AppError::Compiler)?;
         self.mutate(|tx| store::save_settings(tx, &settings))?;
         Ok(settings)
     }

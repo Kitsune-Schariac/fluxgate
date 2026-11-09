@@ -12,6 +12,7 @@ use crate::compiler::{
 };
 use crate::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use crate::db;
+use crate::engine::{EngineManager, SmartGroupStatus, SwitchEvent};
 use crate::error::{AppError, AppResult};
 use crate::subscription::{
     LocalInput, NodeView, RemoteInput, SubscriptionManager, SubscriptionPatch, SubscriptionView,
@@ -249,4 +250,21 @@ pub async fn select_group_member(
     member: String,
 ) -> AppResult<()> {
     compiler.select(group_id, &member).await
+}
+
+#[tauri::command]
+pub fn get_smart_group_status(
+    engine: State<'_, Arc<EngineManager>>,
+    group_id: i64,
+) -> AppResult<SmartGroupStatus> {
+    Ok(engine.group_status(group_id))
+}
+
+#[tauri::command]
+pub fn list_switch_events(
+    engine: State<'_, Arc<EngineManager>>,
+    group_id: i64,
+    limit: u32,
+) -> AppResult<Vec<SwitchEvent>> {
+    engine.events(group_id, limit)
 }

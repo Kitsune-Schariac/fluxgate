@@ -34,7 +34,13 @@ const model: Orchestration = {
   ],
   providers: [],
   rules: [],
-  settings: { finalTarget: 'DIRECT', ipv6: false, dnsMode: 'fake-ip', overrideYaml: '' },
+  settings: {
+    finalTarget: 'DIRECT',
+    ipv6: false,
+    dnsMode: 'fake-ip',
+    overrideYaml: '',
+    probeUrl: 'https://www.gstatic.com/generate_204',
+  },
 };
 
 const okStatus: CompileStatus = { state: 'ok', issues: [], warnings: [], appliedAt: null, pending: false };
@@ -50,6 +56,11 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   previewPool: vi.fn(),
   createGroup: vi.fn(),
   getGroupSelections: vi.fn(() => Promise.resolve({})),
+  getSmartGroupStatus: vi.fn(() =>
+    Promise.resolve({ state: 'inactive', current: null, lastDecisionAt: null, error: null, nodes: [] }),
+  ),
+  listSwitchEvents: vi.fn(() => Promise.resolve([])),
+  onEngineGroupUpdated: vi.fn(() => Promise.resolve(() => undefined)),
 }));
 
 describe('OrchestrationPage', () => {

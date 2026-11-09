@@ -153,6 +153,148 @@ pub async fn select_proxy(ep: &Endpoint, group: &str, member: &str) -> Result<()
     }
 }
 
+/// 切换引擎长期持有的客户端：探测频繁，每次新建客户端会重复初始化 TLS 与连接池。
+/// 不设全局超时，由每个请求按自己的测速超时设置。
+pub fn controller_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+struct DelayResponse {
+    delay: u32,
+}
+
+/// `GET /proxies/{name}/delay`：单节点测速。不用组测速接口，它会清除自动组的 fixed 选择。
+///
+/// - `Ok(Some(ms))`：成功
+/// - `Ok(None)`：内核正常回应了失败（超时 504、测速出错 503、节点不存在 404 等），记为节点失败
+/// - `Err`：控制接口本身不可达（内核重启、热重载中），**不能**记成节点失败
+pub async fn proxy_delay(
+    client: &reqwest::Client,
+    ep: &Endpoint,
+    name: &str,
+    url: &str,
+    timeout_ms: u32,
+) -> Result<Option<u32>, String> {
+    let resp = client
+        .get(format!(
+            "http://127.0.0.1:{}/proxies/{}/delay?url={}&timeout={timeout_ms}",
+            ep.port,
+            path_segment(name),
+            path_segment(url)
+        ))
+        .bearer_auth(&ep.secret)
+        // 比测速超时多留 2 秒：内核自己的超时先到，返回 504，才能和「控制接口卡住」区分开
+        .timeout(std::time::Duration::from_millis(
+            u64::from(timeout_ms) + 2000,
+        ))
+        .send()
+        .await
+        .map_err(|e| format!("连接内核控制接口失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    // 2xx 却解析不出 delay：内核行为变了，按失败记，不能当成控制接口不可达而无限重试
+    Ok(resp.json::<DelayResponse>().await.ok().map(|d| d.delay))
+}
+
+/// `GET /proxies/{group}`：组当前选中的成员。
+pub async fn proxy_now(
+    client: &reqwest::Client,
+    ep: &Endpoint,
+    group: &str,
+) -> Result<Option<String>, String> {
+    let resp = client
+        .get(format!(
+            "http://127.0.0.1:{}/proxies/{}",
+            ep.port,
+            path_segment(group)
+        ))
+        .bearer_auth(&ep.secret)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| format!("读取当前选择失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("读取当前选择失败：HTTP {}", resp.status()));
+    }
+    let entry: ProxyEntry = resp
+        .json()
+        .await
+        .map_err(|e| format!("读取当前选择失败：{e}"))?;
+    Ok(entry.now)
+}
+
+#[derive(Deserialize)]
+struct ConnectionsResponse {
+    #[serde(default)]
+    connections: Option<Vec<ConnectionEntry>>,
+}
+
+#[derive(Deserialize)]
+struct ConnectionEntry {
+    id: String,
+    /// 出站链，从最终节点到最外层的组，例如 `["节点A", "智能组"]`
+    chains: Vec<String>,
+}
+
+/// 断开出站链里同时经过 `group` 和 `node` 的连接，返回断开的条数。V3 实测：select 组切换后，
+/// 已建立的连接继续走旧节点，切换引擎因故障切走时用它把这些连接断掉。
+pub async fn close_connections_via(
+    client: &reqwest::Client,
+    ep: &Endpoint,
+    group: &str,
+    node: &str,
+) -> Result<usize, String> {
+    let resp = client
+        .get(format!("http://127.0.0.1:{}/connections", ep.port))
+        .bearer_auth(&ep.secret)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| format!("读取连接列表失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("读取连接列表失败：HTTP {}", resp.status()));
+    }
+    let body: ConnectionsResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("读取连接列表失败：{e}"))?;
+    let ids: Vec<String> = body
+        .connections
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.chains.iter().any(|x| x == group) && c.chains.iter().any(|x| x == node))
+        .map(|c| c.id)
+        // id 原样放进路径：内核按原始路径参数比对，不做解码，编码后的 `%2D` 永远对不上（L1 实测踩过）。
+        // id 是 UUID，只放行 [0-9A-Za-z-]，别的字符不该出现，出现就跳过而不是拼进 URL
+        .filter(|id| is_connection_id(id))
+        .collect();
+    let mut requested = 0;
+    for id in ids {
+        // 内核对不存在的 id 也回 204，所以这里只能统计「请求了几条」，不代表都真的断开了；
+        // 单条失败（连接恰好自己结束了）不影响其他
+        let ok = client
+            .delete(format!("http://127.0.0.1:{}/connections/{id}", ep.port))
+            .bearer_auth(&ep.secret)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ok {
+            requested += 1;
+        }
+    }
+    Ok(requested)
+}
+
+fn is_connection_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +303,13 @@ mod tests {
     fn group_names_are_percent_encoded_in_path() {
         assert_eq!(path_segment("日本 / SG"), "%E6%97%A5%E6%9C%AC%20%2F%20SG");
         assert_eq!(path_segment("Proxy"), "Proxy");
+    }
+
+    #[test]
+    fn connection_ids_must_be_plain_uuid_characters() {
+        assert!(is_connection_id("73502845-1f2a-4c1b-9a7e-0123456789ab"));
+        assert!(!is_connection_id(""));
+        assert!(!is_connection_id("../configs"));
+        assert!(!is_connection_id("a?b"));
     }
 }

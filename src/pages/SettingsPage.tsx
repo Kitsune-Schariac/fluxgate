@@ -17,7 +17,7 @@ import {
   type DnsMode,
   type Issue,
 } from '../lib/ipc';
-import { PRIMARY_BUTTON } from '../lib/styles';
+import { INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
 
 interface SettingsPageProps {
@@ -114,6 +114,7 @@ function CompilerSettingsForm({
   onSaved: () => void;
 }) {
   const [draft, setDraft] = useState(settings.overrideYaml);
+  const [probeDraft, setProbeDraft] = useState(settings.probeUrl);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -164,6 +165,40 @@ function CompilerSettingsForm({
           }}
         />
       </div>
+      <form
+        className="flex flex-col gap-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save({ ...settings, probeUrl: probeDraft });
+        }}
+      >
+        <label htmlFor="probe-url" className="text-sm">
+          全局测速地址
+        </label>
+        <span className="text-xs text-fg-muted">
+          切换引擎经各节点访问这个地址来测延迟和失败率；智能组没有单独填写测速地址时使用它
+        </span>
+        <div className="mt-1 flex gap-2">
+          <input
+            id="probe-url"
+            className={INPUT}
+            value={probeDraft}
+            spellCheck={false}
+            required
+            onChange={(e) => {
+              setProbeDraft(e.target.value);
+            }}
+          />
+          <button
+            type="submit"
+            className={[PRIMARY_BUTTON, 'shrink-0'].join(' ')}
+            disabled={busy || probeDraft.trim() === settings.probeUrl}
+          >
+            <Save aria-hidden size={15} />
+            保存
+          </button>
+        </div>
+      </form>
       <form
         className={[
           'flex flex-col gap-2 rounded-md',

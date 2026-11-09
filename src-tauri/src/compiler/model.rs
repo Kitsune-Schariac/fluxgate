@@ -154,6 +154,9 @@ pub struct Select {
     pub cooldown_sec: u32,
     pub min_improve_pct: u32,
     pub fail_switch_after: u32,
+    /// 因故障切换时断开经旧节点的连接。V3 实测：select 组切换后已建立的连接继续走旧节点，
+    /// 旧节点已经坏了，不断开的话这些连接只会挂着直到超时
+    pub disconnect_on_failover: bool,
 }
 
 impl Default for Select {
@@ -162,6 +165,7 @@ impl Default for Select {
             cooldown_sec: 300,
             min_improve_pct: 20,
             fail_switch_after: 3,
+            disconnect_on_failover: true,
         }
     }
 }
@@ -378,7 +382,12 @@ pub struct CompilerSettings {
     pub ipv6: bool,
     pub dns_mode: DnsMode,
     pub override_yaml: String,
+    /// 全局测速地址：智能组的 `probe.url` 留空时用它（fg-switch-engine）
+    pub probe_url: String,
 }
+
+/// generate_204 只回一个空响应，测速流量最小；测速走节点出站，国内直连不通也不影响
+pub const DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 
 impl Default for CompilerSettings {
     fn default() -> Self {
@@ -387,8 +396,20 @@ impl Default for CompilerSettings {
             ipv6: false,
             dns_mode: DnsMode::FakeIp,
             override_yaml: String::new(),
+            probe_url: DEFAULT_PROBE_URL.to_owned(),
         }
     }
+}
+
+/// 保存编排设置前的校验，返回规范化后的值（测速地址去掉首尾空白）。
+pub fn validate_settings(settings: &CompilerSettings) -> Result<CompilerSettings, String> {
+    parse_override(&settings.override_yaml)?;
+    let probe_url = settings.probe_url.trim().to_owned();
+    validate_http_url(&probe_url, "全局测速地址")?;
+    Ok(CompilerSettings {
+        probe_url,
+        ..settings.clone()
+    })
 }
 
 /// 组名 / 规则集名：去掉首尾空白、非空、不超长、不含逗号（会把规则文本 `TYPE,payload,目标` 切错）。
@@ -668,6 +689,10 @@ mod tests {
         };
         assert_eq!(s.probe.interval_sec, 60);
         assert_eq!(s.select.fail_switch_after, 3);
+        assert!(
+            s.select.disconnect_on_failover,
+            "groups saved before the field existed default to on"
+        );
         assert!(s.pool.regions.is_empty());
     }
 
@@ -853,8 +878,37 @@ mod tests {
     }
 
     #[test]
+    fn settings_validation_trims_and_checks_probe_url() {
+        let ok = validate_settings(&CompilerSettings {
+            probe_url: "  http://cp.cloudflare.com  ".into(),
+            ..CompilerSettings::default()
+        })
+        .expect("ok");
+        assert_eq!(ok.probe_url, "http://cp.cloudflare.com");
+        for bad in ["", "cp.cloudflare.com", "https://"] {
+            let e = validate_settings(&CompilerSettings {
+                probe_url: bad.into(),
+                ..CompilerSettings::default()
+            })
+            .expect_err(bad);
+            assert!(e.contains("全局测速地址"), "{bad}: {e}");
+        }
+        assert!(
+            validate_settings(&CompilerSettings {
+                override_yaml: "- a".into(),
+                ..CompilerSettings::default()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
     fn compiler_settings_default_and_partial() {
         let s: CompilerSettings = serde_json::from_str(r#"{"ipv6":true}"#).expect("de");
+        assert_eq!(
+            s.probe_url, DEFAULT_PROBE_URL,
+            "old saved settings get the default"
+        );
         assert!(s.ipv6);
         assert_eq!(s.final_target, Target::Direct);
         assert_eq!(s.dns_mode, DnsMode::FakeIp);

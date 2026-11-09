@@ -32,7 +32,7 @@ export function defaultSmartDef(): SmartDef {
     pool: { subscriptions: [], regions: [], nameInclude: '', nameExclude: '', types: [] },
     probe: { url: null, intervalSec: 60, timeoutMs: 5000 },
     score: 'fail_rate_1h * 1000 + latency_p50',
-    select: { cooldownSec: 300, minImprovePct: 20, failSwitchAfter: 3 },
+    select: { cooldownSec: 300, minImprovePct: 20, failSwitchAfter: 3, disconnectOnFailover: true },
   };
 }
 

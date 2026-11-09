@@ -30,7 +30,13 @@ const model: Orchestration = {
     { id: 1, ruleType: 'RULE-SET', payload: '5', target: 'REJECT', noResolve: false, enabled: true },
     { id: 2, ruleType: 'DOMAIN-SUFFIX', payload: 'google.com', target: 'group:2', noResolve: false, enabled: true },
   ],
-  settings: { finalTarget: 'group:2', ipv6: false, dnsMode: 'fake-ip', overrideYaml: '' },
+  settings: {
+    finalTarget: 'group:2',
+    ipv6: false,
+    dnsMode: 'fake-ip',
+    overrideYaml: '',
+    probeUrl: 'https://www.gstatic.com/generate_204',
+  },
 };
 
 vi.mock('../lib/ipc', async (importOriginal) => ({

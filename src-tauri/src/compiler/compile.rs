@@ -9,8 +9,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::model::{
-    self, CompilerSettings, DnsMode, Group, GroupDef, Member, Pool, Probe, Provider, Rule,
-    RuleType, Select, Target,
+    self, CompilerSettings, DnsMode, Group, GroupDef, Member, Pool, Provider, Rule, RuleType,
+    Select, Target,
 };
 use super::score;
 use crate::core::CoreSettings;
@@ -81,7 +81,10 @@ pub struct SmartPlan {
     pub name: String,
     /// (node_id, 节点名)，顺序与 select 组的 proxies 一致
     pub nodes: Vec<(i64, String)>,
-    pub probe: Probe,
+    /// 生效的测速地址：组内设置优先，否则全局设置。引擎不用再关心「留空是什么意思」
+    pub probe_url: String,
+    pub interval_sec: u32,
+    pub timeout_ms: u32,
     pub score: String,
     pub select: Select,
 }
@@ -206,7 +209,13 @@ pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
                             group_id: g.id,
                             name: g.name.clone(),
                             nodes: pool.iter().map(|n| (n.id, n.name.clone())).collect(),
-                            probe: def.probe.clone(),
+                            probe_url: def
+                                .probe
+                                .url
+                                .clone()
+                                .unwrap_or_else(|| input.settings.probe_url.clone()),
+                            interval_sec: def.probe.interval_sec,
+                            timeout_ms: def.probe.timeout_ms,
                             score: def.score.clone(),
                             select: def.select.clone(),
                         });
@@ -553,7 +562,9 @@ fn find_cycles(groups: &[Group]) -> Vec<Issue> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::model::{Behavior, Format, ManualDef, ProviderInput, RuleInput, SmartDef};
+    use crate::compiler::model::{
+        Behavior, Format, ManualDef, Probe, ProviderInput, RuleInput, SmartDef,
+    };
     use crate::core::Mode;
 
     fn node(id: i64, sub: i64, name: &str, region: Option<&str>, kind: &str) -> NodeRow {
@@ -694,6 +705,27 @@ mod tests {
         assert_eq!(
             plan.nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             [1, 2, 3]
+        );
+        assert_eq!(plan.probe_url, model::DEFAULT_PROBE_URL);
+    }
+
+    #[test]
+    fn smart_plan_prefers_group_probe_url_over_global() {
+        let mut f = Fixture::new();
+        let mut g = smart(1, "日本新加坡", jp_sg());
+        if let GroupDef::Smart(def) = &mut g.definition {
+            def.probe.url = Some("http://cp.cloudflare.com".into());
+        }
+        f.groups.push(g);
+        f.settings.probe_url = "http://global.example/204".into();
+        assert_eq!(f.ok().smart_groups[0].probe_url, "http://cp.cloudflare.com");
+
+        let mut f = Fixture::new();
+        f.groups.push(smart(1, "日本新加坡", jp_sg()));
+        f.settings.probe_url = "http://global.example/204".into();
+        assert_eq!(
+            f.ok().smart_groups[0].probe_url,
+            "http://global.example/204"
         );
     }
 

@@ -78,6 +78,25 @@ const MIGRATIONS: &[&str] = &[
         no_resolve INTEGER NOT NULL DEFAULT 0,
         enabled    INTEGER NOT NULL DEFAULT 1
     ) STRICT;",
+    // v4：探测样本与切换记录（fg-switch-engine）。样本表的主键就是「按单位、按时间」的聚簇索引，
+    // 启动恢复走主键范围扫描，所以用 WITHOUT ROWID 而不另建索引；切换记录存节点名快照，节点删了历史仍可读
+    "CREATE TABLE probe_samples (
+        node_id   INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        url       TEXT    NOT NULL,
+        probed_at INTEGER NOT NULL,
+        delay     INTEGER,
+        PRIMARY KEY (node_id, url, probed_at)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE switch_events (
+        id          INTEGER PRIMARY KEY,
+        group_id    INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        switched_at INTEGER NOT NULL,
+        from_node   TEXT,
+        to_node     TEXT    NOT NULL,
+        reason      TEXT    NOT NULL CHECK (reason IN ('initial', 'failover', 'unavailable', 'better')),
+        snapshot    TEXT    NOT NULL
+    ) STRICT;
+    CREATE INDEX switch_events_group_at ON switch_events (group_id, switched_at);",
 ];
 
 /// 本程序认识的最新 schema 版本。
@@ -187,6 +206,8 @@ mod tests {
         assert!(table_exists(&conn, "groups"));
         assert!(table_exists(&conn, "rule_providers"));
         assert!(table_exists(&conn, "rules"));
+        assert!(table_exists(&conn, "probe_samples"));
+        assert!(table_exists(&conn, "switch_events"));
         let mode: String = conn
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .expect("journal_mode");
@@ -252,6 +273,54 @@ mod tests {
             .query_row("SELECT count(*) FROM nodes", [], |row| row.get(0))
             .expect("count");
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn deleting_node_or_group_cascades_to_engine_tables() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = open(&dir.path().join("fluxgate.db")).expect("open");
+        conn.execute_batch(
+            "INSERT INTO subscriptions (id, name, kind, user_agent, interval_min)
+                 VALUES (1, 's', 'local', 'clash.meta', 0);
+             INSERT INTO nodes (id, subscription_id, origin_name, origin_seq, position, name, type, server, port, raw)
+                 VALUES (7, 1, 'a', 1, 0, 'a', 'ss', 'example.com', 443, '{}');
+             INSERT INTO groups (id, name, kind, definition, position) VALUES (3, 'g', 'smart', '{}', 0);
+             INSERT INTO probe_samples (node_id, url, probed_at, delay) VALUES (7, 'u', 100, 80), (7, 'u', 110, NULL);
+             INSERT INTO switch_events (group_id, switched_at, from_node, to_node, reason, snapshot)
+                 VALUES (3, 100, NULL, 'a', 'initial', '{}');",
+        )
+        .expect("seed");
+
+        conn.execute("DELETE FROM nodes WHERE id = 7", [])
+            .expect("delete node");
+        conn.execute("DELETE FROM groups WHERE id = 3", [])
+            .expect("delete group");
+
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count")
+        };
+        assert_eq!(count("probe_samples"), 0);
+        assert_eq!(count("switch_events"), 0);
+    }
+
+    #[test]
+    fn switch_event_reason_is_constrained() {
+        let mut conn = Connection::open_in_memory().expect("memory db");
+        migrate(&mut conn).expect("migrate");
+        conn.execute(
+            "INSERT INTO groups (id, name, kind, definition, position) VALUES (1, 'g', 'smart', '{}', 0)",
+            [],
+        )
+        .expect("group");
+        let err = conn.execute(
+            "INSERT INTO switch_events (group_id, switched_at, to_node, reason, snapshot)
+             VALUES (1, 1, 'a', 'manual', '{}')",
+            [],
+        );
+        assert!(err.is_err(), "unknown reason must be rejected");
     }
 
     #[test]

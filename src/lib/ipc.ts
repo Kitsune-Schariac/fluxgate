@@ -227,6 +227,8 @@ export interface Select {
   cooldownSec: number;
   minImprovePct: number;
   failSwitchAfter: number;
+  /** 因故障切换时断开经旧节点的连接 */
+  disconnectOnFailover: boolean;
 }
 
 export interface SmartDef {
@@ -310,6 +312,8 @@ export interface CompilerSettings {
   ipv6: boolean;
   dnsMode: DnsMode;
   overrideYaml: string;
+  /** 全局测速地址，智能组的 probe.url 为 null 时使用 */
+  probeUrl: string;
 }
 
 export interface Orchestration {
@@ -419,4 +423,83 @@ export function getGroupSelections(): Promise<Record<string, string>> {
 
 export function selectGroupMember(groupId: number, member: string): Promise<void> {
   return invoke('select_group_member', { groupId, member });
+}
+
+// ---- 切换引擎（src-tauri/src/engine.rs、engine/decide.rs、engine/metrics.rs、engine/store.rs） ----
+
+/** running：正常；coldStart：等首轮探测；allDown：没有可用节点（不切换）；scoreError：表达式出错；
+ *  coreStopped：内核未运行；inactive：编排还没成功下发，引擎里没有这个组 */
+export type GroupState =
+  | 'running'
+  | 'coldStart'
+  | 'allDown'
+  | 'scoreError'
+  | 'coreStopped'
+  | 'inactive';
+
+export type NodeStatus = 'ok' | 'down' | 'noData' | 'scoreError';
+
+export interface NodeMetrics {
+  latencyLast: number;
+  latencyP50: number;
+  latencyAvg: number;
+  jitter: number;
+  failRate10m: number;
+  failRate1h: number;
+  samples1h: number;
+  consecutiveFails: number;
+}
+
+export interface NodeEval {
+  nodeId: number;
+  name: string;
+  status: NodeStatus;
+  /** 越小越好；无数据或计算出错时为 null */
+  score: number | null;
+  metrics: NodeMetrics;
+}
+
+export interface SmartGroupStatus {
+  state: GroupState;
+  current: string | null;
+  /** Unix 秒 */
+  lastDecisionAt: number | null;
+  /** 表达式编译失败的原因 */
+  error: string | null;
+  /** 池内顺序 */
+  nodes: NodeEval[];
+}
+
+export type SwitchReason = 'initial' | 'failover' | 'unavailable' | 'better';
+
+export interface SwitchSnapshot {
+  score: string;
+  select: Select;
+  nodes: NodeEval[];
+}
+
+export interface SwitchEvent {
+  id: number;
+  /** Unix 秒 */
+  switchedAt: number;
+  fromNode: string | null;
+  toNode: string;
+  reason: SwitchReason;
+  /** 库里的快照损坏时为 null */
+  snapshot: SwitchSnapshot | null;
+}
+
+export function getSmartGroupStatus(groupId: number): Promise<SmartGroupStatus> {
+  return invoke<SmartGroupStatus>('get_smart_group_status', { groupId });
+}
+
+export function listSwitchEvents(groupId: number, limit: number): Promise<SwitchEvent[]> {
+  return invoke<SwitchEvent[]>('list_switch_events', { groupId, limit });
+}
+
+/** 某个智能组决策完一次（或内核起停导致状态变化）时推送 */
+export function onEngineGroupUpdated(handler: (groupId: number) => void): Promise<UnlistenFn> {
+  return listen<{ groupId: number }>('engine-group-updated', (event) => {
+    handler(event.payload.groupId);
+  });
 }

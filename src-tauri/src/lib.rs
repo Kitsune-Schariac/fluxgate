@@ -8,6 +8,7 @@ mod commands;
 mod compiler;
 mod core;
 mod db;
+mod engine;
 mod error;
 mod logging;
 mod subscription;
@@ -24,6 +25,7 @@ use tauri_plugin_autostart::MacosLauncher;
 
 use crate::compiler::CompilerManager;
 use crate::core::{CoreManager, Mode, SettingsPatch, TrayItems};
+use crate::engine::EngineManager;
 use crate::error::{AppError, AppResult};
 use crate::subscription::SubscriptionManager;
 
@@ -69,6 +71,11 @@ pub fn run() {
             app.manage(Arc::clone(&core));
             build_tray(app.handle(), &core)?;
             core.spawn();
+
+            // 引擎的调度任务要用到编译器和内核管理器，所以放在两者之后
+            let engine = EngineManager::new(app.handle().clone())?;
+            app.manage(Arc::clone(&engine));
+            engine.spawn();
 
             let subscriptions = SubscriptionManager::new(app.handle().clone());
             app.manage(Arc::clone(&subscriptions));
@@ -119,6 +126,8 @@ pub fn run() {
             commands::validate_score,
             commands::get_group_selections,
             commands::select_group_member,
+            commands::get_smart_group_status,
+            commands::list_switch_events,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");
@@ -131,7 +140,11 @@ pub fn run() {
         } => api.prevent_exit(),
         // 真正退出前把系统代理还给用户。降级模式的服务与内核在 Job 里，随进程退出自动结束；
         // 服务模式下内核继续运行（父任务 design.md §10）
-        RunEvent::Exit => app.state::<Arc<CoreManager>>().on_exit(),
+        // 探测样本平时 60 秒落库一次，退出前补写最后一批，重启后指标才连续
+        RunEvent::Exit => {
+            app.state::<Arc<EngineManager>>().flush();
+            app.state::<Arc<CoreManager>>().on_exit();
+        }
         _ => {}
     });
 }
