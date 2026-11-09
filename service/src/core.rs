@@ -153,7 +153,7 @@ impl Core {
             return Ok(());
         }
         let source = std::fs::read_to_string(self.layout.source_path())
-            .map_err(|_| "尚未下发配置，无法启动内核".to_string())?;
+            .map_err(|_| format!("{}，无法启动内核", svc_proto::NO_CONFIG_ERROR))?;
         let ep = new_endpoint()?;
         let sanitized = sanitize(&source, &self.policy(&ep)).map_err(|e| e.to_string())?;
         std::fs::write(self.layout.config_path(), sanitized)

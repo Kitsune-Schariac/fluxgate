@@ -51,6 +51,33 @@ const MIGRATIONS: &[&str] = &[
         raw             TEXT    NOT NULL,
         UNIQUE (subscription_id, origin_name, origin_seq)
     ) STRICT;",
+    // v3：编排模型（fg-compiler）。组成员、规则目标、规则集引用都存 id 而不是名字：节点名会随订阅重名规则变化，
+    // 组和规则集也能改名，按名字引用会静默指错。JSON 里的引用没有外键，删除前由 compiler/store.rs 做引用检查
+    "CREATE TABLE groups (
+        id         INTEGER PRIMARY KEY,
+        name       TEXT    NOT NULL UNIQUE,
+        kind       TEXT    NOT NULL CHECK (kind IN ('smart', 'manual')),
+        definition TEXT    NOT NULL,
+        position   INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE rule_providers (
+        id           INTEGER PRIMARY KEY,
+        name         TEXT    NOT NULL UNIQUE,
+        url          TEXT    NOT NULL,
+        behavior     TEXT    NOT NULL CHECK (behavior IN ('domain', 'ipcidr', 'classical')),
+        format       TEXT    NOT NULL CHECK (format IN ('yaml', 'text', 'mrs')),
+        interval_sec INTEGER NOT NULL,
+        via          TEXT
+    ) STRICT;
+    CREATE TABLE rules (
+        id         INTEGER PRIMARY KEY,
+        position   INTEGER NOT NULL,
+        type       TEXT    NOT NULL,
+        payload    TEXT    NOT NULL,
+        target     TEXT    NOT NULL,
+        no_resolve INTEGER NOT NULL DEFAULT 0,
+        enabled    INTEGER NOT NULL DEFAULT 1
+    ) STRICT;",
 ];
 
 /// 本程序认识的最新 schema 版本。
@@ -157,6 +184,9 @@ mod tests {
         assert!(table_exists(&conn, "settings"));
         assert!(table_exists(&conn, "subscriptions"));
         assert!(table_exists(&conn, "nodes"));
+        assert!(table_exists(&conn, "groups"));
+        assert!(table_exists(&conn, "rule_providers"));
+        assert!(table_exists(&conn, "rules"));
         let mode: String = conn
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .expect("journal_mode");

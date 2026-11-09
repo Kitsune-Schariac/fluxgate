@@ -5,6 +5,7 @@
 //! 只有托盘菜单的「退出」才真正退出。
 
 mod commands;
+mod compiler;
 mod core;
 mod db;
 mod error;
@@ -21,6 +22,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
+use crate::compiler::CompilerManager;
 use crate::core::{CoreManager, Mode, SettingsPatch, TrayItems};
 use crate::error::{AppError, AppResult};
 use crate::subscription::SubscriptionManager;
@@ -58,6 +60,11 @@ pub fn run() {
             })?;
             app.manage(state);
 
+            // 编译器要先于内核注册：内核首次轮询拉起内核时就要向它要编译结果
+            let compiler = CompilerManager::new(app.handle().clone());
+            app.manage(Arc::clone(&compiler));
+            compiler.spawn();
+
             let core = CoreManager::new(app.handle().clone());
             app.manage(Arc::clone(&core));
             build_tray(app.handle(), &core)?;
@@ -94,6 +101,24 @@ pub fn run() {
             commands::replace_local_content,
             commands::refresh_subscription,
             commands::delete_subscription,
+            commands::get_orchestration,
+            commands::get_compile_status,
+            commands::create_group,
+            commands::update_group,
+            commands::delete_group,
+            commands::move_group,
+            commands::create_rule_provider,
+            commands::update_rule_provider,
+            commands::delete_rule_provider,
+            commands::create_rule,
+            commands::update_rule,
+            commands::delete_rule,
+            commands::move_rule,
+            commands::update_compiler_settings,
+            commands::preview_pool,
+            commands::validate_score,
+            commands::get_group_selections,
+            commands::select_group_member,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");

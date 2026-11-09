@@ -23,6 +23,10 @@ pub enum AppError {
     #[error("{0}")]
     Subscription(String),
 
+    /// 编排模型的校验与引用检查失败，消息已经是面向用户的完整句子
+    #[error("{0}")]
+    Compiler(String),
+
     #[error("内部错误：{0}")]
     Internal(String),
 }

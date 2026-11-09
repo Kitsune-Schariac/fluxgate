@@ -2,8 +2,9 @@
 //!
 //! 连接顺序：先找 SYSTEM 服务（系统管道），找不到就以用户权限拉起同一个 fluxgate-svc（降级模式，TUN 不可用）。
 //! 之后每 2 秒 ping 一次同步内核状态；状态变化时推送 `core-status` 事件并刷新托盘。
-//! 所有设置改动都走「保存设置 → 重新生成配置 → apply_config 热重载」这一条路径：
+//! 所有设置改动都走「保存设置 → 重新编译配置 → apply_config 热重载」这一条路径：
 //! 内核被服务自动拉起时用的是服务端保存的配置，只改运行时状态（PATCH）的话，崩溃一次设置就丢了。
+//! 配置内容由 fg-compiler 编译（`CompilerManager::compile_current`），编译不过就不下发，内核继续用上一份。
 
 pub mod api;
 pub mod config;
@@ -23,6 +24,7 @@ pub use api::LogLevel;
 pub use config::{CoreSettings, Mode};
 
 use crate::AppState;
+use crate::compiler::{self, CompilerManager};
 use crate::db;
 use crate::win32::ProxySnapshot;
 
@@ -102,6 +104,21 @@ pub struct TrayItems {
 struct Conn {
     mode: ServiceMode,
     pipe: String,
+}
+
+/// 下发失败的两种情况调用方处理不同：模型有问题时内核可以继续用服务保存的上一份配置启动；
+/// 下发本身失败（服务不可达、净化或热重载拒绝）时要把错误报出去。
+enum PushError {
+    Invalid(String),
+    Failed(String),
+}
+
+impl PushError {
+    fn into_message(self) -> String {
+        match self {
+            PushError::Invalid(m) | PushError::Failed(m) => m,
+        }
+    }
 }
 
 struct Inner {
@@ -233,8 +250,12 @@ impl CoreManager {
             // 服务重启过（例如 SCM 拉起）或首次连接：内核没在跑就把它拉起来。
             // Faulted 不自动拉起，等用户在界面上点「重启内核」
             CoreState::Stopped => {
-                self.push_config(inner).await?;
-                svc_client::call(&pipe, &Request::StartCore, SLOW).await?;
+                match self.push_config(inner).await {
+                    // 模型有问题：不下发，服务用它上次保存的配置启动
+                    Ok(()) | Err(PushError::Invalid(_)) => {}
+                    Err(PushError::Failed(e)) => return Err(e),
+                }
+                self.start_core(inner, &pipe).await?;
             }
             _ => {}
         }
@@ -301,10 +322,69 @@ impl CoreManager {
             .is_some_and(|c| c.mode == ServiceMode::System)
     }
 
-    async fn push_config(&self, inner: &Inner) -> Result<(), String> {
-        let conn = inner.conn.as_ref().ok_or("未连接服务")?;
-        let yaml = config::build(&inner.settings, Self::tun_allowed(inner));
-        svc_client::call(&conn.pipe, &Request::ApplyConfig { yaml }, SLOW).await
+    /// 编译当前模型并下发。编译结果（成功、问题列表、被拒绝）都记进 CompilerManager，界面据此显示状态条。
+    async fn push_config(&self, inner: &Inner) -> Result<(), PushError> {
+        let compiler = self.app.state::<Arc<CompilerManager>>();
+        let compiled = match compiler.compile_current(&inner.settings, Self::tun_allowed(inner)) {
+            Ok(Ok(c)) => c,
+            Ok(Err(issues)) => {
+                let message = match issues.as_slice() {
+                    [only] => format!("编排配置有问题，暂时无法应用：{}", only.message),
+                    [first, ..] => format!(
+                        "编排配置有 {} 个问题，暂时无法应用：{} 等",
+                        issues.len(),
+                        first.message
+                    ),
+                    [] => "编排配置有问题，暂时无法应用".into(),
+                };
+                compiler.record_invalid(issues);
+                return Err(PushError::Invalid(message));
+            }
+            Err(e) => return Err(PushError::Failed(e.to_string())),
+        };
+        let Some(conn) = inner.conn.as_ref() else {
+            compiler.record_compiled(compiled, false);
+            return Err(PushError::Failed("未连接服务".into()));
+        };
+        let yaml = compiled.yaml.clone();
+        match svc_client::call(&conn.pipe, &Request::ApplyConfig { yaml }, SLOW).await {
+            Ok(()) => {
+                compiler.record_compiled(compiled, true);
+                Ok(())
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "配置下发失败");
+                compiler.record_rejected(&e);
+                Err(PushError::Failed(e))
+            }
+        }
+    }
+
+    /// 启动内核。服务从没收到过配置（全新安装、且这次模型编译不过没下发）时，先下发最小配置再启动，
+    /// 保证内核能起来、界面能显示问题，而不是一直卡在「未运行」。
+    async fn start_core(&self, inner: &Inner, pipe: &str) -> Result<(), String> {
+        match svc_client::call(pipe, &Request::StartCore, SLOW).await {
+            Err(e) if e.contains(svc_proto::NO_CONFIG_ERROR) => {
+                tracing::warn!("服务还没有任何配置，先下发最小配置");
+                let yaml = compiler::fallback(&inner.settings, Self::tun_allowed(inner));
+                svc_client::call(pipe, &Request::ApplyConfig { yaml }, SLOW).await?;
+                svc_client::call(pipe, &Request::StartCore, SLOW).await
+            }
+            other => other,
+        }
+    }
+
+    /// 模型或节点变化后重新编译下发（CompilerManager 防抖后调用）。失败已记进编译状态，这里只记日志。
+    pub async fn reapply(&self) {
+        let inner = self.inner.lock().await;
+        if let Err(e) = self.push_config(&inner).await {
+            tracing::debug!(error = %e.into_message(), "重新下发未完成");
+        }
+    }
+
+    /// 当前内核控制接口。内核没在运行时为 None。
+    pub async fn endpoint(&self) -> Option<api::Endpoint> {
+        self.inner.lock().await.endpoint.clone()
     }
 
     pub async fn update_settings(&self, patch: SettingsPatch) -> Result<CoreStatus, String> {
@@ -334,7 +414,7 @@ impl CoreManager {
                     && let Err(e) = self.push_config(&inner).await
                 {
                     inner.settings = prev;
-                    return Err(e);
+                    return Err(e.into_message());
                 }
             }
             if next.system_proxy != prev.system_proxy {
@@ -368,7 +448,11 @@ impl CoreManager {
             if inner.conn.is_none() {
                 self.connect(&mut inner).await?;
             }
-            self.push_config(&inner).await?;
+            match self.push_config(&inner).await {
+                // 模型有问题：用服务保存的上一份配置重启
+                Ok(()) | Err(PushError::Invalid(_)) => {}
+                Err(PushError::Failed(e)) => return Err(e),
+            }
             let pipe = inner.conn.as_ref().ok_or("未连接服务")?.pipe.clone();
             svc_client::call(&pipe, &Request::RestartCore, SLOW).await?;
             inner.endpoint_pid = None;

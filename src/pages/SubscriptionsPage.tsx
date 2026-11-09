@@ -3,12 +3,13 @@ import {
   useEffect,
   useId,
   useMemo,
-  useRef,
   useState,
   type SyntheticEvent,
   type ReactNode,
 } from 'react';
 
+import { Field } from '../components/Field';
+import { DialogActions, Modal } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
@@ -26,6 +27,7 @@ import {
   type Subscription,
   type SubscriptionPatch,
 } from '../lib/ipc';
+import { BUTTON, CONTROL, INPUT } from '../lib/styles';
 import {
   expireText,
   formatBytes,
@@ -49,24 +51,6 @@ type DialogState =
 
 const DEFAULT_INTERVAL_MIN = 1440;
 
-const BUTTON = [
-  'flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-line px-2.5 text-sm',
-  'outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent',
-  'disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-colors',
-].join(' ');
-
-const PRIMARY_BUTTON = [
-  'flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-sm font-medium text-accent-fg',
-  'outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2',
-  'focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-opacity',
-].join(' ');
-
-// 不含宽度：文本框各自加 w-full，筛选下拉保持内容宽度（w-full 与 w-auto 同时出现时谁生效取决于 CSS 顺序，不可靠）
-const CONTROL = [
-  'h-8 rounded-md border border-line bg-surface px-2.5 text-sm select-text',
-  'outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50',
-].join(' ');
-const INPUT = [CONTROL, 'w-full'].join(' ');
 
 export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
   const { state, reload } = useSubscriptions();
@@ -448,100 +432,8 @@ function NodesPanel({ subscriptions, nodes }: { subscriptions: Subscription[]; n
   );
 }
 
-/** 原生 <dialog>：showModal 自带焦点约束、Esc 关闭和背景遮罩，不引入组件库。 */
-function Modal({
-  title,
-  busy,
-  onClose,
-  children,
-}: {
-  title: string;
-  /** 进行中时不允许 Esc 关闭，避免请求还在跑界面就消失 */
-  busy: boolean;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
 
-  useEffect(() => {
-    const dialog = ref.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, []);
 
-  return (
-    <dialog
-      ref={ref}
-      aria-labelledby={titleId}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
-      className={[
-        'm-auto w-[min(32rem,calc(100vw-2rem))] rounded-lg border border-line bg-surface p-0 text-fg',
-        'shadow-lg backdrop:bg-scrim',
-      ].join(' ')}
-    >
-      <h2 id={titleId} className="border-b border-line px-4 py-2.5 text-sm font-medium">
-        {title}
-      </h2>
-      <div className="px-4 py-3">{children}</div>
-    </dialog>
-  );
-}
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="text-sm">{label}</span>
-      {children}
-      {hint !== undefined && <span className="text-xs text-fg-muted">{hint}</span>}
-    </label>
-  );
-}
-
-function DialogActions({
-  busy,
-  busyText,
-  submitText,
-  error,
-  onClose,
-  danger = false,
-}: {
-  busy: boolean;
-  busyText: string;
-  submitText: string;
-  error: string | null;
-  onClose: () => void;
-  danger?: boolean;
-}) {
-  return (
-    <>
-      {error !== null && (
-        <p role="alert" className="text-xs text-danger">
-          {error}
-        </p>
-      )}
-      <div className="flex justify-end gap-2 pt-1">
-        <button type="button" className={[BUTTON, 'h-8 px-3'].join(' ')} disabled={busy} onClick={onClose}>
-          取消
-        </button>
-        <button
-          type="submit"
-          disabled={busy}
-          className={
-            danger
-              ? [BUTTON, 'h-8 border-danger px-3 text-danger'].join(' ')
-              : PRIMARY_BUTTON
-          }
-        >
-          {busy && <RotateCw aria-hidden size={15} className="motion-safe:animate-spin" />}
-          {busy ? busyText : submitText}
-        </button>
-      </div>
-    </>
-  );
-}
 
 interface RemoteFormValue {
   url: string;

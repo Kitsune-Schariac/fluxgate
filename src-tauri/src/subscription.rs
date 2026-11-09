@@ -2,7 +2,7 @@
 //!
 //! 更新流程固定为：拉取（无锁）→ 解析（阻塞线程池，纯函数）→ 落库（单事务，持 DB 锁不做 IO）→ 推 `subscriptions-changed`。
 //! 任何一步失败都不动节点，只记录失败原因；新增订阅要首次更新成功才建档，填错的链接不会留下空订阅。
-//! 本模块不把节点写进内核配置，由 fg-compiler 读 `nodes.raw` 接手。
+//! 本模块不把节点写进内核配置：每次变化后通知 fg-compiler，由它读 `nodes.raw` 重新编译下发。
 
 mod fetch;
 mod parse;
@@ -19,6 +19,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub use store::{NodeView, SubscriptionView};
 
+use crate::compiler::CompilerManager;
 use crate::core::{CoreManager, CoreView, with_db};
 use crate::error::{AppError, AppResult};
 use fetch::UserInfo;
@@ -404,8 +405,11 @@ impl SubscriptionManager {
         })
     }
 
+    /// 推事件给前端，并让编排重新编译下发：节点变了，智能组的节点池、手动组成员都可能跟着变。
+    /// 「更新中」那次调用节点其实没变，多编一次无害，防抖会把它和更新完成那次合并。
     fn changed(&self) {
         let _ = self.app.emit(CHANGED_EVENT, ());
+        self.app.state::<Arc<CompilerManager>>().schedule();
     }
 }
 

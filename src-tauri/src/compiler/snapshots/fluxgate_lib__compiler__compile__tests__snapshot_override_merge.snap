@@ -1,0 +1,78 @@
+---
+source: src-tauri/src/compiler/compile.rs
+expression: "serde_json::to_string_pretty(&v).expect(\"pretty\")"
+---
+{
+  "mixed-port": 17890,
+  "allow-lan": false,
+  "mode": "rule",
+  "log-level": "debug",
+  "ipv6": false,
+  "tun": {
+    "enable": true,
+    "device": "FluxGate",
+    "stack": "gvisor",
+    "auto-route": true,
+    "auto-detect-interface": true,
+    "strict-route": true,
+    "dns-hijack": [
+      "any:53",
+      "tcp://any:53"
+    ]
+  },
+  "dns": {
+    "enable": true,
+    "ipv6": false,
+    "default-nameserver": [
+      "223.5.5.5",
+      "119.29.29.29"
+    ],
+    "nameserver": [
+      "tls://1.1.1.1"
+    ],
+    "enhanced-mode": "fake-ip",
+    "fake-ip-range": "198.18.0.1/16"
+  },
+  "proxies": [
+    {
+      "name": "日本 东京 01",
+      "type": "vmess",
+      "server": "192.0.2.1",
+      "port": 443
+    },
+    {
+      "name": "日本 大阪 IPLC",
+      "type": "trojan",
+      "server": "192.0.2.2",
+      "port": 443
+    },
+    {
+      "name": "新加坡 01",
+      "type": "ss",
+      "server": "192.0.2.3",
+      "port": 443
+    },
+    {
+      "name": "香港 01",
+      "type": "ss",
+      "server": "192.0.2.4",
+      "port": 443
+    },
+    {
+      "name": "SG 专线 过期",
+      "type": "vless",
+      "server": "192.0.2.5",
+      "port": 443
+    },
+    {
+      "name": "未知地区",
+      "type": "ss",
+      "server": "192.0.2.6",
+      "port": 443
+    }
+  ],
+  "proxy-groups": [],
+  "rules": [
+    "MATCH,REJECT"
+  ]
+}

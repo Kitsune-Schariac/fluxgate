@@ -195,3 +195,228 @@ export function onSubscriptionsChanged(handler: () => void): Promise<UnlistenFn>
     handler();
   });
 }
+
+// ---- 编排（src-tauri/src/compiler.rs、compiler/model.rs、compiler/compile.rs） ----
+
+/** 规则目标 / 规则集下载出站 / 兜底目标：`DIRECT`、`REJECT` 或 `group:<组 id>` */
+export type Target = 'DIRECT' | 'REJECT' | `group:${number}`;
+
+/** 手动组成员：`node:<节点 id>`、`group:<组 id>`、`DIRECT`、`REJECT` */
+export type Member = 'DIRECT' | 'REJECT' | `node:${number}` | `group:${number}`;
+
+export interface Pool {
+  /** 订阅 id；空数组 = 全部启用的订阅 */
+  subscriptions: number[];
+  /** ISO 地区代码；空数组 = 不限 */
+  regions: string[];
+  /** Rust regex 语法，不区分大小写；空串 = 不限 */
+  nameInclude: string;
+  nameExclude: string;
+  /** 节点 type；空数组 = 不限 */
+  types: string[];
+}
+
+export interface Probe {
+  /** null = 用全局测速地址 */
+  url: string | null;
+  intervalSec: number;
+  timeoutMs: number;
+}
+
+export interface Select {
+  cooldownSec: number;
+  minImprovePct: number;
+  failSwitchAfter: number;
+}
+
+export interface SmartDef {
+  kind: 'smart';
+  pool: Pool;
+  probe: Probe;
+  score: string;
+  select: Select;
+}
+
+export interface ManualDef {
+  kind: 'manual';
+  members: Member[];
+}
+
+export type GroupDef = SmartDef | ManualDef;
+
+export interface Group {
+  id: number;
+  name: string;
+  definition: GroupDef;
+}
+
+export interface GroupInput {
+  name: string;
+  definition: GroupDef;
+}
+
+export type ProviderBehavior = 'domain' | 'ipcidr' | 'classical';
+export type ProviderFormat = 'yaml' | 'text' | 'mrs';
+
+export interface ProviderInput {
+  name: string;
+  url: string;
+  behavior: ProviderBehavior;
+  format: ProviderFormat;
+  /** 0 = 不自动更新 */
+  intervalSec: number;
+  /** null = DIRECT */
+  via: Target | null;
+}
+
+export interface Provider extends ProviderInput {
+  id: number;
+}
+
+export type RuleType =
+  | 'DOMAIN'
+  | 'DOMAIN-SUFFIX'
+  | 'DOMAIN-KEYWORD'
+  | 'DOMAIN-REGEX'
+  | 'GEOSITE'
+  | 'GEOIP'
+  | 'IP-CIDR'
+  | 'IP-CIDR6'
+  | 'SRC-IP-CIDR'
+  | 'DST-PORT'
+  | 'SRC-PORT'
+  | 'PROCESS-NAME'
+  | 'PROCESS-PATH'
+  | 'NETWORK'
+  | 'RULE-SET';
+
+export interface RuleInput {
+  ruleType: RuleType;
+  /** RULE-SET 存规则集 id 的文本 */
+  payload: string;
+  target: Target;
+  noResolve: boolean;
+  enabled: boolean;
+}
+
+export interface Rule extends RuleInput {
+  id: number;
+}
+
+export type DnsMode = 'fake-ip' | 'redir-host';
+
+export interface CompilerSettings {
+  finalTarget: Target;
+  ipv6: boolean;
+  dnsMode: DnsMode;
+  overrideYaml: string;
+}
+
+export interface Orchestration {
+  groups: Group[];
+  providers: Provider[];
+  rules: Rule[];
+  settings: CompilerSettings;
+}
+
+export type IssueKind = 'group' | 'rule' | 'provider' | 'settings' | 'override';
+
+export interface Issue {
+  location: { kind: IssueKind; id: number | null };
+  message: string;
+}
+
+/** ok：已下发（或内核未连接时编译通过）；invalid：模型有问题未下发；rejected：服务或内核拒绝 */
+export type CompileState = 'ok' | 'invalid' | 'rejected';
+
+export interface CompileStatus {
+  state: CompileState;
+  issues: Issue[];
+  warnings: Issue[];
+  /** Unix 秒：最近一次成功下发 */
+  appliedAt: number | null;
+  pending: boolean;
+}
+
+export function getOrchestration(): Promise<Orchestration> {
+  return invoke<Orchestration>('get_orchestration');
+}
+
+export function getCompileStatus(): Promise<CompileStatus> {
+  return invoke<CompileStatus>('get_compile_status');
+}
+
+/** 每次编译 / 下发状态变化时由 Rust 推送 */
+export function onCompileStatus(handler: (status: CompileStatus) => void): Promise<UnlistenFn> {
+  return listen<CompileStatus>('compile-status', (event) => {
+    handler(event.payload);
+  });
+}
+
+export function createGroup(input: GroupInput): Promise<Group> {
+  return invoke<Group>('create_group', { input });
+}
+
+export function updateGroup(id: number, input: GroupInput): Promise<Group> {
+  return invoke<Group>('update_group', { id, input });
+}
+
+export function deleteGroup(id: number): Promise<void> {
+  return invoke('delete_group', { id });
+}
+
+/** delta：-1 上移，1 下移 */
+export function moveGroup(id: number, delta: -1 | 1): Promise<void> {
+  return invoke('move_group', { id, delta });
+}
+
+export function createRuleProvider(input: ProviderInput): Promise<Provider> {
+  return invoke<Provider>('create_rule_provider', { input });
+}
+
+export function updateRuleProvider(id: number, input: ProviderInput): Promise<Provider> {
+  return invoke<Provider>('update_rule_provider', { id, input });
+}
+
+export function deleteRuleProvider(id: number): Promise<void> {
+  return invoke('delete_rule_provider', { id });
+}
+
+export function createRule(input: RuleInput): Promise<Rule> {
+  return invoke<Rule>('create_rule', { input });
+}
+
+export function updateRule(id: number, input: RuleInput): Promise<Rule> {
+  return invoke<Rule>('update_rule', { id, input });
+}
+
+export function deleteRule(id: number): Promise<void> {
+  return invoke('delete_rule', { id });
+}
+
+export function moveRule(id: number, delta: -1 | 1): Promise<void> {
+  return invoke('move_rule', { id, delta });
+}
+
+export function updateCompilerSettings(settings: CompilerSettings): Promise<CompilerSettings> {
+  return invoke<CompilerSettings>('update_compiler_settings', { settings });
+}
+
+/** 节点池实时预览：返回命中的节点 id */
+export function previewPool(pool: Pool): Promise<number[]> {
+  return invoke<number[]>('preview_pool', { pool });
+}
+
+/** 打分表达式校验，不合法时 reject 原因文本 */
+export function validateScore(expr: string): Promise<void> {
+  return invoke('validate_score', { expr });
+}
+
+/** 组名 → 当前选中的成员名。内核未运行时为空对象 */
+export function getGroupSelections(): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>('get_group_selections');
+}
+
+export function selectGroupMember(groupId: number, member: string): Promise<void> {
+  return invoke('select_group_member', { groupId, member });
+}

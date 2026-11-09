@@ -1,0 +1,66 @@
+---
+source: src-tauri/src/compiler/compile.rs
+expression: out.yaml
+---
+{
+  "mixed-port": 17890,
+  "allow-lan": false,
+  "mode": "rule",
+  "log-level": "info",
+  "ipv6": false,
+  "profile": {
+    "store-selected": true
+  },
+  "proxies": [
+    {
+      "name": "日本 东京 01",
+      "type": "vmess",
+      "server": "192.0.2.1",
+      "port": 443
+    },
+    {
+      "name": "日本 大阪 IPLC",
+      "type": "trojan",
+      "server": "192.0.2.2",
+      "port": 443
+    },
+    {
+      "name": "新加坡 01",
+      "type": "ss",
+      "server": "192.0.2.3",
+      "port": 443
+    },
+    {
+      "name": "香港 01",
+      "type": "ss",
+      "server": "192.0.2.4",
+      "port": 443
+    },
+    {
+      "name": "SG 专线 过期",
+      "type": "vless",
+      "server": "192.0.2.5",
+      "port": 443
+    },
+    {
+      "name": "未知地区",
+      "type": "ss",
+      "server": "192.0.2.6",
+      "port": 443
+    }
+  ],
+  "proxy-groups": [
+    {
+      "name": "日本新加坡",
+      "type": "select",
+      "proxies": [
+        "日本 东京 01",
+        "日本 大阪 IPLC",
+        "新加坡 01"
+      ]
+    }
+  ],
+  "rules": [
+    "MATCH,日本新加坡"
+  ]
+}

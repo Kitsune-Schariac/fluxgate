@@ -28,8 +28,8 @@ export interface NavItem {
   summary: string;
 }
 
-// 顺序即侧边栏顺序。占位页的实现归属：编排、规则 fg-compiler / fg-switch-engine；
-// 连接、统计 fg-stats；日志 fg-core-runtime
+// 顺序即侧边栏顺序。编排、规则由 fg-compiler 实现（智能组的指标与切换记录归 fg-switch-engine）；
+// 连接、统计仍是占位页，归 fg-stats
 export const NAV_ITEMS: readonly NavItem[] = [
   { id: 'overview', label: '概览', icon: LayoutDashboard, summary: '运行状态与应用信息。' },
   {
