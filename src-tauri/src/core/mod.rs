@@ -86,13 +86,14 @@ pub struct CoreStatus {
     pub error: Option<String>,
 }
 
-/// 前端可改的设置项。端口暂不开放修改（父任务 implement.md：开发期固定隔离端口 17890）。
+/// 前端可改的设置项。
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
     pub mode: Option<Mode>,
     pub tun: Option<bool>,
     pub allow_lan: Option<bool>,
+    pub mixed_port: Option<u16>,
     pub system_proxy: Option<bool>,
 }
 
@@ -250,6 +251,9 @@ impl CoreManager {
             // 服务重启过（例如 SCM 拉起）或首次连接：内核没在跑就把它拉起来。
             // Faulted 不自动拉起，等用户在界面上点「重启内核」
             CoreState::Stopped => {
+                // 混合端口被别的程序占着时内核照样能起来，只在日志里记一条 error（实测）：界面显示「运行中」，
+                // 流量却进了别人的端口。所以启动前先查；端口空出来或用户换了端口后，下一轮轮询自然会启动
+                ensure_port_free(&inner.settings).await?;
                 match self.push_config(inner).await {
                     // 模型有问题：不下发，服务用它上次保存的配置启动
                     Ok(()) | Err(PushError::Invalid(_)) => {}
@@ -407,8 +411,26 @@ impl CoreManager {
             if next.tun && !prev.tun && !Self::tun_allowed(&inner) {
                 return Err("未安装 FluxGate 服务，TUN 模式不可用".into());
             }
+            if let Some(port) = patch.mixed_port.filter(|p| *p != prev.mixed_port) {
+                if port < config::MIN_MIXED_PORT {
+                    return Err(format!(
+                        "端口必须在 {} 到 65535 之间",
+                        config::MIN_MIXED_PORT
+                    ));
+                }
+                // 新端口这时还没有被内核监听，被占用就一定是别的程序
+                if !port_available(port, next.allow_lan).await {
+                    return Err(format!("端口 {port} 已被其他程序占用，请换一个"));
+                }
+                next.mixed_port = port;
+            }
 
-            if next.mode != prev.mode || next.tun != prev.tun || next.allow_lan != prev.allow_lan {
+            // 热重载会按新端口重建监听（实测：旧端口关闭、新端口打开、内核不重启）
+            if next.mode != prev.mode
+                || next.tun != prev.tun
+                || next.allow_lan != prev.allow_lan
+                || next.mixed_port != prev.mixed_port
+            {
                 inner.settings = next.clone();
                 if inner.conn.is_some()
                     && let Err(e) = self.push_config(&inner).await
@@ -417,24 +439,33 @@ impl CoreManager {
                     return Err(e.into_message());
                 }
             }
-            if next.system_proxy != prev.system_proxy {
-                let port = next.mixed_port;
-                let result = if next.system_proxy {
-                    self.sysproxy_on(port)
+            let result = if next.system_proxy != prev.system_proxy {
+                if next.system_proxy {
+                    self.sysproxy_on(next.mixed_port)
                 } else {
-                    self.sysproxy_off(port)
-                };
-                if let Err(e) = result {
-                    // 配置部分已经生效，只回退系统代理这一项
-                    next.system_proxy = prev.system_proxy;
-                    inner.settings = next.clone();
-                    self.save_settings(&next);
-                    return Err(e);
+                    // 系统里现在还是指向旧端口的设置，要按旧端口认才恢复得了备份
+                    self.sysproxy_off(prev.mixed_port)
                 }
+            } else if next.system_proxy && next.mixed_port != prev.mixed_port {
+                sysproxy::repoint(prev.mixed_port, next.mixed_port).map_err(|e| {
+                    format!(
+                        "端口已改为 {}，但系统代理没能跟着更新：{e}",
+                        next.mixed_port
+                    )
+                })
+            } else {
+                Ok(())
+            };
+            if let Err(e) = result {
+                // 配置部分已经生效，只回退系统代理这一项
+                next.system_proxy = prev.system_proxy;
+                inner.settings = next.clone();
+                self.save_settings(&next);
+                return Err(e);
             }
             inner.settings = next.clone();
             self.save_settings(&next);
-            tracing::info!(mode = ?next.mode, tun = next.tun, allow_lan = next.allow_lan, system_proxy = next.system_proxy, "设置已更新");
+            tracing::info!(mode = ?next.mode, tun = next.tun, allow_lan = next.allow_lan, mixed_port = next.mixed_port, system_proxy = next.system_proxy, "设置已更新");
             status_of(&inner)
         };
         self.publish(true).await;
@@ -447,6 +478,10 @@ impl CoreManager {
             let mut inner = self.inner.lock().await;
             if inner.conn.is_none() {
                 self.connect(&mut inner).await?;
+            }
+            // 内核在跑时端口正被它自己占着，查了只会误报；没在跑（故障后手动重启）才查
+            if matches!(inner.core, CoreState::Stopped | CoreState::Faulted { .. }) {
+                ensure_port_free(&inner.settings).await?;
             }
             match self.push_config(&inner).await {
                 // 模型有问题：用服务保存的上一份配置重启
@@ -592,6 +627,25 @@ impl CoreManager {
                 status.settings.mode.label()
             )));
         }
+    }
+}
+
+/// 试连、试绑是阻塞调用（最多约 200ms），放到阻塞线程池，不占 async 工作线程。
+async fn port_available(port: u16, allow_lan: bool) -> bool {
+    tauri::async_runtime::spawn_blocking(move || config::port_available(port, allow_lan))
+        .await
+        // 检查任务自己出了问题时不拦启动：宁可照旧行为起内核，也不要因为检查坏了把代理卡死
+        .unwrap_or(true)
+}
+
+async fn ensure_port_free(settings: &CoreSettings) -> Result<(), String> {
+    let port = settings.mixed_port;
+    if port_available(port, settings.allow_lan).await {
+        Ok(())
+    } else {
+        Err(format!(
+            "端口 {port} 已被其他程序占用，内核没有启动。请关闭占用它的程序，或在设置里换一个端口"
+        ))
     }
 }
 

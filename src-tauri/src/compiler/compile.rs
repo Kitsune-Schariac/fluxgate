@@ -171,6 +171,66 @@ pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
         }
     };
 
+    // 先算出每个智能组的节点池：手动组可能排在它引用的智能组前面，输出手动组之前就得知道哪些组是空的
+    let mut pools: HashMap<i64, Vec<&NodeRow>> = HashMap::new();
+    let mut empty_groups: HashSet<i64> = HashSet::new();
+    for g in input.groups {
+        let GroupDef::Smart(def) = &g.definition else {
+            continue;
+        };
+        match filter_pool(&def.pool, input.nodes) {
+            Ok(pool) if pool.is_empty() => {
+                empty_groups.insert(g.id);
+                // 节点池变空多半是订阅更新把这个地区的节点下架了，属于外部变化，不该让整份配置从此下发不了。
+                // 没有流量会直接走到它（只是手动组的成员，或没人引用）就跳过并提示；有规则、兜底、规则集下载指向它才阻塞
+                let target = Target::Group(g.id);
+                let mut users = Vec::new();
+                let rule_count = input
+                    .rules
+                    .iter()
+                    .filter(|r| r.input.enabled && r.input.target == target)
+                    .count();
+                if rule_count > 0 {
+                    users.push(format!("{rule_count} 条规则"));
+                }
+                if input.settings.final_target == target {
+                    users.push("兜底规则".into());
+                }
+                for p in input.providers {
+                    if p.input.via == Some(target) {
+                        users.push(format!("规则集「{}」的下载出站", p.input.name));
+                    }
+                }
+                let what = format!(
+                    "智能组「{}」的节点池为空：{}",
+                    g.name,
+                    describe_pool(&def.pool)
+                );
+                if users.is_empty() {
+                    warnings.push(Issue::new(
+                        LocationKind::Group,
+                        Some(g.id),
+                        format!("{what}，已跳过"),
+                    ));
+                } else {
+                    issues.push(Issue::new(
+                        LocationKind::Group,
+                        Some(g.id),
+                        format!("{what}；{}正指向它", users.join("、")),
+                    ));
+                }
+            }
+            Ok(pool) => {
+                pools.insert(g.id, pool);
+            }
+            Err(e) => issues.push(Issue::new(
+                LocationKind::Group,
+                Some(g.id),
+                format!("智能组「{}」：{e}", g.name),
+            )),
+        }
+    }
+
     // 组：mihomo 里组和节点共用命名空间，订阅更新可能带进来一个与组同名的节点，所以编译时再查一次
     let mut proxy_groups = Vec::with_capacity(input.groups.len());
     let mut smart_groups = Vec::new();
@@ -191,40 +251,25 @@ pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
                         format!("智能组「{}」：{e}", g.name),
                     ));
                 }
-                match filter_pool(&def.pool, input.nodes) {
-                    Ok(pool) if pool.is_empty() => issues.push(Issue::new(
-                        LocationKind::Group,
-                        Some(g.id),
-                        format!(
-                            "智能组「{}」的节点池为空：{}",
-                            g.name,
-                            describe_pool(&def.pool)
-                        ),
-                    )),
-                    Ok(pool) => {
-                        let names: Vec<&str> = pool.iter().map(|n| n.name.as_str()).collect();
-                        proxy_groups
-                            .push(json!({ "name": g.name, "type": "select", "proxies": names }));
-                        smart_groups.push(SmartPlan {
-                            group_id: g.id,
-                            name: g.name.clone(),
-                            nodes: pool.iter().map(|n| (n.id, n.name.clone())).collect(),
-                            probe_url: def
-                                .probe
-                                .url
-                                .clone()
-                                .unwrap_or_else(|| input.settings.probe_url.clone()),
-                            interval_sec: def.probe.interval_sec,
-                            timeout_ms: def.probe.timeout_ms,
-                            score: def.score.clone(),
-                            select: def.select.clone(),
-                        });
-                    }
-                    Err(e) => issues.push(Issue::new(
-                        LocationKind::Group,
-                        Some(g.id),
-                        format!("智能组「{}」：{e}", g.name),
-                    )),
+                // 空组和节点池有误的组已在上面报告过，这里不输出
+                if let Some(pool) = pools.get(&g.id) {
+                    let names: Vec<&str> = pool.iter().map(|n| n.name.as_str()).collect();
+                    proxy_groups
+                        .push(json!({ "name": g.name, "type": "select", "proxies": names }));
+                    smart_groups.push(SmartPlan {
+                        group_id: g.id,
+                        name: g.name.clone(),
+                        nodes: pool.iter().map(|n| (n.id, n.name.clone())).collect(),
+                        probe_url: def
+                            .probe
+                            .url
+                            .clone()
+                            .unwrap_or_else(|| input.settings.probe_url.clone()),
+                        interval_sec: def.probe.interval_sec,
+                        timeout_ms: def.probe.timeout_ms,
+                        score: def.score.clone(),
+                        select: def.select.clone(),
+                    });
                 }
             }
             GroupDef::Manual(def) => {
@@ -236,6 +281,8 @@ pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
                             Some(name) => members.push((*name).to_owned()),
                             None => missing_nodes += 1,
                         },
+                        // 空的智能组没有写进配置，引用它只会让内核报「组不存在」；提示已经挂在那个组上
+                        Member::Group(id) if empty_groups.contains(id) => {}
                         Member::Group(id) => match group_names.get(id) {
                             Some(name) => members.push((*name).to_owned()),
                             None => issues.push(Issue::new(
@@ -255,6 +302,24 @@ pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
                         Some(g.id),
                         format!("手动组「{}」有 {missing_nodes} 个节点已不在订阅里（或订阅已停用），已跳过", g.name),
                     ));
+                }
+                if let Some(pool) = &def.pool {
+                    match filter_pool(pool, input.nodes) {
+                        Ok(hits) => {
+                            // 固定成员在前；已是固定成员的节点不重复（内核不接受组里有重名成员）
+                            let fixed: HashSet<String> = members.iter().cloned().collect();
+                            members.extend(
+                                hits.iter()
+                                    .filter(|n| !fixed.contains(&n.name))
+                                    .map(|n| n.name.clone()),
+                            );
+                        }
+                        Err(e) => issues.push(Issue::new(
+                            LocationKind::Group,
+                            Some(g.id),
+                            format!("手动组「{}」：{e}", g.name),
+                        )),
+                    }
                 }
                 if members.is_empty() {
                     issues.push(Issue::new(
@@ -386,6 +451,89 @@ pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
         yaml,
         warnings,
         smart_groups,
+    })
+}
+
+/// 机场托管模式：保留机场完整配置的代理组、规则和规则集，只覆盖 FluxGate 必须控制的运行时字段。
+///
+/// 完整配置已经在订阅解析阶段校验过节点并保存为 JSON；这里仍检查根对象，避免旧库或手工改库导致
+/// 编译器生成一份无法理解的配置。机场配置不进入本地 groups/providers/rules 模型，因此切换回自定义模式时数据仍在。
+pub fn compile_managed(
+    core: &CoreSettings,
+    tun_allowed: bool,
+    settings: &CompilerSettings,
+    source: &Value,
+) -> Result<Compiled, Vec<Issue>> {
+    let Value::Object(mut cfg) = source.clone() else {
+        return Err(vec![Issue::new(
+            LocationKind::Settings,
+            None,
+            "机场完整配置不是对象，无法应用",
+        )]);
+    };
+    if !cfg.contains_key("proxies") {
+        return Err(vec![Issue::new(
+            LocationKind::Settings,
+            None,
+            "机场完整配置缺少 proxies，无法应用",
+        )]);
+    }
+
+    let runtime = base_config(core, tun_allowed, settings);
+    for key in [
+        "mixed-port",
+        "allow-lan",
+        "mode",
+        "ipv6",
+        "find-process-mode",
+        "profile",
+    ] {
+        if let Some(value) = runtime.get(key) {
+            cfg.insert(key.into(), value.clone());
+        }
+    }
+
+    if core.tun && tun_allowed {
+        if let Some(tun) = runtime.get("tun") {
+            cfg.insert("tun".into(), tun.clone());
+        }
+        // 机场配置通常已经有自己的 DNS；只有缺失时才补 FluxGate 的可用默认值，避免悄悄改掉机场策略。
+        if !cfg.contains_key("dns")
+            && let Some(dns) = runtime.get("dns")
+        {
+            cfg.insert("dns".into(), dns.clone());
+        }
+    } else {
+        cfg.shift_remove("tun");
+    }
+
+    // 服务会重新注入本机控制接口和 secret，但先在 App 侧去掉机场可能携带的旧地址，
+    // 防止完整配置在热重载前短暂指向机场提供的外部控制端口。
+    for key in ["external-controller", "secret"] {
+        cfg.shift_remove(key);
+    }
+
+    let mut cfg = Value::Object(cfg);
+    let overrides = match model::parse_override(&settings.override_yaml) {
+        Ok(value) => value,
+        Err(error) => {
+            return Err(vec![Issue::new(LocationKind::Override, None, error)]);
+        }
+    };
+    if let Some(overrides) = overrides {
+        merge(&mut cfg, Value::Object(overrides));
+    }
+    let yaml = serde_json::to_string_pretty(&cfg).map_err(|error| {
+        vec![Issue::new(
+            LocationKind::Settings,
+            None,
+            format!("生成机场托管配置失败：{error}"),
+        )]
+    })?;
+    Ok(Compiled {
+        yaml,
+        warnings: Vec::new(),
+        smart_groups: Vec::new(),
     })
 }
 
@@ -620,8 +768,43 @@ mod tests {
         Group {
             id,
             name: name.into(),
-            definition: GroupDef::Manual(ManualDef { members }),
+            definition: GroupDef::Manual(ManualDef {
+                members,
+                pool: None,
+            }),
         }
+    }
+
+    fn manual_with_pool(id: i64, name: &str, members: Vec<Member>, pool: Pool) -> Group {
+        Group {
+            id,
+            name: name.into(),
+            definition: GroupDef::Manual(ManualDef {
+                members,
+                pool: Some(pool),
+            }),
+        }
+    }
+
+    fn mars() -> Pool {
+        Pool {
+            regions: vec!["ZZ".into()],
+            ..Pool::default()
+        }
+    }
+
+    fn group_proxies(v: &Value, name: &str) -> Vec<String> {
+        v["proxy-groups"]
+            .as_array()
+            .expect("proxy-groups")
+            .iter()
+            .find(|g| g["name"] == name)
+            .unwrap_or_else(|| panic!("group {name} missing"))["proxies"]
+            .as_array()
+            .expect("proxies")
+            .iter()
+            .map(|p| p.as_str().expect("name").to_owned())
+            .collect()
     }
 
     fn rule(id: i64, t: RuleType, payload: &str, target: Target) -> Rule {
@@ -657,7 +840,11 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             Self {
-                core: CoreSettings::default(),
+                // 端口写死：快照不该跟着产品默认端口变
+                core: CoreSettings {
+                    mixed_port: 17890,
+                    ..CoreSettings::default()
+                },
                 tun_allowed: true,
                 settings: CompilerSettings::default(),
                 groups: Vec::new(),
@@ -801,6 +988,37 @@ mod tests {
             rule(5, RuleType::Geoip, "CN", Target::Direct),
         ];
         insta::assert_snapshot!(f.ok().yaml);
+    }
+
+    #[test]
+    fn managed_config_preserves_airport_routing_and_applies_runtime_settings() {
+        let core = CoreSettings {
+            mixed_port: 17891,
+            ..CoreSettings::default()
+        };
+        let source = json!({
+            "mode": "rule",
+            "mixed-port": 7890,
+            "proxies": [{ "name": "机场节点", "type": "ss", "server": "example.com", "port": 443 }],
+            "proxy-groups": [{ "name": "机场自动", "type": "select", "proxies": ["机场节点"] }],
+            "rule-providers": { "广告": { "type": "http", "url": "https://example.com/ads.yaml" } },
+            "rules": ["DOMAIN-SUFFIX,example.com,机场自动"],
+            "external-controller": "0.0.0.0:9090",
+            "secret": "airport-secret"
+        });
+
+        let compiled = compile_managed(&core, false, &CompilerSettings::default(), &source)
+            .expect("managed config");
+        let output: Value = serde_json::from_str(&compiled.yaml).expect("json output");
+        assert_eq!(output["mixed-port"], 17891);
+        assert_eq!(output["proxy-groups"][0]["name"], "机场自动");
+        assert_eq!(
+            output["rule-providers"]["广告"]["url"],
+            "https://example.com/ads.yaml"
+        );
+        assert_eq!(output["rules"][0], "DOMAIN-SUFFIX,example.com,机场自动");
+        assert!(output.get("external-controller").is_none());
+        assert!(output.get("secret").is_none());
     }
 
     #[test]
@@ -974,18 +1192,69 @@ rules: [\"MATCH,REJECT\"]
     // ---- 校验错误 ----
 
     #[test]
-    fn empty_pool_is_reported_with_conditions() {
+    fn unreferenced_empty_smart_group_is_skipped_with_warning() {
         let mut f = Fixture::new();
-        f.groups.push(smart(
-            7,
-            "火星",
-            Pool {
-                regions: vec!["ZZ".into()],
-                ..Pool::default()
+        f.groups.push(smart(7, "火星", mars()));
+        let out = f.ok();
+        assert_eq!(out.warnings.len(), 1);
+        assert_eq!(
+            out.warnings[0].location,
+            Location {
+                kind: LocationKind::Group,
+                id: Some(7)
+            }
+        );
+        let message = &out.warnings[0].message;
+        assert!(message.contains("节点池为空"), "{message}");
+        assert!(message.contains("ZZ"), "{message}");
+        assert!(message.contains("已跳过"), "{message}");
+        // 既不进内核配置，也不交给切换引擎
+        assert!(out.smart_groups.is_empty());
+        assert_eq!(f.value()["proxy-groups"], json!([]));
+    }
+
+    #[test]
+    fn empty_smart_group_is_dropped_from_manual_members_even_when_listed_later() {
+        let mut f = Fixture::new();
+        // 手动组排在它引用的空智能组前面
+        f.groups = vec![
+            manual(1, "节点选择", vec![Member::Group(2), Member::Direct]),
+            smart(2, "火星", mars()),
+        ];
+        f.settings.final_target = Target::Group(1);
+        let out = f.ok();
+        assert_eq!(out.warnings.len(), 1);
+        assert_eq!(out.warnings[0].location.id, Some(2));
+        let v = f.value();
+        assert_eq!(group_proxies(&v, "节点选择"), ["DIRECT"]);
+        assert_eq!(v["proxy-groups"].as_array().expect("groups").len(), 1);
+    }
+
+    #[test]
+    fn empty_smart_group_blocks_when_traffic_is_routed_to_it() {
+        let mut f = Fixture::new();
+        f.groups.push(smart(7, "火星", mars()));
+        let mut disabled = rule(3, RuleType::Domain, "c.com", Target::Group(7));
+        disabled.input.enabled = false;
+        f.rules = vec![
+            rule(1, RuleType::Domain, "a.com", Target::Group(7)),
+            rule(2, RuleType::Domain, "b.com", Target::Group(7)),
+            disabled,
+        ];
+        f.settings.final_target = Target::Group(7);
+        f.providers.push(Provider {
+            id: 10,
+            input: ProviderInput {
+                name: "广告".into(),
+                url: "https://example.com/ads.mrs".into(),
+                behavior: Behavior::Domain,
+                format: Format::Mrs,
+                interval_sec: 86400,
+                via: Some(Target::Group(7)),
             },
-        ));
+        });
         let errs = f.errors();
-        assert_eq!(errs.len(), 1);
+        assert_eq!(errs.len(), 1, "{errs:?}");
         assert_eq!(
             errs[0].location,
             Location {
@@ -993,12 +1262,84 @@ rules: [\"MATCH,REJECT\"]
                 id: Some(7)
             }
         );
-        assert!(
-            errs[0].message.contains("节点池为空"),
-            "{}",
-            errs[0].message
+        let message = &errs[0].message;
+        // 停用的规则不进配置，不算引用
+        for want in ["节点池为空", "2 条规则", "兜底规则", "规则集「广告」"] {
+            assert!(message.contains(want), "{message} missing {want}");
+        }
+    }
+
+    #[test]
+    fn manual_group_left_without_members_still_blocks() {
+        let mut f = Fixture::new();
+        f.groups = vec![
+            smart(1, "火星", mars()),
+            manual(2, "只有火星", vec![Member::Group(1)]),
+        ];
+        let errs = f.errors();
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].location.id, Some(2));
+        assert!(errs[0].message.contains("没有可用的成员"));
+    }
+
+    #[test]
+    fn manual_pool_appends_nodes_after_fixed_members_without_duplicates() {
+        let mut f = Fixture::new();
+        f.groups = vec![
+            smart(
+                1,
+                "日本",
+                Pool {
+                    regions: vec!["JP".into()],
+                    ..Pool::default()
+                },
+            ),
+            // 节点 3 既是固定成员又命中节点池
+            manual_with_pool(
+                2,
+                "节点选择",
+                vec![Member::Group(1), Member::Node(3), Member::Direct],
+                jp_sg(),
+            ),
+        ];
+        assert_eq!(
+            group_proxies(&f.value(), "节点选择"),
+            [
+                "日本",
+                "新加坡 01",
+                "DIRECT",
+                "日本 东京 01",
+                "日本 大阪 IPLC",
+                "SG 专线 过期"
+            ]
         );
-        assert!(errs[0].message.contains("ZZ"));
+
+        // 空条件 = 全部节点；没有固定成员也成立
+        f.groups = vec![manual_with_pool(2, "全部", Vec::new(), Pool::default())];
+        assert_eq!(group_proxies(&f.value(), "全部").len(), 6);
+    }
+
+    #[test]
+    fn manual_pool_with_bad_regex_or_no_hits() {
+        let mut f = Fixture::new();
+        f.groups = vec![manual_with_pool(
+            1,
+            "坏正则",
+            vec![Member::Direct],
+            Pool {
+                name_include: "(".into(),
+                ..Pool::default()
+            },
+        )];
+        let errs = f.errors();
+        assert_eq!(errs[0].location.id, Some(1));
+        assert!(errs[0].message.contains("正则"), "{}", errs[0].message);
+
+        // 节点池没命中但有固定成员：照常输出，不报问题
+        f.groups = vec![manual_with_pool(1, "选择", vec![Member::Direct], mars())];
+        let out = f.ok();
+        assert!(out.warnings.is_empty());
+        assert_eq!(group_proxies(&f.value(), "选择"), ["DIRECT"]);
     }
 
     #[test]
@@ -1117,6 +1458,8 @@ rules: [\"MATCH,REJECT\"]
             ),
             manual(2, "空组", vec![]),
         ];
+        // 空池的智能组要有流量指向它才算阻塞问题
+        f.settings.final_target = Target::Group(1);
         f.rules = vec![rule(1, RuleType::Domain, "a.com", Target::Group(99))];
         assert_eq!(f.errors().len(), 3);
     }

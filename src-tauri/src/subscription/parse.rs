@@ -11,6 +11,8 @@ use super::uri;
 pub struct Parsed {
     /// 每项都保证有字符串 name、字符串 type、字符串 server、合法 port
     pub proxies: Vec<Map<String, Value>>,
+    /// 完整 Clash/mihomo 配置的根对象；纯节点订阅为 None
+    pub source_config: Option<Map<String, Value>>,
     /// 无法解析、协议不支持、缺必填字段、引用本地文件的条目数
     pub skipped: u32,
     /// 被关键词过滤掉的信息节点数（剩余流量、到期时间……）
@@ -48,14 +50,23 @@ pub fn parse(body: &[u8]) -> Result<Parsed, String> {
     }
 
     let mut parsed = Parsed::default();
-    match clash_proxies(text)? {
-        Some(items) => {
+    match clash_config(text)? {
+        Some((items, mut source_config)) => {
             for item in items {
                 match clash_item(item) {
                     Some(proxy) => accept(&mut parsed, proxy),
                     None => parsed.skipped += 1,
                 }
             }
+            if let Some(config) = &mut source_config {
+                // 机场常把剩余流量、到期时间等信息伪装成节点；配置托管也必须使用
+                // 和节点库相同的过滤结果，否则规则引用的节点列表会再次引入坏节点。
+                config.insert(
+                    "proxies".into(),
+                    Value::Array(parsed.proxies.iter().cloned().map(Value::Object).collect()),
+                );
+            }
+            parsed.source_config = source_config;
         }
         None => uri_lines(text, &mut parsed)?,
     }
@@ -69,15 +80,25 @@ pub fn parse(body: &[u8]) -> Result<Parsed, String> {
     Ok(parsed)
 }
 
-/// 是 Clash 格式就返回 `proxies` 数组；明显不是 YAML 映射（纯链接、Base64）返回 None 交给文本解析。
-fn clash_proxies(text: &str) -> Result<Option<Vec<Value>>, String> {
+/// 完整配置的这些段落包含机场的分流意图。只带 `proxies` 的 YAML 仍按纯节点订阅处理，
+/// 这样不会因为某个机场返回了额外的非运行时字段就意外切换模式。
+const MANAGED_CONFIG_KEYS: &[&str] = &["proxy-groups", "rules", "rule-providers", "dns", "tun"];
+
+type ClashConfig = (Vec<Value>, Option<Map<String, Value>>);
+
+/// 是 Clash 格式就返回节点列表和可选的完整配置；明显不是 YAML（纯链接、Base64）返回 None。
+fn clash_config(text: &str) -> Result<Option<ClashConfig>, String> {
     // 默认 Budget 限制别名展开、节点数与嵌套深度，挡住 billion laughs 一类输入（与服务端净化同款）
     let options = serde_saphyr::options! {
         budget: Some(serde_saphyr::Budget::default()),
     };
-    let looks_like_clash = text
-        .lines()
-        .any(|l| l.starts_with("proxies:") || l.starts_with("proxy-providers:"));
+    let looks_like_clash = text.lines().any(|l| {
+        let key = l.trim_start();
+        MANAGED_CONFIG_KEYS
+            .iter()
+            .chain(["proxies", "proxy-providers"].iter())
+            .any(|name| key.starts_with(&format!("{name}:")))
+    });
     let root = match serde_saphyr::from_str_with_options::<Value>(text, options) {
         Ok(root) => root,
         // 文本订阅（含 Base64）不一定是合法 YAML；只有看起来就是 Clash 配置时才把 YAML 错误报给用户
@@ -87,8 +108,9 @@ fn clash_proxies(text: &str) -> Result<Option<Vec<Value>>, String> {
     let Value::Object(mut map) = root else {
         return Ok(None);
     };
-    match map.remove("proxies") {
-        Some(Value::Array(items)) => Ok(Some(items)),
+    let managed = MANAGED_CONFIG_KEYS.iter().any(|key| map.contains_key(*key));
+    match map.shift_remove("proxies") {
+        Some(Value::Array(items)) => Ok(Some((items, managed.then_some(map)))),
         Some(Value::Null) | None if map.contains_key("proxy-providers") => {
             Err("订阅只包含 proxy-providers，暂不支持".into())
         }
@@ -228,6 +250,9 @@ mod tests {
         // 剩余流量、到期两条信息节点被过滤；缺 server、端口越界、引用本地证书的三条被跳过
         assert_eq!(p.filtered, 2);
         assert_eq!(p.skipped, 3);
+        let config = p.source_config.as_ref().expect("managed config");
+        assert_eq!(config["rules"][0], "MATCH,PROXY");
+        assert_eq!(config["proxies"].as_array().map(Vec::len), Some(6));
     }
 
     #[test]

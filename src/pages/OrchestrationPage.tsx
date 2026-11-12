@@ -12,12 +12,15 @@ import {
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type ReactNode, type SyntheticEvent } from 'react';
 
+import { ApplyTemplateButton } from '../components/ApplyTemplateButton';
 import { CompileStatusBar } from '../components/CompileStatusBar';
 import { Field } from '../components/Field';
 import { DialogActions, Modal } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
+import { RoutingModeNotice } from '../components/RoutingModeNotice';
 import { Switch } from '../components/Switch';
 import { Panel } from '../components/Panel';
+import { PoolFields } from './orchestration/PoolFields';
 import { SmartRuntimePanel } from './orchestration/SmartRuntimePanel';
 import { useCompileStatus } from '../hooks/useCompileStatus';
 import { useOrchestration } from '../hooks/useOrchestration';
@@ -39,12 +42,15 @@ import {
   type Member,
   type Node,
   type Orchestration,
+  type Pool,
   type SmartDef,
   type Subscription,
 } from '../lib/ipc';
 import {
   defaultManualDef,
   defaultSmartDef,
+  emptyPool,
+  groupIdOf,
   memberKernelName,
   memberLabel,
   moveItem,
@@ -52,7 +58,6 @@ import {
   SCORE_VARIABLES,
 } from '../lib/orchestration';
 import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
-import { regionName } from '../lib/subscription';
 
 interface OrchestrationPageProps {
   summary: string;
@@ -124,6 +129,7 @@ export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPag
     <>
       <PageHeader title="编排" summary={summary} />
       <CompileStatusBar status={status} onLocate={onLocate} />
+      <RoutingModeNotice settings={model.settings} />
       <div className="grid gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
         <Panel
           title="组"
@@ -153,7 +159,11 @@ export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPag
           }
         >
           {model.groups.length === 0 ? (
-            <p className="text-sm text-fg-muted">还没有组。智能组按条件自动筛选节点，手动组由你挑选成员。</p>
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-fg-muted">还没有组。智能组按条件自动筛选节点，手动组由你挑选成员。</p>
+              {/* 只在组和规则都为空时提供：模板不会覆盖已有的编排 */}
+              {model.rules.length === 0 && <ApplyTemplateButton onApplied={reload} />}
+            </div>
           ) : (
             <ul className="-mx-2 flex flex-col gap-0.5" aria-label="组列表">
               {model.groups.map((g, index) => {
@@ -243,8 +253,11 @@ export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPag
           )}
           {editing?.definition.kind === 'manual' && (
             <SelectionPanel
+              // 换一个组就重建：不让上一个组的选择和节点池结果多显示一瞬间
+              key={editing.id}
               group={editing}
               members={editing.definition.members}
+              pool={editing.definition.pool}
               nodes={nodes}
               groups={model.groups}
               status={status}
@@ -349,6 +362,7 @@ function GroupEditor({
             def={def}
             onChange={setDef}
             nodes={nodes}
+            subscriptions={subscriptions}
             groups={model.groups.filter((g) => g.id !== group?.id)}
           />
         )}
@@ -422,62 +436,6 @@ function DeleteGroupDialog({
   );
 }
 
-/** 多选标签：原生 checkbox，键盘和读屏都不用额外处理。 */
-function ChipGroup<T extends string | number>({
-  label,
-  options,
-  selected,
-  onChange,
-  empty,
-}: {
-  label: string;
-  options: readonly { value: T; label: string }[];
-  selected: readonly T[];
-  onChange: (next: T[]) => void;
-  empty: string;
-}) {
-  const labelId = useId();
-  return (
-    <div role="group" aria-labelledby={labelId} className="flex flex-col gap-1.5">
-      <span id={labelId} className="text-sm">
-        {label}
-        <span className="ml-2 text-xs text-fg-muted">
-          {selected.length === 0 ? '不限' : `已选 ${String(selected.length)} 项`}
-        </span>
-      </span>
-      {options.length === 0 ? (
-        <span className="text-xs text-fg-muted">{empty}</span>
-      ) : (
-        <div className="flex flex-wrap gap-1.5">
-          {options.map((o) => {
-            const checked = selected.includes(o.value);
-            return (
-              <label
-                key={o.value}
-                className={[
-                  'flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs',
-                  'has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent',
-                  checked ? 'border-accent bg-accent-soft text-accent' : 'border-line hover:bg-surface-2',
-                ].join(' ')}
-              >
-                <input
-                  type="checkbox"
-                  className="sr-only"
-                  checked={checked}
-                  onChange={() => {
-                    onChange(checked ? selected.filter((v) => v !== o.value) : [...selected, o.value]);
-                  }}
-                />
-                {o.label}
-              </label>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function NumberField({
   label,
   value,
@@ -507,11 +465,6 @@ function NumberField({
   );
 }
 
-type PreviewState =
-  | { status: 'loading' }
-  | { status: 'ready'; ids: number[] }
-  | { status: 'error'; message: string };
-
 function SmartFields({
   def,
   onChange,
@@ -523,124 +476,21 @@ function SmartFields({
   nodes: Node[];
   subscriptions: Subscription[];
 }) {
-  const [preview, setPreview] = useState<PreviewState>({ status: 'loading' });
   const [scoreError, setScoreError] = useState<string | null>(null);
-  const { pool } = def;
-
-  // 输入防抖 200ms 再预览：打正则时不用每个字符都打一次后端
-  useEffect(() => {
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      previewPool(pool)
-        .then((ids) => {
-          if (!cancelled) setPreview({ status: 'ready', ids });
-        })
-        .catch((e: unknown) => {
-          if (!cancelled) setPreview({ status: 'error', message: errorMessage(e) });
-        });
-    }, 200);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [pool, nodes]);
-
-  // 选项从现有节点里统计；已选但当前没有节点的值也保留，免得用户的条件被悄悄丢掉
-  const regionOptions = useMemo(() => {
-    const codes = new Set(nodes.flatMap((n) => (n.region === null ? [] : [n.region])));
-    for (const r of pool.regions) codes.add(r);
-    return [...codes].sort().map((code) => ({ value: code, label: `${regionName(code)} ${code}` }));
-  }, [nodes, pool.regions]);
-  const typeOptions = useMemo(() => {
-    const types = new Set(nodes.map((n) => n.type));
-    for (const t of pool.types) types.add(t);
-    return [...types].sort().map((t) => ({ value: t, label: t }));
-  }, [nodes, pool.types]);
-
-  const setPool = (patch: Partial<SmartDef['pool']>) => {
-    onChange({ ...def, pool: { ...pool, ...patch } });
-  };
-  const hits = preview.status === 'ready' ? nodes.filter((n) => preview.ids.includes(n.id)) : [];
 
   return (
     <>
-      <fieldset className="flex flex-col gap-3">
-        <legend className="mb-2 text-xs font-medium text-fg-muted">节点池（条件之间是「并且」，同一条件内是「或者」）</legend>
-        <ChipGroup
-          label="订阅"
-          options={subscriptions.map((s) => ({ value: s.id, label: s.enabled ? s.name : `${s.name}（已停用）` }))}
-          selected={pool.subscriptions}
-          onChange={(subscriptions) => {
-            setPool({ subscriptions });
-          }}
-          empty="还没有订阅"
-        />
-        <ChipGroup
-          label="地区"
-          options={regionOptions}
-          selected={pool.regions}
-          onChange={(regions) => {
-            setPool({ regions });
-          }}
-          empty="节点里没有识别出地区"
-        />
-        <ChipGroup
-          label="协议类型"
-          options={typeOptions}
-          selected={pool.types}
-          onChange={(types) => {
-            setPool({ types });
-          }}
-          empty="还没有节点"
-        />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="名称包含（正则）" hint="不区分大小写，例如 IPLC|专线">
-            <input
-              className={[INPUT, 'font-mono text-xs'].join(' ')}
-              value={pool.nameInclude}
-              onChange={(e) => {
-                setPool({ nameInclude: e.target.value });
-              }}
-            />
-          </Field>
-          <Field label="名称排除（正则）" hint="例如 过期|剩余|官网">
-            <input
-              className={[INPUT, 'font-mono text-xs'].join(' ')}
-              value={pool.nameExclude}
-              onChange={(e) => {
-                setPool({ nameExclude: e.target.value });
-              }}
-            />
-          </Field>
-        </div>
-        <div className="rounded-md border border-line bg-canvas px-3 py-2" aria-live="polite">
-          {preview.status === 'loading' && <p className="text-xs text-fg-muted">正在筛选…</p>}
-          {preview.status === 'error' && (
-            <p role="alert" className="text-xs text-danger">
-              {preview.message}
-            </p>
-          )}
-          {preview.status === 'ready' && (
-            <>
-              <p className={['text-xs', hits.length === 0 ? 'text-danger' : 'text-fg-muted'].join(' ')}>
-                {hits.length === 0 ? '没有节点满足这些条件，保存后这个组会让配置无法应用' : `命中 ${String(hits.length)} 个节点`}
-              </p>
-              {hits.length > 0 && (
-                <ul className="mt-1.5 max-h-40 overflow-y-auto text-xs" aria-label="命中的节点">
-                  {hits.map((n) => (
-                    <li key={n.id} className="flex gap-2 py-0.5">
-                      <span className="min-w-0 flex-1 truncate">{n.name}</span>
-                      <span className="shrink-0 text-fg-muted">{n.subscriptionName}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          )}
-        </div>
-      </fieldset>
+      <PoolFields
+        pool={def.pool}
+        onChange={(pool) => {
+          onChange({ ...def, pool });
+        }}
+        nodes={nodes}
+        subscriptions={subscriptions}
+        emptyText="没有节点满足这些条件。这个组会被跳过；如果有规则指向它，配置将无法应用"
+      />
 
-      <fieldset className="flex flex-col gap-3">
+      <fieldset className="flex min-w-0 flex-col gap-3">
         <legend className="mb-2 text-xs font-medium text-fg-muted">打分（越小越好，由切换引擎使用）</legend>
         <Field label="打分表达式">
           <input
@@ -681,7 +531,7 @@ function SmartFields({
         </details>
       </fieldset>
 
-      <fieldset className="grid gap-3 sm:grid-cols-3">
+      <fieldset className="grid min-w-0 gap-3 sm:grid-cols-3">
         <legend className="mb-2 text-xs font-medium text-fg-muted">探测与切换</legend>
         <div className="sm:col-span-3">
           <Field label="测速地址" hint="留空则使用全局测速地址">
@@ -764,11 +614,13 @@ function ManualFields({
   def,
   onChange,
   nodes,
+  subscriptions,
   groups,
 }: {
   def: ManualDef;
   onChange: (def: ManualDef) => void;
   nodes: Node[];
+  subscriptions: Subscription[];
   /** 可作为成员的组（不含自己） */
   groups: Group[];
 }) {
@@ -782,112 +634,141 @@ function ManualFields({
   };
 
   return (
-    <fieldset className="flex flex-col gap-3">
-      <legend className="mb-2 text-xs font-medium text-fg-muted">成员（按顺序显示在选择列表里）</legend>
-      {members.length === 0 ? (
-        <p className="text-sm text-fg-muted">还没有成员。成员可以是节点、其他组，或直连 / 拒绝。</p>
-      ) : (
-        <ol className="flex flex-col gap-0.5" aria-label="成员">
-          {members.map((m, index) => (
-            <li key={m} className="flex items-center gap-1 rounded-md px-1 hover:bg-surface-2">
-              <MemberTag member={m} />
-              <span className="min-w-0 flex-1 truncate text-sm">{memberLabel(m, nodes, groups)}</span>
-              <button
-                type="button"
-                aria-label="上移"
-                className={ICON_BUTTON}
-                disabled={index === 0}
-                onClick={() => {
-                  setMembers(moveItem(members, index, -1));
-                }}
-              >
-                <ChevronUp aria-hidden size={15} />
-              </button>
-              <button
-                type="button"
-                aria-label="下移"
-                className={ICON_BUTTON}
-                disabled={index === members.length - 1}
-                onClick={() => {
-                  setMembers(moveItem(members, index, 1));
-                }}
-              >
-                <ChevronDown aria-hidden size={15} />
-              </button>
-              <button
-                type="button"
-                aria-label="移除"
-                className={ICON_BUTTON}
-                onClick={() => {
-                  setMembers(members.filter((x) => x !== m));
-                }}
-              >
-                <X aria-hidden size={15} />
-              </button>
-            </li>
-          ))}
-        </ol>
-      )}
-      <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor={addId} className="text-sm">
-          添加成员
-        </label>
-        <select
-          id={addId}
-          className={[CONTROL, 'min-w-0 flex-1'].join(' ')}
-          value={adding}
-          onChange={(e) => {
-            setAdding(e.target.value as Member | '');
-          }}
-        >
-          <option value="">选择节点或组…</option>
-          <optgroup label="出站">
-            {(['DIRECT', 'REJECT'] as const)
-              .filter((m) => !taken.has(m))
-              .map((m) => (
-                <option key={m} value={m}>
-                  {m === 'DIRECT' ? '直连 DIRECT' : '拒绝 REJECT'}
-                </option>
-              ))}
-          </optgroup>
-          {groups.length > 0 && (
-            <optgroup label="组">
-              {groups
-                .filter((g) => !taken.has(`group:${String(g.id)}`))
-                .map((g) => (
-                  <option key={g.id} value={`group:${String(g.id)}`}>
-                    {g.name}
+    <>
+      <fieldset className="flex min-w-0 flex-col gap-3">
+        <legend className="mb-2 text-xs font-medium text-fg-muted">成员（按顺序显示在选择列表里）</legend>
+        {members.length === 0 ? (
+          <p className="text-sm text-fg-muted">还没有成员。成员可以是节点、其他组，或直连 / 拒绝。</p>
+        ) : (
+          <ol className="flex flex-col gap-0.5" aria-label="成员">
+            {members.map((m, index) => (
+              <li key={m} className="flex items-center gap-1 rounded-md px-1 hover:bg-surface-2">
+                <MemberTag member={m} />
+                <span className="min-w-0 flex-1 truncate text-sm">{memberLabel(m, nodes, groups)}</span>
+                <button
+                  type="button"
+                  aria-label="上移"
+                  className={ICON_BUTTON}
+                  disabled={index === 0}
+                  onClick={() => {
+                    setMembers(moveItem(members, index, -1));
+                  }}
+                >
+                  <ChevronUp aria-hidden size={15} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="下移"
+                  className={ICON_BUTTON}
+                  disabled={index === members.length - 1}
+                  onClick={() => {
+                    setMembers(moveItem(members, index, 1));
+                  }}
+                >
+                  <ChevronDown aria-hidden size={15} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="移除"
+                  className={ICON_BUTTON}
+                  onClick={() => {
+                    setMembers(members.filter((x) => x !== m));
+                  }}
+                >
+                  <X aria-hidden size={15} />
+                </button>
+              </li>
+            ))}
+          </ol>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor={addId} className="text-sm">
+            添加成员
+          </label>
+          <select
+            id={addId}
+            className={[CONTROL, 'min-w-0 flex-1'].join(' ')}
+            value={adding}
+            onChange={(e) => {
+              setAdding(e.target.value as Member | '');
+            }}
+          >
+            <option value="">选择节点或组…</option>
+            <optgroup label="出站">
+              {(['DIRECT', 'REJECT'] as const)
+                .filter((m) => !taken.has(m))
+                .map((m) => (
+                  <option key={m} value={m}>
+                    {m === 'DIRECT' ? '直连 DIRECT' : '拒绝 REJECT'}
                   </option>
                 ))}
             </optgroup>
-          )}
-          {nodesBySubscription(nodes).map((sub) => (
-            <optgroup key={sub.name} label={`节点 · ${sub.name}`}>
-              {sub.nodes
-                .filter((n) => !taken.has(`node:${String(n.id)}`))
-                .map((n) => (
-                  <option key={n.id} value={`node:${String(n.id)}`}>
-                    {n.name}
-                  </option>
-                ))}
-            </optgroup>
-          ))}
-        </select>
-        <button
-          type="button"
-          className={[BUTTON, 'h-8'].join(' ')}
-          disabled={adding === ''}
-          onClick={() => {
-            if (adding === '') return;
-            setMembers([...members, adding]);
-            setAdding('');
+            {groups.length > 0 && (
+              <optgroup label="组">
+                {groups
+                  .filter((g) => !taken.has(`group:${String(g.id)}`))
+                  .map((g) => (
+                    <option key={g.id} value={`group:${String(g.id)}`}>
+                      {g.name}
+                    </option>
+                  ))}
+              </optgroup>
+            )}
+            {nodesBySubscription(nodes).map((sub) => (
+              <optgroup key={sub.name} label={`节点 · ${sub.name}`}>
+                {sub.nodes
+                  .filter((n) => !taken.has(`node:${String(n.id)}`))
+                  .map((n) => (
+                    <option key={n.id} value={`node:${String(n.id)}`}>
+                      {n.name}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={[BUTTON, 'h-8'].join(' ')}
+            disabled={adding === ''}
+            onClick={() => {
+              if (adding === '') return;
+              setMembers([...members, adding]);
+              setAdding('');
+            }}
+          >
+            <Plus aria-hidden size={15} />
+            添加
+          </button>
+        </div>
+      </fieldset>
+
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <p className="text-sm">自动包含节点</p>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            符合条件的节点自动排在上面的成员之后，订阅更新后跟着增减；已经是成员的节点不会重复出现
+          </p>
+        </div>
+        <Switch
+          label="自动包含节点"
+          checked={def.pool !== null}
+          onChange={(on) => {
+            onChange({ ...def, pool: on ? emptyPool() : null });
           }}
-        >
-          <Plus aria-hidden size={15} />
-          添加
-        </button>
+        />
       </div>
-    </fieldset>
+      {def.pool !== null && (
+        <PoolFields
+          pool={def.pool}
+          onChange={(pool) => {
+            onChange({ ...def, pool });
+          }}
+          nodes={nodes}
+          subscriptions={subscriptions}
+          emptyText="没有节点满足这些条件，这个组不会自动包含任何节点"
+        />
+      )}
+    </>
   );
 }
 
@@ -903,21 +784,25 @@ type SelectionsState =
   | { status: 'ready'; current: string | null }
   | { status: 'error'; message: string };
 
-/** 手动组的当前选择：内核记着（store-selected），这里读出来并允许切换。按已保存的成员显示，而不是表单草稿。 */
+/** 手动组的当前选择：内核记着（store-selected），这里读出来并允许切换。按已保存的定义显示，而不是表单草稿。 */
 function SelectionPanel({
   group,
   members,
+  pool,
   nodes,
   groups,
   status,
 }: {
   group: Group;
   members: Member[];
+  pool: Pool | null;
   nodes: Node[];
   groups: Group[];
   status: CompileStatus | null;
 }) {
   const [state, setState] = useState<SelectionsState>({ status: 'loading' });
+  const [poolIds, setPoolIds] = useState<number[]>([]);
+  const [poolError, setPoolError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0);
   const labelId = useId();
@@ -938,6 +823,58 @@ function SelectionPanel({
     };
   }, [group.name, appliedAt, version]);
 
+  // 自动包含的节点：用和编译相同的筛选算出来，不去读内核里的组成员（两者在配置应用后一致，应用前本来也切换不了）。
+  // 订阅更新后 nodes 会换成新数组，跟着重算
+  useEffect(() => {
+    if (pool === null) return;
+    let cancelled = false;
+    previewPool(pool)
+      .then((ids) => {
+        if (cancelled) return;
+        setPoolIds(ids);
+        setPoolError(null);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setPoolError(errorMessage(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pool, nodes]);
+
+  // 节点池为空的智能组没有写进内核配置（提示就挂在那个组上），列出来点了只会报「不存在」
+  const skippedGroups = new Set(
+    (status?.warnings ?? []).flatMap((w) =>
+      w.location.kind === 'group' && w.location.id !== null ? [w.location.id] : [],
+    ),
+  );
+  const options: { key: string; kernelName: string; label: string }[] = [];
+  for (const m of members) {
+    const kernelName = memberKernelName(m, nodes, groups);
+    if (kernelName === null) continue;
+    const groupId = groupIdOf(m);
+    if (
+      groupId !== null &&
+      skippedGroups.has(groupId) &&
+      groups.find((g) => g.id === groupId)?.definition.kind === 'smart'
+    ) {
+      continue;
+    }
+    options.push({ key: m, kernelName, label: memberLabel(m, nodes, groups) });
+  }
+  const fixedCount = options.length;
+  if (pool !== null) {
+    // 与编译结果一致：固定成员在前，已经是固定成员的节点不重复
+    const fixedNames = new Set(options.map((o) => o.kernelName));
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    for (const id of poolIds) {
+      const node = byId.get(id);
+      if (node !== undefined && !fixedNames.has(node.name)) {
+        options.push({ key: `pool:${String(id)}`, kernelName: node.name, label: node.name });
+      }
+    }
+  }
+
   let body: ReactNode;
   if (state.status === 'loading') {
     body = <p className="text-sm text-fg-muted">正在读取…</p>;
@@ -951,49 +888,59 @@ function SelectionPanel({
     body = <p className="text-sm text-fg-muted">内核未运行，或这个组还没有应用到内核，暂时不能切换。</p>;
   } else {
     const current = state.current;
+    const renderOption = (o: (typeof options)[number]) => {
+      const selected = o.kernelName === current;
+      return (
+        <button
+          key={o.key}
+          type="button"
+          role="radio"
+          aria-checked={selected}
+          disabled={busy}
+          onClick={() => {
+            if (selected) return;
+            setBusy(true);
+            selectGroupMember(group.id, o.kernelName)
+              .then(() => {
+                setBusy(false);
+                setVersion((v) => v + 1);
+              })
+              .catch((e: unknown) => {
+                setBusy(false);
+                setState({ status: 'error', message: errorMessage(e) });
+              });
+          }}
+          className={[
+            'flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none',
+            'focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 motion-safe:transition-colors',
+            selected ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-surface-2',
+          ].join(' ')}
+        >
+          <span
+            aria-hidden
+            className={[
+              'size-3 shrink-0 rounded-full border',
+              selected ? 'border-accent bg-accent' : 'border-fg-muted',
+            ].join(' ')}
+          />
+          <span className="truncate">{o.label}</span>
+        </button>
+      );
+    };
     body = (
-      <div role="radiogroup" aria-labelledby={labelId} className="flex flex-col gap-0.5">
-        {members.map((m) => {
-          const kernelName = memberKernelName(m, nodes, groups);
-          if (kernelName === null) return null;
-          const selected = kernelName === current;
-          return (
-            <button
-              key={m}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              disabled={busy}
-              onClick={() => {
-                if (selected) return;
-                setBusy(true);
-                selectGroupMember(group.id, kernelName)
-                  .then(() => {
-                    setBusy(false);
-                    setVersion((v) => v + 1);
-                  })
-                  .catch((e: unknown) => {
-                    setBusy(false);
-                    setState({ status: 'error', message: errorMessage(e) });
-                  });
-              }}
-              className={[
-                'flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm outline-none',
-                'focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 motion-safe:transition-colors',
-                selected ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-surface-2',
-              ].join(' ')}
-            >
-              <span
-                aria-hidden
-                className={[
-                  'size-3 shrink-0 rounded-full border',
-                  selected ? 'border-accent bg-accent' : 'border-fg-muted',
-                ].join(' ')}
-              />
-              <span className="truncate">{memberLabel(m, nodes, groups)}</span>
-            </button>
-          );
-        })}
+      // 全部节点都列出来时会很长：限高滚动。内边距给焦点环留位置，不然会被滚动容器裁掉
+      <div
+        role="radiogroup"
+        aria-labelledby={labelId}
+        className="-m-1 flex max-h-96 flex-col gap-0.5 overflow-y-auto p-1"
+      >
+        {options.slice(0, fixedCount).map(renderOption)}
+        {options.length > fixedCount && (
+          <p className="px-2 pt-2 pb-1 text-xs text-fg-muted">
+            自动包含的节点（{options.length - fixedCount} 个）
+          </p>
+        )}
+        {options.slice(fixedCount).map(renderOption)}
       </div>
     );
   }
@@ -1004,6 +951,11 @@ function SelectionPanel({
         {group.name} 当前使用的成员
       </span>
       {body}
+      {pool !== null && poolError !== null && (
+        <p role="alert" className="mt-2 text-xs text-danger">
+          读取自动包含的节点失败：{poolError}
+        </p>
+      )}
     </Panel>
   );
 }

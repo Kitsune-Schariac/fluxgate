@@ -49,6 +49,8 @@ pub struct SubscriptionView {
     pub skipped: i64,
     pub filtered: i64,
     pub node_count: i64,
+    /// 是否保存了完整 Clash/mihomo 配置
+    pub has_config: bool,
     /// 由管理器填写：是否有更新正在进行
     pub updating: bool,
 }
@@ -95,7 +97,8 @@ pub struct DueInfo {
 
 const SELECT_SUBSCRIPTION: &str = "SELECT s.id, s.name, s.kind, s.url, s.user_agent, s.via_proxy, s.interval_min,
         s.enabled, s.updated_at, s.attempted_at, s.last_error, s.upload, s.download, s.total, s.expire_at,
-        s.skipped, s.filtered, (SELECT count(*) FROM nodes n WHERE n.subscription_id = s.id)
+        s.skipped, s.filtered, s.source_config IS NOT NULL,
+        (SELECT count(*) FROM nodes n WHERE n.subscription_id = s.id)
      FROM subscriptions s";
 
 fn subscription_from_row(row: &Row<'_>) -> rusqlite::Result<SubscriptionView> {
@@ -122,7 +125,8 @@ fn subscription_from_row(row: &Row<'_>) -> rusqlite::Result<SubscriptionView> {
         expire_at: row.get(14)?,
         skipped: row.get(15)?,
         filtered: row.get(16)?,
-        node_count: row.get(17)?,
+        has_config: row.get(17)?,
+        node_count: row.get(18)?,
         updating: false,
     })
 }
@@ -143,6 +147,50 @@ pub fn get(conn: &Connection, id: i64) -> AppResult<SubscriptionView> {
     .ok_or_else(|| AppError::Subscription("订阅不存在，可能已被删除".into()))
 }
 
+/// 读取一份订阅保存的完整配置。调用方会在锁外编译，避免把 JSON 处理和内核下发放在数据库锁里。
+pub fn source_config(conn: &Connection, id: i64) -> AppResult<Option<Value>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT source_config FROM subscriptions WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    raw.map(|json| {
+        serde_json::from_str(&json)
+            .map_err(|e| AppError::Internal(format!("订阅完整配置损坏：{e}")))
+    })
+    .transpose()
+}
+
+/// 读取托管模式所需的主订阅状态和完整配置。
+pub fn managed_source(
+    conn: &Connection,
+    id: i64,
+) -> AppResult<Option<(String, bool, Option<Value>)>> {
+    conn.query_row(
+        "SELECT name, enabled, source_config FROM subscriptions WHERE id = ?1",
+        [id],
+        |row| {
+            let name: String = row.get(0)?;
+            let enabled: bool = row.get(1)?;
+            let raw: Option<String> = row.get(2)?;
+            Ok((name, enabled, raw))
+        },
+    )
+    .optional()?
+    .map(|(name, enabled, raw)| {
+        let config = raw
+            .map(|raw| {
+                serde_json::from_str(&raw)
+                    .map_err(|e| AppError::Internal(format!("订阅完整配置损坏：{e}")))
+            })
+            .transpose()?;
+        Ok((name, enabled, config))
+    })
+    .transpose()
+}
 pub fn nodes(conn: &Connection) -> AppResult<Vec<NodeView>> {
     let mut stmt = conn.prepare(
         "SELECT n.id, n.name, n.type, n.region, s.id, s.name
@@ -251,9 +299,16 @@ pub fn save_success(
     rename_all(tx)?;
 
     let info = userinfo.copied().unwrap_or_default();
+    let source_config = parsed
+        .source_config
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
     tx.execute(
         "UPDATE subscriptions SET updated_at = ?2, attempted_at = ?2, last_error = NULL,
-             upload = ?3, download = ?4, total = ?5, expire_at = ?6, skipped = ?7, filtered = ?8
+             upload = ?3, download = ?4, total = ?5, expire_at = ?6, skipped = ?7, filtered = ?8,
+             source_config = ?9
          WHERE id = ?1",
         params![
             id,
@@ -263,7 +318,8 @@ pub fn save_success(
             info.total,
             info.expire,
             parsed.skipped,
-            parsed.filtered
+            parsed.filtered,
+            source_config
         ],
     )?;
     Ok(())
@@ -440,6 +496,7 @@ mod tests {
                     m
                 })
                 .collect(),
+            source_config: None,
             skipped: 1,
             filtered: 2,
         }
@@ -553,6 +610,27 @@ mod tests {
 
         assert_eq!(names(&c, b), ["X · 新名字"]);
         assert_eq!(rows(&c, b)[0].2, "X · 新名字");
+    }
+
+    #[test]
+    fn full_source_config_is_saved_and_exposed() {
+        let mut c = conn();
+        let s = add(&mut c, "A");
+        let mut parsed = parsed(&["日本 01"]);
+        parsed.source_config = Some(
+            serde_json::from_value(json!({
+                "proxies": [{ "name": "日本 01" }],
+                "rules": ["MATCH,DIRECT"]
+            }))
+            .expect("config map"),
+        );
+        let tx = c.transaction().expect("tx");
+        save_success(&tx, s, &parsed, None, 100).expect("save");
+        tx.commit().expect("commit");
+
+        assert!(get(&c, s).expect("view").has_config);
+        let config = source_config(&c, s).expect("source").expect("config");
+        assert_eq!(config["rules"][0], "MATCH,DIRECT");
     }
 
     #[test]

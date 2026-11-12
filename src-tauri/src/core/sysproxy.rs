@@ -58,6 +58,22 @@ pub fn enable(existing_backup: Option<ProxySnapshot>, port: u16) -> std::io::Res
     Ok(backup)
 }
 
+/// 混合端口改了之后，把系统代理改指向新端口。备份不动：之后关闭系统代理恢复的仍是用户最初的设置。
+/// 用户在此期间手动改过系统代理的，尊重他的改动，不覆盖。
+pub fn repoint(old_port: u16, new_port: u16) -> std::io::Result<()> {
+    let current = win32::query_proxy()?;
+    match restore_decision(&current, old_port) {
+        Restore::WriteBackup => {
+            win32::set_proxy(&ours(new_port))?;
+            tracing::info!(port = new_port, "系统代理已指向新端口");
+        }
+        Restore::KeepCurrent => {
+            tracing::info!("系统代理已被用户修改，改端口时保留当前设置");
+        }
+    }
+    Ok(())
+}
+
 /// 关闭 / 恢复。返回 Ok 后备份即已处理完毕，调用方负责删除备份。
 pub fn restore(backup: &ProxySnapshot, port: u16) -> std::io::Result<()> {
     let current = win32::query_proxy()?;
@@ -125,6 +141,14 @@ mod tests {
             ..ours(17890)
         };
         assert_eq!(restore_decision(&off, 17890), Restore::KeepCurrent);
+    }
+
+    #[test]
+    fn after_repoint_only_the_new_port_counts_as_ours() {
+        // 改端口后系统里是指向新端口的设置：按新端口判断才会恢复备份，按旧端口判断会被当成「用户改过」
+        let repointed = ours(17891);
+        assert_eq!(restore_decision(&repointed, 17891), Restore::WriteBackup);
+        assert_eq!(restore_decision(&repointed, 17890), Restore::KeepCurrent);
     }
 
     #[test]

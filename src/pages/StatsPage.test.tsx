@@ -40,6 +40,7 @@ const airport: Subscription = {
   skipped: 0,
   filtered: 0,
   nodeCount: 0,
+  hasConfig: false,
   updating: false,
 };
 

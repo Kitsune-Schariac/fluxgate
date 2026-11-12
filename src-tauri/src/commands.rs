@@ -8,7 +8,7 @@ use tauri::State;
 use crate::AppState;
 use crate::compiler::{
     self, CompileStatus, CompilerManager, CompilerSettings, Group, GroupInput, Orchestration, Pool,
-    Provider, ProviderInput, Rule, RuleInput,
+    Provider, ProviderInput, QuickRuleInput, RoutingModeInput, Rule, RuleInput, TemplateSummary,
 };
 use crate::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use crate::db;
@@ -133,6 +133,14 @@ pub fn delete_subscription(subs: State<'_, Arc<SubscriptionManager>>, id: i64) -
 }
 
 #[tauri::command]
+pub fn set_routing_mode(
+    compiler: State<'_, Arc<CompilerManager>>,
+    input: RoutingModeInput,
+) -> AppResult<CompilerSettings> {
+    compiler.set_routing_mode(input)
+}
+
+#[tauri::command]
 pub fn get_orchestration(compiler: State<'_, Arc<CompilerManager>>) -> AppResult<Orchestration> {
     compiler.orchestration()
 }
@@ -215,6 +223,23 @@ pub fn delete_rule(compiler: State<'_, Arc<CompilerManager>>, id: i64) -> AppRes
 #[tauri::command]
 pub fn move_rule(compiler: State<'_, Arc<CompilerManager>>, id: i64, delta: i64) -> AppResult<()> {
     compiler.move_rule(id, delta)
+}
+
+/// 快速规则：`input.target` 除了普通目标还可以是 `region:<地区代码>`，规则插到最前面。
+#[tauri::command]
+pub fn create_quick_rule(
+    compiler: State<'_, Arc<CompilerManager>>,
+    input: QuickRuleInput,
+) -> AppResult<Rule> {
+    compiler.create_quick_rule(input)
+}
+
+/// 编排为空时生成默认的组和规则；不为空时拒绝。
+#[tauri::command]
+pub fn apply_default_template(
+    compiler: State<'_, Arc<CompilerManager>>,
+) -> AppResult<TemplateSummary> {
+    compiler.apply_default_template()
 }
 
 #[tauri::command]

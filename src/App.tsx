@@ -46,7 +46,8 @@ export function App() {
           setFocus(null);
         }}
       />
-      <main className="min-w-0 flex-1 overflow-y-auto">
+      {/* relative：让页面里 sr-only 这类绝对定位元素跟着 main 滚动，否则它们以 body 为包含块，会把整页撑出第二条滚动条 */}
+      <main className="relative min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-4xl px-8 py-6">
           {current && renderPage(current, theme, nav)}
         </div>

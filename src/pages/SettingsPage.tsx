@@ -8,6 +8,7 @@ import { SegmentedControl, type SegmentOption } from '../components/SegmentedCon
 import { Switch } from '../components/Switch';
 import { useAutostart } from '../hooks/useAutostart';
 import { useCompileStatus } from '../hooks/useCompileStatus';
+import { useCoreStatus } from '../hooks/useCoreStatus';
 import { useOrchestration } from '../hooks/useOrchestration';
 import type { ThemeController } from '../hooks/useTheme';
 import {
@@ -17,7 +18,7 @@ import {
   type DnsMode,
   type Issue,
 } from '../lib/ipc';
-import { INPUT, PRIMARY_BUTTON } from '../lib/styles';
+import { CONTROL, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
 
 interface SettingsPageProps {
@@ -42,6 +43,7 @@ const OVERRIDE_PLACEHOLDER = 'log-level: debug\nsniffer:\n  enable: true';
 
 export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPageProps) {
   const autostart = useAutostart();
+  const core = useCoreStatus();
   const orchestration = useOrchestration();
   const status = useCompileStatus();
 
@@ -82,6 +84,26 @@ export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPagePr
             </p>
           )}
         </Panel>
+        <Panel title="端口">
+          {core.status === null ? (
+            <p className="text-sm text-fg-muted">正在读取…</p>
+          ) : (
+            <PortForm
+              // 保存成功后端口变了就重建表单，草稿以后端返回的为准
+              key={core.status.settings.mixedPort}
+              port={core.status.settings.mixedPort}
+              busy={core.busy}
+              onSave={(mixedPort) => {
+                core.update({ mixedPort });
+              }}
+            />
+          )}
+          {core.actionError !== null && (
+            <p role="alert" className="mt-2 text-xs text-danger">
+              {core.actionError}
+            </p>
+          )}
+        </Panel>
         <Panel title="内核配置">
           {orchestration.state.status === 'ready' ? (
             <CompilerSettingsForm
@@ -101,6 +123,56 @@ export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPagePr
         </Panel>
       </div>
     </>
+  );
+}
+
+function PortForm({
+  port,
+  busy,
+  onSave,
+}: {
+  port: number;
+  busy: boolean;
+  onSave: (port: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(port));
+  return (
+    <form
+      className="flex flex-col gap-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSave(Number(draft));
+      }}
+    >
+      <label htmlFor="mixed-port" className="text-sm">
+        混合端口
+      </label>
+      <span className="text-xs text-fg-muted">
+        HTTP 与 SOCKS5 代理共用的本机端口，浏览器插件、终端代理里填的就是它。范围 1024–65535，保存后立即生效，不需要重启内核
+      </span>
+      <div className="mt-1 flex gap-2">
+        <input
+          id="mixed-port"
+          type="number"
+          className={[CONTROL, 'w-32 font-mono'].join(' ')}
+          value={draft}
+          min={1024}
+          max={65535}
+          required
+          onChange={(e) => {
+            setDraft(e.target.value);
+          }}
+        />
+        <button
+          type="submit"
+          className={[PRIMARY_BUTTON, 'shrink-0'].join(' ')}
+          disabled={busy || Number(draft) === port}
+        >
+          <Save aria-hidden size={15} />
+          保存
+        </button>
+      </div>
+    </form>
   );
 }
 

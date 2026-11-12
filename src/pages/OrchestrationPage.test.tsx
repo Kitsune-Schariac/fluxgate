@@ -1,20 +1,23 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CompileStatusBar } from '../components/CompileStatusBar';
 import {
+  applyDefaultTemplate,
   createGroup,
   getCompileStatus,
+  getGroupSelections,
   getOrchestration,
   listNodes,
   listSubscriptions,
   previewPool,
+  selectGroupMember,
   type CompileStatus,
   type Node,
   type Orchestration,
 } from '../lib/ipc';
-import { defaultSmartDef } from '../lib/orchestration';
+import { defaultSmartDef, emptyPool } from '../lib/orchestration';
 import { OrchestrationPage } from './OrchestrationPage';
 
 const nodes: Node[] = [
@@ -35,6 +38,8 @@ const model: Orchestration = {
   providers: [],
   rules: [],
   settings: {
+    routingMode: 'custom',
+    managedSubscriptionId: null,
     finalTarget: 'DIRECT',
     ipv6: false,
     dnsMode: 'fake-ip',
@@ -56,7 +61,9 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   onCompileStatus: vi.fn(() => Promise.resolve(() => undefined)),
   previewPool: vi.fn(),
   createGroup: vi.fn(),
-  getGroupSelections: vi.fn(() => Promise.resolve({})),
+  applyDefaultTemplate: vi.fn(),
+  getGroupSelections: vi.fn(),
+  selectGroupMember: vi.fn(() => Promise.resolve()),
   getSmartGroupStatus: vi.fn(() =>
     Promise.resolve({ state: 'inactive', current: null, lastDecisionAt: null, error: null, nodes: [] }),
   ),
@@ -71,6 +78,9 @@ describe('OrchestrationPage', () => {
     vi.mocked(listSubscriptions).mockResolvedValue([]);
     vi.mocked(getCompileStatus).mockResolvedValue(okStatus);
     vi.mocked(previewPool).mockResolvedValue([1, 2]);
+    vi.mocked(getGroupSelections).mockResolvedValue({});
+    vi.mocked(applyDefaultTemplate).mockReset();
+    vi.mocked(createGroup).mockReset();
   });
 
   it('previews the nodes matched by a smart group pool', async () => {
@@ -98,7 +108,7 @@ describe('OrchestrationPage', () => {
     vi.mocked(createGroup).mockResolvedValue({
       id: 8,
       name: '节点选择',
-      definition: { kind: 'manual', members: ['group:7', 'DIRECT'] },
+      definition: { kind: 'manual', members: ['group:7', 'DIRECT'], pool: null },
     });
     render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
 
@@ -112,8 +122,110 @@ describe('OrchestrationPage', () => {
 
     expect(vi.mocked(createGroup)).toHaveBeenCalledWith({
       name: '节点选择',
-      definition: { kind: 'manual', members: ['group:7', 'DIRECT'] },
+      definition: { kind: 'manual', members: ['group:7', 'DIRECT'], pool: null },
     });
+  });
+
+  it('saves a manual group that auto-includes a node pool', async () => {
+    const user = userEvent.setup();
+    // 保存失败时表单留在「新建」状态，可以接着改了再存
+    vi.mocked(createGroup).mockRejectedValue('测试里不落库');
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+    await user.click(await screen.findByRole('button', { name: '手动组' }));
+    await user.type(screen.getByLabelText('名称'), '日本手选');
+    // 关着的时候不显示节点池条件
+    expect(screen.queryByRole('checkbox', { name: '日本 JP' })).toBeNull();
+    await user.click(screen.getByRole('switch', { name: '自动包含节点' }));
+    await user.click(screen.getByRole('checkbox', { name: '日本 JP' }));
+    expect(await screen.findByText('命中 2 个节点')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(vi.mocked(createGroup)).toHaveBeenLastCalledWith({
+      name: '日本手选',
+      definition: { kind: 'manual', members: [], pool: { ...emptyPool(), regions: ['JP'] } },
+    });
+
+    // 再关掉：pool 回到 null，而不是留一个空条件（那表示「全部节点」）
+    await user.click(screen.getByRole('switch', { name: '自动包含节点' }));
+    await user.click(screen.getByRole('button', { name: '保存' }));
+    expect(vi.mocked(createGroup)).toHaveBeenLastCalledWith({
+      name: '日本手选',
+      definition: { kind: 'manual', members: [], pool: null },
+    });
+  });
+
+  it('lists pool nodes after the fixed members and hides skipped empty groups', async () => {
+    const user = userEvent.setup();
+    vi.mocked(getOrchestration).mockResolvedValue({
+      ...model,
+      groups: [
+        ...model.groups,
+        { id: 9, name: '火星', definition: { ...smartDef, pool: { ...smartDef.pool, regions: ['MARS'] } } },
+        {
+          id: 8,
+          name: '节点选择',
+          definition: {
+            kind: 'manual',
+            members: ['group:7', 'group:9', 'node:1', 'DIRECT'],
+            pool: emptyPool(),
+          },
+        },
+      ],
+    });
+    vi.mocked(getCompileStatus).mockResolvedValue({
+      ...okStatus,
+      appliedAt: 1,
+      warnings: [{ location: { kind: 'group', id: 9 }, message: '智能组「火星」的节点池为空：地区 MARS，已跳过' }],
+    });
+    vi.mocked(previewPool).mockResolvedValue([1, 2, 3]);
+    vi.mocked(getGroupSelections).mockResolvedValue({ 节点选择: '日本新加坡' });
+    render(<OrchestrationPage summary="s" focus={{ kind: 'group', id: 8 }} onLocate={vi.fn()} />);
+
+    const choices = await screen.findByRole('radiogroup', { name: '节点选择 当前使用的成员' });
+    await within(choices).findByRole('radio', { name: '香港 01' });
+    // 固定成员在前；「日本 东京 01」既是固定成员又命中节点池，只出现一次；空的「火星」不列出
+    await waitFor(() => {
+      expect(within(choices).getAllByRole('radio').map((r) => r.textContent)).toEqual([
+        '日本新加坡',
+        '日本 东京 01',
+        '直连',
+        '新加坡 01',
+        '香港 01',
+      ]);
+    });
+    expect(within(choices).getByRole('radio', { name: '日本新加坡' }).getAttribute('aria-checked')).toBe('true');
+
+    await user.click(within(choices).getByRole('radio', { name: '香港 01' }));
+    expect(vi.mocked(selectGroupMember)).toHaveBeenCalledWith(8, '香港 01');
+  });
+
+  it('offers the default template only while there are no groups and no rules', async () => {
+    const user = userEvent.setup();
+    vi.mocked(getOrchestration).mockResolvedValue({ ...model, groups: [] });
+    vi.mocked(applyDefaultTemplate).mockResolvedValue({ groups: 5, rules: 5 });
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+    const apply = await screen.findByRole('button', { name: '应用默认模板' });
+    // 应用后回读到的编排不再为空
+    vi.mocked(getOrchestration).mockResolvedValue(model);
+    await user.click(apply);
+
+    expect(vi.mocked(applyDefaultTemplate)).toHaveBeenCalledOnce();
+    expect(await screen.findByRole('list', { name: '组列表' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '应用默认模板' })).toBeNull();
+  });
+
+  it('does not offer the default template when rules already exist', async () => {
+    vi.mocked(getOrchestration).mockResolvedValue({
+      ...model,
+      groups: [],
+      rules: [{ id: 1, ruleType: 'GEOSITE', payload: 'cn', target: 'DIRECT', noResolve: false, enabled: true }],
+    });
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+    expect(await screen.findByText(/还没有组/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '应用默认模板' })).toBeNull();
   });
 });
 

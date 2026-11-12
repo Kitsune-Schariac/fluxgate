@@ -235,6 +235,76 @@ const ISO: &[(&str, &str)] = &[
     ("CHE", "CH"),
 ];
 
+/// 地区代码 → 中文名，给自动创建的地区组起名用。与前端 `REGION_NAMES`（src/lib/subscription.ts）保持一致；
+/// 国旗 emoji 能识别出任意代码，不在表里的由调用方直接用代码。
+const NAMES: &[(&str, &str)] = &[
+    ("HK", "香港"),
+    ("TW", "台湾"),
+    ("JP", "日本"),
+    ("SG", "新加坡"),
+    ("US", "美国"),
+    ("KR", "韩国"),
+    ("GB", "英国"),
+    ("DE", "德国"),
+    ("FR", "法国"),
+    ("NL", "荷兰"),
+    ("CA", "加拿大"),
+    ("AU", "澳大利亚"),
+    ("RU", "俄罗斯"),
+    ("IN", "印度"),
+    ("TR", "土耳其"),
+    ("MY", "马来西亚"),
+    ("TH", "泰国"),
+    ("VN", "越南"),
+    ("PH", "菲律宾"),
+    ("ID", "印度尼西亚"),
+    ("MO", "澳门"),
+    ("BR", "巴西"),
+    ("AR", "阿根廷"),
+    ("CL", "智利"),
+    ("MX", "墨西哥"),
+    ("AE", "阿联酋"),
+    ("IL", "以色列"),
+    ("IT", "意大利"),
+    ("ES", "西班牙"),
+    ("CH", "瑞士"),
+    ("SE", "瑞典"),
+    ("FI", "芬兰"),
+    ("NO", "挪威"),
+    ("DK", "丹麦"),
+    ("PL", "波兰"),
+    ("IE", "爱尔兰"),
+    ("UA", "乌克兰"),
+    ("KZ", "哈萨克斯坦"),
+    ("NZ", "新西兰"),
+    ("ZA", "南非"),
+    ("NG", "尼日利亚"),
+    ("EG", "埃及"),
+    ("SA", "沙特阿拉伯"),
+    ("PK", "巴基斯坦"),
+    ("BD", "孟加拉国"),
+    ("KH", "柬埔寨"),
+    ("MN", "蒙古"),
+    ("AT", "奥地利"),
+    ("BE", "比利时"),
+    ("PT", "葡萄牙"),
+    ("CZ", "捷克"),
+    ("HU", "匈牙利"),
+    ("RO", "罗马尼亚"),
+    ("GR", "希腊"),
+    ("IS", "冰岛"),
+    ("PE", "秘鲁"),
+    ("CO", "哥伦比亚"),
+    ("CN", "中国大陆"),
+];
+
+pub fn name_zh(code: &str) -> Option<&'static str> {
+    NAMES
+        .iter()
+        .find(|(c, _)| c.eq_ignore_ascii_case(code))
+        .map(|(_, name)| *name)
+}
+
 pub fn detect(name: &str) -> Option<String> {
     if let Some(code) = flag(name) {
         return Some(code);
@@ -376,6 +446,16 @@ mod tests {
         assert_eq!(d("plugin in use"), None);
         assert_eq!(d("CN2 GIA"), None);
         assert_eq!(d("CF 优选"), None);
+    }
+
+    #[test]
+    fn every_code_the_keyword_tables_can_produce_has_a_chinese_name() {
+        // 文字识别出的地区都要起得出中文组名；只有国旗 emoji 带来的冷门代码才允许没有
+        for (_, code) in ZH.iter().chain(EN).chain(ISO) {
+            assert!(name_zh(code).is_some(), "{code} 缺中文名");
+        }
+        assert_eq!(name_zh("jp"), Some("日本"));
+        assert_eq!(name_zh("ZZ"), None);
     }
 
     #[test]

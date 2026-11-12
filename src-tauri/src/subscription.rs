@@ -7,7 +7,7 @@
 mod fetch;
 mod parse;
 mod region;
-mod store;
+pub(crate) mod store;
 mod uri;
 
 use std::collections::HashSet;
@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+pub(crate) use region::name_zh as region_name_zh;
 pub use store::{NodeView, SubscriptionView};
 
 use crate::compiler::CompilerManager;
@@ -171,6 +172,9 @@ impl SubscriptionManager {
             filtered = parsed.filtered,
             "订阅已添加"
         );
+        self.app
+            .state::<Arc<CompilerManager>>()
+            .auto_configure_subscription(id);
         self.changed();
         self.view(id)
     }
@@ -197,6 +201,9 @@ impl SubscriptionManager {
             filtered = parsed.filtered,
             "本地订阅已添加"
         );
+        self.app
+            .state::<Arc<CompilerManager>>()
+            .auto_configure_subscription(id);
         self.changed();
         self.view(id)
     }
@@ -250,6 +257,11 @@ impl SubscriptionManager {
             tx.commit()?;
             Ok(())
         })?;
+        if patch.enabled == Some(false) {
+            self.app
+                .state::<Arc<CompilerManager>>()
+                .disable_managed_subscription(id);
+        }
         self.changed();
         self.view(id)
     }
@@ -261,7 +273,13 @@ impl SubscriptionManager {
         }
         let guard = self.begin(id)?;
         let parsed = parse_blocking(content.into_bytes()).await?;
+        let has_config = parsed.source_config.is_some();
         self.save(id, &parsed, None)?;
+        if !has_config {
+            self.app
+                .state::<Arc<CompilerManager>>()
+                .disable_managed_subscription(id);
+        }
         drop(guard);
         tracing::info!(
             id,
@@ -290,16 +308,25 @@ impl SubscriptionManager {
             .fetch_and_parse(&url, &sub.user_agent, sub.via_proxy)
             .await;
         let outcome = match result {
-            Ok((parsed, userinfo, _)) => self.save(id, &parsed, userinfo.as_ref()).map(|()| {
-                tracing::info!(
-                    id,
-                    host,
-                    nodes = parsed.proxies.len(),
-                    skipped = parsed.skipped,
-                    filtered = parsed.filtered,
-                    "订阅更新成功"
-                );
-            }),
+            Ok((parsed, userinfo, _)) => {
+                let has_config = parsed.source_config.is_some();
+                let saved = self.save(id, &parsed, userinfo.as_ref());
+                if saved.is_ok() && !has_config {
+                    self.app
+                        .state::<Arc<CompilerManager>>()
+                        .disable_managed_subscription(id);
+                }
+                saved.map(|()| {
+                    tracing::info!(
+                        id,
+                        host,
+                        nodes = parsed.proxies.len(),
+                        skipped = parsed.skipped,
+                        filtered = parsed.filtered,
+                        "订阅更新成功"
+                    );
+                })
+            }
             Err(e) => {
                 tracing::warn!(id, host, error = %e, "订阅更新失败，保留原有节点");
                 with_db(&self.app, |conn| {
@@ -322,6 +349,9 @@ impl SubscriptionManager {
             tx.commit()?;
             Ok(())
         })?;
+        self.app
+            .state::<Arc<CompilerManager>>()
+            .disable_managed_subscription(id);
         tracing::info!(id, "订阅已删除");
         self.changed();
         Ok(())

@@ -1,14 +1,19 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   addRemoteSubscription,
   deleteSubscription,
+  getOrchestration,
   listNodes,
   listSubscriptions,
+  onDefaultTemplateApplied,
+  setRoutingMode,
   type Node,
+  type Orchestration,
   type Subscription,
+  type TemplateSummary,
 } from '../lib/ipc';
 import { SubscriptionsPage } from './SubscriptionsPage';
 
@@ -31,6 +36,7 @@ const airport: Subscription = {
   skipped: 3,
   filtered: 2,
   nodeCount: 2,
+  hasConfig: false,
   updating: false,
 };
 
@@ -44,6 +50,9 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   listSubscriptions: vi.fn(),
   listNodes: vi.fn(),
   onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
+  onDefaultTemplateApplied: vi.fn(() => Promise.resolve(() => undefined)),
+  getOrchestration: vi.fn(),
+  setRoutingMode: vi.fn(),
   addRemoteSubscription: vi.fn(),
   deleteSubscription: vi.fn(() => Promise.resolve()),
 }));
@@ -52,6 +61,21 @@ describe('SubscriptionsPage', () => {
   beforeEach(() => {
     vi.mocked(listSubscriptions).mockResolvedValue([airport]);
     vi.mocked(listNodes).mockResolvedValue(nodes);
+    vi.mocked(getOrchestration).mockResolvedValue({
+      groups: [],
+      providers: [],
+      rules: [],
+      settings: {
+        routingMode: 'custom',
+        managedSubscriptionId: null,
+        finalTarget: 'DIRECT',
+        ipv6: false,
+        dnsMode: 'fake-ip',
+        overrideYaml: '',
+        probeUrl: 'https://www.gstatic.com/generate_204',
+        findProcess: true,
+      },
+    } satisfies Orchestration);
   });
 
   it('shows subscription status, usage, last error and nodes', async () => {
@@ -69,6 +93,43 @@ describe('SubscriptionsPage', () => {
     const table = screen.getByRole('table');
     expect(within(table).getByText('日本')).toBeDefined();
     expect(within(table).getByText('新加坡')).toBeDefined();
+  });
+
+
+  it('switches from airport managed rules to FluxGate custom rules', async () => {
+    const user = userEvent.setup();
+    vi.mocked(listSubscriptions).mockResolvedValue([{ ...airport, hasConfig: true }]);
+    vi.mocked(getOrchestration).mockResolvedValue({
+      groups: [],
+      providers: [],
+      rules: [],
+      settings: {
+        routingMode: 'managed',
+        managedSubscriptionId: 1,
+        finalTarget: 'DIRECT',
+        ipv6: false,
+        dnsMode: 'fake-ip',
+        overrideYaml: '',
+        probeUrl: 'https://www.gstatic.com/generate_204',
+        findProcess: true,
+      },
+    });
+    vi.mocked(setRoutingMode).mockResolvedValue({
+      routingMode: 'custom',
+      managedSubscriptionId: null,
+      finalTarget: 'DIRECT',
+      ipv6: false,
+      dnsMode: 'fake-ip',
+      overrideYaml: '',
+      probeUrl: 'https://www.gstatic.com/generate_204',
+      findProcess: true,
+    });
+
+    render(<SubscriptionsPage summary="s" />);
+
+    expect(await screen.findByText(/使用「机场A」提供的规则/)).toBeDefined();
+    await user.click(screen.getByRole('button', { name: '改用 FluxGate 自定义规则' }));
+    expect(vi.mocked(setRoutingMode)).toHaveBeenCalledWith('custom', null);
   });
 
   it('filters nodes by region and name', async () => {
@@ -123,5 +184,25 @@ describe('SubscriptionsPage', () => {
 
     await user.click(within(dialog).getByRole('button', { name: '删除' }));
     expect(deleteSubscription).toHaveBeenCalledWith(1);
+  });
+
+  it('tells the user once when the default template was generated', async () => {
+    const user = userEvent.setup();
+    let emit: ((summary: TemplateSummary) => void) | undefined;
+    vi.mocked(onDefaultTemplateApplied).mockImplementation((handler) => {
+      emit = handler;
+      return Promise.resolve(() => undefined);
+    });
+    render(<SubscriptionsPage summary="s" />);
+    await screen.findByRole('table');
+    expect(screen.queryByRole('status')).toBeNull();
+
+    act(() => {
+      emit?.({ groups: 5, rules: 5 });
+    });
+    expect(screen.getByRole('status').textContent).toContain('已生成默认编排：5 个组、5 条规则');
+
+    await user.click(screen.getByRole('button', { name: '关闭提示' }));
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });

@@ -94,6 +94,25 @@ fn check_group_name(conn: &Connection, name: &str, except: Option<i64>) -> AppRe
     Ok(())
 }
 
+/// 组名是否可用。自动起名（默认模板、地区组）时用来挑一个不冲突的名字。
+pub fn group_name_free(conn: &Connection, name: &str) -> AppResult<bool> {
+    match check_group_name(conn, name, None) {
+        Ok(()) => Ok(true),
+        Err(AppError::Compiler(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// 编排是否为空：没有组也没有规则。默认模板只在这时可用，不覆盖用户已有的编排。
+pub fn is_blank(conn: &Connection) -> AppResult<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT (SELECT count(*) FROM groups) + (SELECT count(*) FROM rules)",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count == 0)
+}
+
 /// 成员里引用的组必须存在。节点可以不存在（订阅更新后删掉的节点由编译器跳过并提示），所以不查。
 fn check_members(conn: &Connection, def: &GroupDef, self_id: Option<i64>) -> AppResult<()> {
     let GroupDef::Manual(m) = def else {
@@ -377,10 +396,22 @@ fn check_rule(conn: &Connection, input: &RuleInput) -> AppResult<()> {
 }
 
 pub fn insert_rule(tx: &Transaction<'_>, input: &RuleInput) -> AppResult<i64> {
+    insert_rule_at(tx, input, "COALESCE(MAX(position) + 1, 0)")
+}
+
+/// 插到最前面：规则从上往下匹配，快速规则是用户点名要的分流，不能被前面的通用规则抢先命中。
+/// 位置可以是负数，`move_row` 每次都会整体重写成 0..n。
+pub fn insert_rule_first(tx: &Transaction<'_>, input: &RuleInput) -> AppResult<i64> {
+    insert_rule_at(tx, input, "COALESCE(MIN(position) - 1, 0)")
+}
+
+fn insert_rule_at(tx: &Transaction<'_>, input: &RuleInput, position: &str) -> AppResult<i64> {
     check_rule(tx, input)?;
     tx.execute(
-        "INSERT INTO rules (position, type, payload, target, no_resolve, enabled)
-         VALUES ((SELECT COALESCE(MAX(position) + 1, 0) FROM rules), ?1, ?2, ?3, ?4, ?5)",
+        &format!(
+            "INSERT INTO rules (position, type, payload, target, no_resolve, enabled)
+             VALUES ((SELECT {position} FROM rules), ?1, ?2, ?3, ?4, ?5)"
+        ),
         params![
             input.rule_type.as_str(),
             input.payload,
@@ -490,7 +521,10 @@ mod tests {
     }
 
     fn manual(members: Vec<Member>) -> GroupDef {
-        GroupDef::Manual(ManualDef { members })
+        GroupDef::Manual(ManualDef {
+            members,
+            pool: None,
+        })
     }
 
     fn smart() -> GroupDef {
@@ -676,6 +710,65 @@ mod tests {
         with_tx(&c, |tx| move_rule(tx, ids[0], 1)).expect("down");
         assert_eq!(order(&c), [ids[2], ids[0], ids[1]]);
         assert!(with_tx(&c, |tx| move_rule(tx, 999, 1)).is_err());
+    }
+
+    #[test]
+    fn insert_rule_first_goes_before_everything_and_survives_moves() {
+        let c = conn();
+        let first = |payload: &str| {
+            with_tx(&c, |tx| {
+                insert_rule_first(
+                    tx,
+                    &RuleInput {
+                        payload: payload.into(),
+                        ..rule(Target::Direct)
+                    },
+                )
+            })
+            .expect("first")
+        };
+        let payloads = |c: &Connection| {
+            rules(c)
+                .expect("rules")
+                .into_iter()
+                .map(|r| r.input.payload)
+                .collect::<Vec<_>>()
+        };
+        // 空表也能插
+        let a = first("a.com");
+        with_tx(&c, |tx| insert_rule(tx, &rule(Target::Direct))).expect("append");
+        first("b.com");
+        first("c.com");
+        assert_eq!(payloads(&c), ["c.com", "b.com", "a.com", "a.com"]);
+        // 负数位置不影响之后的上移下移
+        with_tx(&c, |tx| move_rule(tx, a, -1)).expect("up");
+        assert_eq!(rules(&c).expect("rules")[1].id, a);
+        // 引用检查与追加时一样
+        assert!(with_tx(&c, |tx| insert_rule_first(tx, &rule(Target::Group(5)))).is_err());
+    }
+
+    #[test]
+    fn blank_means_no_groups_and_no_rules() {
+        let c = conn();
+        assert!(is_blank(&c).expect("blank"));
+        // 规则集和编排设置不算：它们不会被默认模板覆盖
+        with_tx(&c, |tx| insert_provider(tx, &provider("p"))).expect("provider");
+        save_settings(&c, &CompilerSettings::default()).expect("settings");
+        assert!(is_blank(&c).expect("blank"));
+
+        let r = with_tx(&c, |tx| insert_rule(tx, &rule(Target::Direct))).expect("rule");
+        assert!(!is_blank(&c).expect("blank"));
+        with_tx(&c, |tx| delete_rule(tx, r)).expect("delete");
+        with_tx(&c, |tx| insert_group(tx, "A", &manual(vec![]))).expect("group");
+        assert!(!is_blank(&c).expect("blank"));
+    }
+
+    #[test]
+    fn group_name_free_reports_clashes_without_failing() {
+        let c = conn();
+        assert!(group_name_free(&c, "A").expect("free"));
+        with_tx(&c, |tx| insert_group(tx, "A", &manual(vec![]))).expect("group");
+        assert!(!group_name_free(&c, "A").expect("taken"));
     }
 
     #[test]

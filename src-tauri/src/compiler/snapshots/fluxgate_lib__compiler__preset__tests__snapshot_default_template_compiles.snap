@@ -1,0 +1,138 @@
+---
+source: src-tauri/src/compiler/preset.rs
+expression: out.yaml
+---
+{
+  "mixed-port": 17890,
+  "allow-lan": false,
+  "mode": "rule",
+  "log-level": "info",
+  "ipv6": false,
+  "find-process-mode": "always",
+  "profile": {
+    "store-selected": true
+  },
+  "proxies": [
+    {
+      "name": "香港 01",
+      "type": "ss",
+      "server": "192.0.2.1",
+      "port": 443,
+      "cipher": "aes-128-gcm",
+      "password": "p"
+    },
+    {
+      "name": "香港 02",
+      "type": "ss",
+      "server": "192.0.2.2",
+      "port": 443,
+      "cipher": "aes-128-gcm",
+      "password": "p"
+    },
+    {
+      "name": "日本 01",
+      "type": "ss",
+      "server": "192.0.2.3",
+      "port": 443,
+      "cipher": "aes-128-gcm",
+      "password": "p"
+    },
+    {
+      "name": "日本 02",
+      "type": "ss",
+      "server": "192.0.2.4",
+      "port": 443,
+      "cipher": "aes-128-gcm",
+      "password": "p"
+    },
+    {
+      "name": "日本 03",
+      "type": "ss",
+      "server": "192.0.2.5",
+      "port": 443,
+      "cipher": "aes-128-gcm",
+      "password": "p"
+    },
+    {
+      "name": "美国 01",
+      "type": "ss",
+      "server": "192.0.2.6",
+      "port": 443,
+      "cipher": "aes-128-gcm",
+      "password": "p"
+    },
+    {
+      "name": "IPLC 专线",
+      "type": "ss",
+      "server": "192.0.2.7",
+      "port": 443,
+      "cipher": "aes-128-gcm",
+      "password": "p"
+    }
+  ],
+  "proxy-groups": [
+    {
+      "name": "节点选择",
+      "type": "select",
+      "proxies": [
+        "自动选择",
+        "日本",
+        "香港",
+        "美国",
+        "DIRECT",
+        "香港 01",
+        "香港 02",
+        "日本 01",
+        "日本 02",
+        "日本 03",
+        "美国 01",
+        "IPLC 专线"
+      ]
+    },
+    {
+      "name": "自动选择",
+      "type": "select",
+      "proxies": [
+        "香港 01",
+        "香港 02",
+        "日本 01",
+        "日本 02",
+        "日本 03",
+        "美国 01",
+        "IPLC 专线"
+      ]
+    },
+    {
+      "name": "日本",
+      "type": "select",
+      "proxies": [
+        "日本 01",
+        "日本 02",
+        "日本 03"
+      ]
+    },
+    {
+      "name": "香港",
+      "type": "select",
+      "proxies": [
+        "香港 01",
+        "香港 02"
+      ]
+    },
+    {
+      "name": "美国",
+      "type": "select",
+      "proxies": [
+        "美国 01"
+      ]
+    }
+  ],
+  "rules": [
+    "GEOSITE,private,DIRECT",
+    "GEOIP,private,DIRECT,no-resolve",
+    "GEOSITE,cn,DIRECT",
+    "GEOSITE,geolocation-!cn,节点选择",
+    "GEOIP,CN,DIRECT",
+    "MATCH,节点选择"
+  ]
+}

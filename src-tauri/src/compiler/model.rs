@@ -187,6 +187,10 @@ pub struct SmartDef {
 pub struct ManualDef {
     #[serde(default)]
     pub members: Vec<Member>,
+    /// 自动包含的节点池，排在固定成员之后。None = 不自动包含；Some(空条件) = 全部节点。
+    /// 订阅新增的节点靠它自动进组，固定成员做不到
+    #[serde(default)]
+    pub pool: Option<Pool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,10 +378,22 @@ pub enum DnsMode {
     RedirHost,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RoutingMode {
+    Managed,
+    #[default]
+    Custom,
+}
+
 /// 编排设置，存 `settings` 表的 `compiler.settings` 键。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompilerSettings {
+    /// 当前配置由机场完整配置托管，还是由 FluxGate 的本地编排生成
+    pub routing_mode: RoutingMode,
+    /// 机场托管模式使用的主订阅
+    pub managed_subscription_id: Option<i64>,
     pub final_target: Target,
     pub ipv6: bool,
     pub dns_mode: DnsMode,
@@ -392,9 +408,14 @@ pub struct CompilerSettings {
 /// generate_204 只回一个空响应，测速流量最小；测速走节点出站，国内直连不通也不影响
 pub const DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 
+/// 自动创建的智能组（默认模板、地区组）用的打分表达式。与前端 `defaultSmartDef()`（src/lib/orchestration.ts）一致
+pub const DEFAULT_SCORE: &str = "fail_rate_1h * 1000 + latency_p50";
+
 impl Default for CompilerSettings {
     fn default() -> Self {
         Self {
+            routing_mode: RoutingMode::Custom,
+            managed_subscription_id: None,
             final_target: Target::Direct,
             ipv6: false,
             dns_mode: DnsMode::FakeIp,
@@ -475,6 +496,10 @@ pub fn validate_group(def: &GroupDef) -> Result<(), String> {
                 if !seen.insert(member) {
                     return Err("手动组里有重复的成员".into());
                 }
+            }
+            if let Some(pool) = &m.pool {
+                build_name_regex(&pool.name_include).map_err(|e| format!("名称包含：{e}"))?;
+                build_name_regex(&pool.name_exclude).map_err(|e| format!("名称排除：{e}"))?;
             }
             Ok(())
         }
@@ -766,10 +791,44 @@ mod tests {
     fn manual_group_rejects_duplicate_members() {
         let def = GroupDef::Manual(ManualDef {
             members: vec![Member::Node(1), Member::Node(1)],
+            pool: None,
         });
         assert!(validate_group(&def).is_err());
         // 空成员是模型级问题，保存时放行
         validate_group(&GroupDef::Manual(ManualDef::default())).expect("empty ok");
+    }
+
+    #[test]
+    fn manual_pool_defaults_to_none_and_validates_regex() {
+        // 本字段加入前保存的手动组没有 pool 键
+        let def: GroupDef =
+            serde_json::from_str(r#"{"kind":"manual","members":["DIRECT"]}"#).expect("de");
+        let GroupDef::Manual(m) = &def else {
+            panic!("expected manual");
+        };
+        assert_eq!(m.pool, None);
+
+        let def: GroupDef =
+            serde_json::from_str(r#"{"kind":"manual","members":[],"pool":{"regions":["JP"]}}"#)
+                .expect("de");
+        let GroupDef::Manual(m) = &def else {
+            panic!("expected manual");
+        };
+        assert_eq!(m.pool.as_ref().expect("pool").regions, ["JP"]);
+        validate_group(&def).expect("valid");
+
+        let bad = GroupDef::Manual(ManualDef {
+            members: Vec::new(),
+            pool: Some(Pool {
+                name_exclude: "(".into(),
+                ..Pool::default()
+            }),
+        });
+        assert!(
+            validate_group(&bad)
+                .expect_err("must fail")
+                .contains("名称排除")
+        );
     }
 
     #[test]

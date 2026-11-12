@@ -15,7 +15,7 @@ import {
 } from './orchestration';
 
 const groups: Group[] = [
-  { id: 3, name: '日本', definition: { kind: 'manual', members: [] } },
+  { id: 3, name: '日本', definition: { kind: 'manual', members: [], pool: null } },
 ];
 const nodes: Node[] = [
   { id: 1, name: '东京 01', type: 'ss', region: 'JP', subscriptionId: 1, subscriptionName: 'A' },

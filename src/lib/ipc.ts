@@ -42,7 +42,9 @@ export interface CoreStatus {
 }
 
 /** 对应 Rust 的 SettingsPatch：只传要改的项 */
-export type SettingsPatch = Partial<Pick<CoreSettings, 'mode' | 'tun' | 'allowLan' | 'systemProxy'>>;
+export type SettingsPatch = Partial<
+  Pick<CoreSettings, 'mode' | 'tun' | 'allowLan' | 'mixedPort' | 'systemProxy'>
+>;
 
 export function getCoreStatus(): Promise<CoreStatus> {
   return invoke<CoreStatus>('get_core_status');
@@ -123,6 +125,8 @@ export interface Subscription {
   skipped: number;
   filtered: number;
   nodeCount: number;
+  /** 是否保存了完整 Clash/mihomo 配置 */
+  hasConfig: boolean;
   updating: boolean;
 }
 
@@ -242,6 +246,8 @@ export interface SmartDef {
 export interface ManualDef {
   kind: 'manual';
   members: Member[];
+  /** 自动包含的节点池，排在固定成员之后。null = 不自动包含；条件全空 = 全部节点 */
+  pool: Pool | null;
 }
 
 export type GroupDef = SmartDef | ManualDef;
@@ -307,7 +313,11 @@ export interface Rule extends RuleInput {
 
 export type DnsMode = 'fake-ip' | 'redir-host';
 
+export type RoutingMode = 'managed' | 'custom';
+
 export interface CompilerSettings {
+  routingMode: RoutingMode;
+  managedSubscriptionId: number | null;
   finalTarget: Target;
   ipv6: boolean;
   dnsMode: DnsMode;
@@ -402,6 +412,48 @@ export function deleteRule(id: number): Promise<void> {
 
 export function moveRule(id: number, delta: -1 | 1): Promise<void> {
   return invoke('move_rule', { id, delta });
+}
+
+/** 对应 Rust 的 QuickRuleInput（compiler/preset.rs） */
+export interface QuickRuleInput {
+  ruleType: RuleType;
+  payload: string;
+  noResolve: boolean;
+  /** 除了普通目标，还可以是 `region:<地区代码>`：后端复用或新建这个地区的智能组 */
+  target: Target | `region:${string}`;
+}
+
+/** 快速规则：插到规则列表最前面 */
+export function createQuickRule(input: QuickRuleInput): Promise<Rule> {
+  return invoke<Rule>('create_quick_rule', { input });
+}
+
+export interface TemplateSummary {
+  groups: number;
+  rules: number;
+}
+
+/** 生成默认的组和规则。只在编排为空（没有组也没有规则）时可用，否则 reject 原因文本 */
+export function applyDefaultTemplate(): Promise<TemplateSummary> {
+  return invoke<TemplateSummary>('apply_default_template');
+}
+
+/** 第一次添加订阅、后端自动生成了默认模板时推送 */
+export function onDefaultTemplateApplied(
+  handler: (summary: TemplateSummary) => void,
+): Promise<UnlistenFn> {
+  return listen<TemplateSummary>('default-template-applied', (event) => {
+    handler(event.payload);
+  });
+}
+
+export function setRoutingMode(
+  mode: RoutingMode,
+  managedSubscriptionId: number | null,
+): Promise<CompilerSettings> {
+  return invoke<CompilerSettings>('set_routing_mode', {
+    input: { mode, managedSubscriptionId },
+  });
 }
 
 export function updateCompilerSettings(settings: CompilerSettings): Promise<CompilerSettings> {

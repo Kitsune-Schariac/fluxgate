@@ -120,6 +120,8 @@ const MIGRATIONS: &[&str] = &[
         upload   INTEGER NOT NULL,
         download INTEGER NOT NULL
     ) STRICT;",
+    // v6：完整 Clash/mihomo 订阅配置（fg-airport-managed-config），纯节点订阅为 NULL；旧迁移只追加不修改
+    "ALTER TABLE subscriptions ADD COLUMN source_config TEXT;",
 ];
 
 /// 本程序认识的最新 schema 版本。

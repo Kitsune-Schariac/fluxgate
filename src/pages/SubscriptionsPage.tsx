@@ -1,4 +1,4 @@
-import { Pencil, Plus, RotateCw, Search, Trash2, type LucideIcon } from 'lucide-react';
+import { CircleCheck, Pencil, Plus, RotateCw, Search, Trash2, X, type LucideIcon } from 'lucide-react';
 import {
   useEffect,
   useId,
@@ -21,13 +21,19 @@ import {
   deleteSubscription,
   editSubscription,
   errorMessage,
+  getOrchestration,
+  onDefaultTemplateApplied,
+  onSubscriptionsChanged,
   refreshSubscription,
   replaceLocalContent,
+  setRoutingMode,
+  type CompilerSettings,
   type Node,
   type Subscription,
   type SubscriptionPatch,
+  type TemplateSummary,
 } from '../lib/ipc';
-import { BUTTON, CONTROL, INPUT } from '../lib/styles';
+import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PANEL_PRIMARY_BUTTON } from '../lib/styles';
 import {
   expireText,
   formatBytes,
@@ -56,7 +62,54 @@ export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
   const { state, reload } = useSubscriptions();
   const [dialog, setDialog] = useState<DialogState>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [template, setTemplate] = useState<TemplateSummary | null>(null);
+  const [compilerSettings, setCompilerSettings] = useState<CompilerSettings | null>(null);
   const now = useNow();
+
+  const reloadCompilerSettings = () => {
+    getOrchestration()
+      .then((model) => {
+        setCompilerSettings(model.settings);
+      })
+      .catch(() => undefined);
+  };
+
+  // 第一次添加订阅时后端会自动生成默认编排。那是在别的页面才看得到的变化，这里说一声生成了什么、去哪里改
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    onDefaultTemplateApplied((summary) => {
+      if (!cancelled) setTemplate(summary);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      // 订阅不上只是少一条提示，不影响订阅页本身
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    reloadCompilerSettings();
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    onSubscriptionsChanged(() => {
+      if (!cancelled) reloadCompilerSettings();
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   const closeDialog = () => {
     setDialog(null);
@@ -64,6 +117,7 @@ export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
   const finishDialog = () => {
     setDialog(null);
     reload();
+    reloadCompilerSettings();
   };
 
   const refresh = (id: number) => {
@@ -82,7 +136,37 @@ export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
   return (
     <>
       <PageHeader title="订阅" summary={summary} />
+      {template !== null && (
+        <div
+          role="status"
+          className="mb-4 flex items-start gap-2 rounded-lg border border-accent/40 bg-accent-soft px-4 py-2.5 text-sm"
+        >
+          <CircleCheck aria-hidden size={16} className="mt-0.5 shrink-0 text-accent" />
+          <p className="min-w-0 flex-1">
+            已生成默认编排：{template.groups} 个组、{template.rules} 条规则。国内直连，国外走「节点选择」，可以在编排页和规则页调整。
+          </p>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            className={ICON_BUTTON}
+            onClick={() => {
+              setTemplate(null);
+            }}
+          >
+            <X aria-hidden size={15} />
+          </button>
+        </div>
+      )}
       <div className="flex flex-col gap-4">
+        {state.status === 'ready' && compilerSettings !== null && (
+          <RoutingSourcePanel
+            subscriptions={state.subscriptions}
+            settings={compilerSettings}
+            onChanged={(next) => {
+              setCompilerSettings(next);
+            }}
+          />
+        )}
         <Panel
           title="订阅"
           actions={
@@ -169,6 +253,124 @@ function useNow(): number {
   return now;
 }
 
+function RoutingSourcePanel({
+  subscriptions,
+  settings,
+  onChanged,
+}: {
+  subscriptions: Subscription[];
+  settings: CompilerSettings;
+  onChanged: (settings: CompilerSettings) => void;
+}) {
+  const sources = subscriptions.filter((sub) => sub.hasConfig);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const effectiveSelectedId =
+    selectedId !== null && sources.some((sub) => sub.id === selectedId)
+      ? selectedId
+      : settings.managedSubscriptionId ?? sources[0]?.id ?? null;
+
+  if (sources.length === 0) return null;
+
+  const managedName = sources.find((sub) => sub.id === settings.managedSubscriptionId)?.name;
+  const switchMode = (mode: 'managed' | 'custom') => {
+    setBusy(true);
+    setError(null);
+    setRoutingMode(mode, mode === 'managed' ? effectiveSelectedId : null)
+      .then((next) => {
+        onChanged(next);
+      })
+      .catch((reason: unknown) => {
+        setError(errorMessage(reason));
+      })
+      .finally(() => {
+        setBusy(false);
+      });
+  };
+
+  return (
+    <Panel title="配置来源">
+      <div className="flex flex-col gap-3">
+        {settings.routingMode === 'managed' && managedName !== undefined ? (
+          <p className="text-sm text-fg-muted">
+            当前使用「{managedName}」提供的规则、规则集和代理组，导入后可以直接使用。
+          </p>
+        ) : (
+          <p className="text-sm text-fg-muted">
+            当前由 FluxGate 生成规则和编排；机场完整配置仍保存在订阅里，可以随时切回。
+          </p>
+        )}
+        {sources.length > 1 && (
+          <label className="flex flex-col gap-1 text-sm">
+            <span>机场主配置</span>
+            <select
+              className={CONTROL}
+              aria-label="机场主配置"
+              value={effectiveSelectedId === null ? '' : String(effectiveSelectedId)}
+              disabled={busy}
+              onChange={(event) => {
+                setSelectedId(Number(event.target.value));
+              }}
+            >
+              {sources.map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {settings.routingMode === 'managed' ? (
+            <>
+              <button
+                type="button"
+                className={BUTTON}
+                disabled={busy}
+                onClick={() => {
+                  switchMode('custom');
+                }}
+              >
+                改用 FluxGate 自定义规则
+              </button>
+              {sources.length > 1 && effectiveSelectedId !== settings.managedSubscriptionId && (
+                <button
+                  type="button"
+                  className={BUTTON}
+                  disabled={busy}
+                  onClick={() => {
+                    switchMode('managed');
+                  }}
+                >
+                  使用选中的机场配置
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              type="button"
+              className={PANEL_PRIMARY_BUTTON}
+              disabled={busy || effectiveSelectedId === null}
+              onClick={() => {
+                switchMode('managed');
+              }}
+            >
+              使用机场规则
+            </button>
+          )}
+          {busy && <span className="text-xs text-fg-muted">正在切换…</span>}
+        </div>
+        {error !== null && (
+          <p role="alert" className="text-xs text-danger">
+            {error}
+          </p>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
 function SubscriptionRow({
   sub,
   now,
@@ -187,6 +389,7 @@ function SubscriptionRow({
   const usage = usageOf(sub);
   const meta = [
     `${sub.nodeCount} 个节点`,
+    sub.hasConfig ? '机场完整配置' : null,
     sub.skipped > 0 ? `跳过 ${sub.skipped} 条` : null,
     sub.filtered > 0 ? `过滤 ${sub.filtered} 条信息节点` : null,
     sub.updatedAt === null ? '尚未更新' : `更新于 ${relativeTime(sub.updatedAt, now)}`,

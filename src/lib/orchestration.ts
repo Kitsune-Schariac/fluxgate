@@ -7,6 +7,7 @@ import type {
   ManualDef,
   Member,
   Node,
+  Pool,
   Provider,
   RuleInput,
   RuleType,
@@ -26,18 +27,24 @@ export const SCORE_VARIABLES: readonly { name: string; label: string }[] = [
   { name: 'consecutive_fails', label: '连续失败次数' },
 ];
 
+/** 条件全空的节点池 = 全部启用订阅的节点 */
+export function emptyPool(): Pool {
+  return { subscriptions: [], regions: [], nameInclude: '', nameExclude: '', types: [] };
+}
+
 export function defaultSmartDef(): SmartDef {
   return {
     kind: 'smart',
-    pool: { subscriptions: [], regions: [], nameInclude: '', nameExclude: '', types: [] },
+    pool: emptyPool(),
     probe: { url: null, intervalSec: 60, timeoutMs: 5000 },
+    // 与 src-tauri/src/compiler/model.rs 的 DEFAULT_SCORE 一致（后端自动建组时用）
     score: 'fail_rate_1h * 1000 + latency_p50',
     select: { cooldownSec: 300, minImprovePct: 20, failSwitchAfter: 3, disconnectOnFailover: true },
   };
 }
 
 export function defaultManualDef(): ManualDef {
-  return { kind: 'manual', members: [] };
+  return { kind: 'manual', members: [], pool: null };
 }
 
 /** `group:3` → 3；其他返回 null */

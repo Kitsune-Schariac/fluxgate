@@ -1,11 +1,13 @@
-import { ChevronDown, ChevronUp, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Pencil, Plus, Trash2, Zap } from 'lucide-react';
 import { useEffect, useId, useState, type SyntheticEvent } from 'react';
 
+import { ApplyTemplateButton } from '../components/ApplyTemplateButton';
 import { CompileStatusBar } from '../components/CompileStatusBar';
 import { Field } from '../components/Field';
 import { DialogActions, Modal } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
+import { RoutingModeNotice } from '../components/RoutingModeNotice';
 import { Switch } from '../components/Switch';
 import { useCompileStatus } from '../hooks/useCompileStatus';
 import { useOrchestration } from '../hooks/useOrchestration';
@@ -32,8 +34,9 @@ import {
   type Target,
 } from '../lib/ipc';
 import { defaultRule, RULE_TYPES, rulePayloadText, ruleTypeInfo, targetLabel } from '../lib/orchestration';
-import { BUTTON, CONTROL, ICON_BUTTON, INPUT } from '../lib/styles';
+import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PANEL_PRIMARY_BUTTON } from '../lib/styles';
 import { hostOf } from '../lib/subscription';
+import { QuickRuleDialog } from './rules/QuickRuleDialog';
 
 interface RulesPageProps {
   summary: string;
@@ -42,6 +45,7 @@ interface RulesPageProps {
 }
 
 type DialogState =
+  | { kind: 'quick' }
   | { kind: 'rule'; rule: Rule | null }
   | { kind: 'provider'; provider: Provider | null }
   | { kind: 'delete-rule'; rule: Rule }
@@ -83,7 +87,7 @@ export function RulesPage({ summary, focus, onLocate }: RulesPageProps) {
     );
   }
 
-  const { model } = state;
+  const { model, nodes, subscriptions } = state;
   const issueIds = new Set(
     (status?.state === 'invalid' ? status.issues : []).map(
       (i) => `${i.location.kind}-${String(i.location.id)}`,
@@ -104,6 +108,7 @@ export function RulesPage({ summary, focus, onLocate }: RulesPageProps) {
     <>
       <PageHeader title="规则" summary={summary} />
       <CompileStatusBar status={status} onLocate={onLocate} />
+      <RoutingModeNotice settings={model.settings} />
       {error !== null && (
         <p role="alert" className="mb-4 text-xs text-danger">
           {error}
@@ -113,20 +118,36 @@ export function RulesPage({ summary, focus, onLocate }: RulesPageProps) {
         <Panel
           title="自定义规则"
           actions={
-            <button
-              type="button"
-              className={BUTTON}
-              onClick={() => {
-                setDialog({ kind: 'rule', rule: null });
-              }}
-            >
-              <Plus aria-hidden size={15} />
-              新增规则
-            </button>
+            <>
+              <button
+                type="button"
+                className={PANEL_PRIMARY_BUTTON}
+                onClick={() => {
+                  setDialog({ kind: 'quick' });
+                }}
+              >
+                <Zap aria-hidden size={15} />
+                快速规则
+              </button>
+              <button
+                type="button"
+                className={BUTTON}
+                onClick={() => {
+                  setDialog({ kind: 'rule', rule: null });
+                }}
+              >
+                <Plus aria-hidden size={15} />
+                新增规则
+              </button>
+            </>
           }
         >
           {model.rules.length === 0 ? (
-            <p className="text-sm text-fg-muted">还没有规则。规则从上往下匹配，第一条命中的生效；都没命中的流量走下面的兜底。</p>
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-fg-muted">还没有规则。规则从上往下匹配，第一条命中的生效；都没命中的流量走下面的兜底。</p>
+              {/* 只在组和规则都为空时提供：模板不会覆盖已有的编排 */}
+              {model.groups.length === 0 && <ApplyTemplateButton onApplied={reload} />}
+            </div>
           ) : (
             <ol className="-mx-2 flex flex-col gap-0.5" aria-label="规则列表">
               {model.rules.map((rule, index) => {
@@ -289,6 +310,17 @@ export function RulesPage({ summary, focus, onLocate }: RulesPageProps) {
         </Panel>
       </div>
 
+      {dialog?.kind === 'quick' && (
+        <QuickRuleDialog
+          groups={model.groups}
+          nodes={nodes}
+          subscriptions={subscriptions}
+          onClose={() => {
+            setDialog(null);
+          }}
+          onSaved={closeAndReload}
+        />
+      )}
       {dialog?.kind === 'rule' && (
         <RuleDialog
           rule={dialog.rule}
