@@ -1,11 +1,17 @@
 ---
 source: src-tauri/src/compiler/compile.rs
-expression: out.yaml
+expression: f.ok().yaml
 ---
 {
-  "mixed-port": 17890,
-  "allow-lan": false,
   "mode": "rule",
+  "mixed-port": 17890,
+  "dns": {
+    "enable": true,
+    "nameserver": [
+      "https://airport.example/dns"
+    ]
+  },
+  "allow-lan": false,
   "log-level": "info",
   "ipv6": false,
   "find-process-mode": "always",
@@ -15,13 +21,13 @@ expression: out.yaml
   "proxies": [
     {
       "name": "日本 东京 01",
-      "type": "vmess",
+      "type": "ss",
       "server": "192.0.2.1",
       "port": 443
     },
     {
       "name": "日本 大阪 IPLC",
-      "type": "trojan",
+      "type": "ss",
       "server": "192.0.2.2",
       "port": 443
     },
@@ -38,8 +44,8 @@ expression: out.yaml
       "port": 443
     },
     {
-      "name": "SG 专线 过期",
-      "type": "vless",
+      "name": "香港 01 · 备用",
+      "type": "ss",
       "server": "192.0.2.5",
       "port": 443
     },
@@ -52,16 +58,36 @@ expression: out.yaml
   ],
   "proxy-groups": [
     {
-      "name": "日本新加坡",
+      "name": "机场自动",
       "type": "select",
       "proxies": [
         "日本 东京 01",
-        "日本 大阪 IPLC",
-        "新加坡 01"
+        "香港 01",
+        "DIRECT"
+      ]
+    },
+    {
+      "name": "机场直连",
+      "type": "select",
+      "proxies": [
+        "DIRECT"
       ]
     }
   ],
+  "rule-providers": {
+    "广告": {
+      "type": "http",
+      "behavior": "domain",
+      "format": "yaml",
+      "url": "https://example.com/ads.yaml",
+      "interval": 86400
+    }
+  },
   "rules": [
-    "MATCH,日本新加坡"
+    "DOMAIN,chatgpt.com,机场自动",
+    "DOMAIN-SUFFIX,example.net,香港 01",
+    "RULE-SET,广告,机场自动",
+    "DOMAIN-SUFFIX,example.com,机场自动",
+    "MATCH,机场直连"
   ]
 }

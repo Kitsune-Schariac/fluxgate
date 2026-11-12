@@ -122,6 +122,39 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;",
     // v6：完整 Clash/mihomo 订阅配置（fg-airport-managed-config），纯节点订阅为 NULL；旧迁移只追加不修改
     "ALTER TABLE subscriptions ADD COLUMN source_config TEXT;",
+    // v7：本地编排退场（fg-airport-base-override-rules）。底来自机场完整配置或默认模板，用户只写覆盖规则：
+    // 只迁移目标是 DIRECT / REJECT 的旧规则（它们是真正的「自定义分流」，可以脱离本地组存在），
+    // 目标是本地组的规则、组和规则集直接丢弃。switch_events 有指向 groups 的外键，必须先删它再删 groups
+    "CREATE TABLE override_rules (
+        id             INTEGER PRIMARY KEY,
+        position       INTEGER NOT NULL,
+        type           TEXT    NOT NULL,
+        payload        TEXT    NOT NULL,
+        target_kind    TEXT    NOT NULL CHECK (target_kind IN ('direct', 'reject', 'group', 'node')),
+        target_name    TEXT,
+        target_node_id INTEGER,
+        no_resolve     INTEGER NOT NULL DEFAULT 0,
+        enabled        INTEGER NOT NULL DEFAULT 1
+    ) STRICT;
+    INSERT INTO override_rules (position, type, payload, target_kind, no_resolve, enabled)
+        SELECT position, type, payload, lower(target), no_resolve, enabled
+        FROM rules
+        WHERE target IN ('DIRECT', 'REJECT') AND type <> 'RULE-SET';
+    DROP TABLE switch_events;
+    DROP TABLE rules;
+    DROP TABLE rule_providers;
+    DROP TABLE groups;
+    CREATE TABLE switch_events (
+        id          INTEGER PRIMARY KEY,
+        group_name  TEXT    NOT NULL,
+        switched_at INTEGER NOT NULL,
+        from_node   TEXT,
+        to_node     TEXT    NOT NULL,
+        reason      TEXT    NOT NULL CHECK (reason IN ('initial', 'failover', 'unavailable', 'better')),
+        snapshot    TEXT    NOT NULL
+    ) STRICT;
+    CREATE INDEX switch_events_group_at ON switch_events (group_name, switched_at);
+    DELETE FROM settings WHERE key = 'compiler.template_applied';",
 ];
 
 /// 本程序认识的最新 schema 版本。
@@ -228,10 +261,12 @@ mod tests {
         assert!(table_exists(&conn, "settings"));
         assert!(table_exists(&conn, "subscriptions"));
         assert!(table_exists(&conn, "nodes"));
-        assert!(table_exists(&conn, "groups"));
-        assert!(table_exists(&conn, "rule_providers"));
-        assert!(table_exists(&conn, "rules"));
+        assert!(table_exists(&conn, "override_rules"));
         assert!(table_exists(&conn, "probe_samples"));
+        // v7 删掉了本地编排的三张表
+        assert!(!table_exists(&conn, "groups"));
+        assert!(!table_exists(&conn, "rule_providers"));
+        assert!(!table_exists(&conn, "rules"));
         assert!(table_exists(&conn, "switch_events"));
         assert!(table_exists(&conn, "traffic_hourly"));
         assert!(table_exists(&conn, "traffic_hourly_total"));
@@ -304,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_node_or_group_cascades_to_engine_tables() {
+    fn deleting_node_cascades_to_probe_samples() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = open(&dir.path().join("fluxgate.db")).expect("open");
         conn.execute_batch(
@@ -312,43 +347,135 @@ mod tests {
                  VALUES (1, 's', 'local', 'clash.meta', 0);
              INSERT INTO nodes (id, subscription_id, origin_name, origin_seq, position, name, type, server, port, raw)
                  VALUES (7, 1, 'a', 1, 0, 'a', 'ss', 'example.com', 443, '{}');
-             INSERT INTO groups (id, name, kind, definition, position) VALUES (3, 'g', 'smart', '{}', 0);
-             INSERT INTO probe_samples (node_id, url, probed_at, delay) VALUES (7, 'u', 100, 80), (7, 'u', 110, NULL);
-             INSERT INTO switch_events (group_id, switched_at, from_node, to_node, reason, snapshot)
-                 VALUES (3, 100, NULL, 'a', 'initial', '{}');",
+             INSERT INTO probe_samples (node_id, url, probed_at, delay) VALUES (7, 'u', 100, 80), (7, 'u', 110, NULL);",
         )
         .expect("seed");
 
         conn.execute("DELETE FROM nodes WHERE id = 7", [])
             .expect("delete node");
-        conn.execute("DELETE FROM groups WHERE id = 3", [])
-            .expect("delete group");
 
-        let count = |table: &str| -> i64 {
-            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .expect("count")
-        };
-        assert_eq!(count("probe_samples"), 0);
-        assert_eq!(count("switch_events"), 0);
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM probe_samples", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(left, 0);
     }
 
     #[test]
     fn switch_event_reason_is_constrained() {
         let mut conn = Connection::open_in_memory().expect("memory db");
         migrate(&mut conn).expect("migrate");
-        conn.execute(
-            "INSERT INTO groups (id, name, kind, definition, position) VALUES (1, 'g', 'smart', '{}', 0)",
-            [],
-        )
-        .expect("group");
         let err = conn.execute(
-            "INSERT INTO switch_events (group_id, switched_at, to_node, reason, snapshot)
-             VALUES (1, 1, 'a', 'manual', '{}')",
+            "INSERT INTO switch_events (group_name, switched_at, to_node, reason, snapshot)
+             VALUES ('g', 1, 'a', 'manual', '{}')",
             [],
         );
         assert!(err.is_err(), "unknown reason must be rejected");
+    }
+
+    /// 按迁移数组的前 `version` 条建库，用来构造指定版本的旧库。
+    fn migrate_to(conn: &mut Connection, version: usize) {
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(version) {
+            conn.execute_batch(sql).expect("old migration");
+            conn.pragma_update(None, "user_version", index as u32 + 1)
+                .expect("old version");
+        }
+    }
+
+    #[test]
+    fn v7_migrates_direct_and_reject_rules_and_drops_local_orchestration() {
+        let mut conn = Connection::open_in_memory().expect("memory db");
+        // 真实升级路径上 foreign_keys 是开的：DROP groups 之前必须先 DROP 引用它的 switch_events
+        conn.pragma_update(None, "foreign_keys", "ON").expect("fk");
+        migrate_to(&mut conn, 6);
+        conn.execute_batch(
+            "INSERT INTO settings (key, value) VALUES
+                 ('compiler.template_applied', 'true'), ('compiler.settings', '{}');
+             INSERT INTO groups (id, name, kind, definition, position) VALUES (3, '旧组', 'smart', '{}', 0);
+             INSERT INTO rule_providers (id, name, url, behavior, format, interval_sec)
+                 VALUES (5, '旧规则集', 'https://example.com/r.yaml', 'domain', 'yaml', 3600);
+             INSERT INTO rules (position, type, payload, target, no_resolve, enabled) VALUES
+                 (0, 'DOMAIN', 'direct.example', 'DIRECT', 0, 1),
+                 (1, 'DOMAIN-SUFFIX', 'reject.example', 'REJECT', 0, 0),
+                 (2, 'DOMAIN', 'group.example', 'group:3', 0, 1),
+                 (3, 'RULE-SET', '5', 'DIRECT', 0, 1),
+                 (4, 'GEOIP', 'CN', 'REJECT', 1, 1);
+             INSERT INTO switch_events (group_id, switched_at, from_node, to_node, reason, snapshot)
+                 VALUES (3, 100, NULL, '旧节点', 'initial', '{}');",
+        )
+        .expect("seed v6 data");
+
+        migrate(&mut conn).expect("upgrade");
+        assert_eq!(schema_version(&conn).expect("version"), SCHEMA_VERSION);
+
+        struct Row {
+            rule_type: String,
+            target_kind: String,
+            target_name: Option<String>,
+            target_node_id: Option<i64>,
+            no_resolve: bool,
+            enabled: bool,
+        }
+        // 只保留目标是 DIRECT / REJECT、且不是 RULE-SET 的规则；顺序与旧表一致
+        let rows: Vec<Row> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT type, target_kind, target_name, target_node_id, no_resolve, enabled
+                     FROM override_rules ORDER BY position, id",
+                )
+                .expect("prepare");
+            stmt.query_map([], |row| {
+                Ok(Row {
+                    rule_type: row.get(0)?,
+                    target_kind: row.get(1)?,
+                    target_name: row.get(2)?,
+                    target_node_id: row.get(3)?,
+                    no_resolve: row.get(4)?,
+                    enabled: row.get(5)?,
+                })
+            })
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+        };
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.rule_type.as_str(), r.target_kind.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("DOMAIN", "direct"),
+                ("DOMAIN-SUFFIX", "reject"),
+                ("GEOIP", "reject")
+            ]
+        );
+        assert_eq!(rows[0].target_name, None);
+        assert_eq!(rows[0].target_node_id, None);
+        assert!(!rows[1].enabled, "disabled flag is kept");
+        assert!(rows[2].no_resolve, "no_resolve is kept");
+
+        for gone in ["groups", "rule_providers", "rules"] {
+            assert!(!table_exists(&conn, gone), "{gone} should be dropped");
+        }
+        assert!(table_exists(&conn, "override_rules"));
+        assert!(table_exists(&conn, "switch_events"));
+        // 旧的切换记录随表丢弃，新表按组名索引
+        let events: i64 = conn
+            .query_row("SELECT count(*) FROM switch_events", [], |row| row.get(0))
+            .expect("count events");
+        assert_eq!(events, 0);
+        assert_eq!(
+            get_setting::<bool>(&conn, "compiler.template_applied").expect("flag"),
+            None
+        );
+        let settings: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'compiler.settings'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("settings");
+        assert_eq!(settings.as_deref(), Some("{}"), "其他设置不受影响");
     }
 
     #[test]

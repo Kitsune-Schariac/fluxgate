@@ -7,8 +7,8 @@ use tauri::State;
 
 use crate::AppState;
 use crate::compiler::{
-    self, CompileStatus, CompilerManager, CompilerSettings, Group, GroupInput, Orchestration, Pool,
-    Provider, ProviderInput, QuickRuleInput, RoutingModeInput, Rule, RuleInput, TemplateSummary,
+    self, CompileStatus, CompilerManager, CompilerSettings, QuickRuleInput, Routing, Rule,
+    RuleInput,
 };
 use crate::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use crate::db;
@@ -133,16 +133,8 @@ pub fn delete_subscription(subs: State<'_, Arc<SubscriptionManager>>, id: i64) -
 }
 
 #[tauri::command]
-pub fn set_routing_mode(
-    compiler: State<'_, Arc<CompilerManager>>,
-    input: RoutingModeInput,
-) -> AppResult<CompilerSettings> {
-    compiler.set_routing_mode(input)
-}
-
-#[tauri::command]
-pub fn get_orchestration(compiler: State<'_, Arc<CompilerManager>>) -> AppResult<Orchestration> {
-    compiler.orchestration()
+pub fn get_routing(compiler: State<'_, Arc<CompilerManager>>) -> AppResult<Routing> {
+    compiler.routing()
 }
 
 #[tauri::command]
@@ -150,57 +142,7 @@ pub fn get_compile_status(compiler: State<'_, Arc<CompilerManager>>) -> CompileS
     compiler.status()
 }
 
-/// 组、规则集、规则的增删改：字段级错误直接返回、不保存；保存成功后编译下发的结果经 `compile-status` 事件推送。
-#[tauri::command]
-pub fn create_group(
-    compiler: State<'_, Arc<CompilerManager>>,
-    input: GroupInput,
-) -> AppResult<Group> {
-    compiler.create_group(input)
-}
-
-#[tauri::command]
-pub fn update_group(
-    compiler: State<'_, Arc<CompilerManager>>,
-    id: i64,
-    input: GroupInput,
-) -> AppResult<Group> {
-    compiler.update_group(id, input)
-}
-
-#[tauri::command]
-pub fn delete_group(compiler: State<'_, Arc<CompilerManager>>, id: i64) -> AppResult<()> {
-    compiler.delete_group(id)
-}
-
-/// delta：-1 上移，+1 下移。
-#[tauri::command]
-pub fn move_group(compiler: State<'_, Arc<CompilerManager>>, id: i64, delta: i64) -> AppResult<()> {
-    compiler.move_group(id, delta)
-}
-
-#[tauri::command]
-pub fn create_rule_provider(
-    compiler: State<'_, Arc<CompilerManager>>,
-    input: ProviderInput,
-) -> AppResult<Provider> {
-    compiler.create_provider(input)
-}
-
-#[tauri::command]
-pub fn update_rule_provider(
-    compiler: State<'_, Arc<CompilerManager>>,
-    id: i64,
-    input: ProviderInput,
-) -> AppResult<Provider> {
-    compiler.update_provider(id, input)
-}
-
-#[tauri::command]
-pub fn delete_rule_provider(compiler: State<'_, Arc<CompilerManager>>, id: i64) -> AppResult<()> {
-    compiler.delete_provider(id)
-}
-
+/// 覆盖规则的增删改：字段级错误直接返回、不保存；保存成功后编译下发的结果经 `compile-status` 事件推送。
 #[tauri::command]
 pub fn create_rule(compiler: State<'_, Arc<CompilerManager>>, input: RuleInput) -> AppResult<Rule> {
     compiler.create_rule(input)
@@ -225,7 +167,7 @@ pub fn move_rule(compiler: State<'_, Arc<CompilerManager>>, id: i64, delta: i64)
     compiler.move_rule(id, delta)
 }
 
-/// 快速规则：`input.target` 除了普通目标还可以是 `region:<地区代码>`，规则插到最前面。
+/// 快速规则：目标直接指定组或节点，规则插到最前面。
 #[tauri::command]
 pub fn create_quick_rule(
     compiler: State<'_, Arc<CompilerManager>>,
@@ -234,26 +176,12 @@ pub fn create_quick_rule(
     compiler.create_quick_rule(input)
 }
 
-/// 编排为空时生成默认的组和规则；不为空时拒绝。
-#[tauri::command]
-pub fn apply_default_template(
-    compiler: State<'_, Arc<CompilerManager>>,
-) -> AppResult<TemplateSummary> {
-    compiler.apply_default_template()
-}
-
 #[tauri::command]
 pub fn update_compiler_settings(
     compiler: State<'_, Arc<CompilerManager>>,
     settings: CompilerSettings,
 ) -> AppResult<CompilerSettings> {
     compiler.update_settings(settings)
-}
-
-/// 返回命中节点池的节点 id，前端用 `list_nodes` 的结果映射成列表。
-#[tauri::command]
-pub fn preview_pool(compiler: State<'_, Arc<CompilerManager>>, pool: Pool) -> AppResult<Vec<i64>> {
-    compiler.preview_pool(&pool)
 }
 
 #[tauri::command]
@@ -272,27 +200,27 @@ pub async fn get_group_selections(
 #[tauri::command]
 pub async fn select_group_member(
     compiler: State<'_, Arc<CompilerManager>>,
-    group_id: i64,
+    group_name: String,
     member: String,
 ) -> AppResult<()> {
-    compiler.select(group_id, &member).await
+    compiler.select(&group_name, &member).await
 }
 
 #[tauri::command]
 pub fn get_smart_group_status(
     engine: State<'_, Arc<EngineManager>>,
-    group_id: i64,
+    group_name: String,
 ) -> AppResult<SmartGroupStatus> {
-    Ok(engine.group_status(group_id))
+    Ok(engine.group_status(&group_name))
 }
 
 #[tauri::command]
 pub fn list_switch_events(
     engine: State<'_, Arc<EngineManager>>,
-    group_id: i64,
+    group_name: String,
     limit: u32,
 ) -> AppResult<Vec<SwitchEvent>> {
-    engine.events(group_id, limit)
+    engine.events(&group_name, limit)
 }
 
 #[tauri::command]

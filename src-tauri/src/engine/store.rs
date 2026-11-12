@@ -33,7 +33,7 @@ pub struct SwitchEvent {
 }
 
 pub struct NewEvent<'a> {
-    pub group_id: i64,
+    pub group_name: &'a str,
     pub switched_at: i64,
     pub from_node: Option<&'a str>,
     pub to_node: &'a str,
@@ -86,10 +86,10 @@ pub fn samples_since(
 
 pub fn insert_event(conn: &Connection, e: &NewEvent<'_>) -> AppResult<i64> {
     conn.execute(
-        "INSERT INTO switch_events (group_id, switched_at, from_node, to_node, reason, snapshot)
+        "INSERT INTO switch_events (group_name, switched_at, from_node, to_node, reason, snapshot)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         rusqlite::params![
-            e.group_id,
+            e.group_name,
             e.switched_at,
             e.from_node,
             e.to_node,
@@ -101,12 +101,12 @@ pub fn insert_event(conn: &Connection, e: &NewEvent<'_>) -> AppResult<i64> {
 }
 
 /// 按时间倒序。快照损坏（手改过库）时返回 null 而不是让整页读不出来。
-pub fn events(conn: &Connection, group_id: i64, limit: u32) -> AppResult<Vec<SwitchEvent>> {
+pub fn events(conn: &Connection, group_name: &str, limit: u32) -> AppResult<Vec<SwitchEvent>> {
     let mut stmt = conn.prepare_cached(
         "SELECT id, switched_at, from_node, to_node, reason, snapshot FROM switch_events
-         WHERE group_id = ?1 ORDER BY switched_at DESC, id DESC LIMIT ?2",
+         WHERE group_name = ?1 ORDER BY switched_at DESC, id DESC LIMIT ?2",
     )?;
-    let rows = stmt.query_map(rusqlite::params![group_id, limit], |row| {
+    let rows = stmt.query_map(rusqlite::params![group_name, limit], |row| {
         let reason: String = row.get(4)?;
         let snapshot: String = row.get(5)?;
         Ok(SwitchEvent {
@@ -123,9 +123,10 @@ pub fn events(conn: &Connection, group_id: i64, limit: u32) -> AppResult<Vec<Swi
 }
 
 /// 各组最近一次切换时间。冷却以它为准，重启 App 后照样生效。
-pub fn last_switches(conn: &Connection) -> AppResult<HashMap<i64, i64>> {
+/// 机场给组改名等于换了一个组，历史记录留在旧名下，不做关联。
+pub fn last_switches(conn: &Connection) -> AppResult<HashMap<String, i64>> {
     let mut stmt =
-        conn.prepare("SELECT group_id, max(switched_at) FROM switch_events GROUP BY group_id")?;
+        conn.prepare("SELECT group_name, max(switched_at) FROM switch_events GROUP BY group_name")?;
     let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -156,9 +157,7 @@ mod tests {
             "INSERT INTO subscriptions (id, name, kind, user_agent, interval_min)
                  VALUES (1, 's', 'local', 'clash.meta', 0);
              INSERT INTO nodes (id, subscription_id, origin_name, origin_seq, position, name, type, server, port, raw)
-                 VALUES (1, 1, 'a', 1, 0, 'a', 'ss', 'x', 1, '{}'), (2, 1, 'b', 1, 1, 'b', 'ss', 'x', 1, '{}');
-             INSERT INTO groups (id, name, kind, definition, position)
-                 VALUES (1, 'g1', 'smart', '{}', 0), (2, 'g2', 'smart', '{}', 1);",
+                 VALUES (1, 1, 'a', 1, 0, 'a', 'ss', 'x', 1, '{}'), (2, 1, 'b', 1, 1, 'b', 'ss', 'x', 1, '{}');",
         )
         .expect("seed");
         conn
@@ -212,7 +211,7 @@ mod tests {
             insert_event(
                 &conn,
                 &NewEvent {
-                    group_id: 1,
+                    group_name: "g1",
                     switched_at: at,
                     from_node: None,
                     to_node: to,
@@ -225,7 +224,7 @@ mod tests {
         insert_event(
             &conn,
             &NewEvent {
-                group_id: 2,
+                group_name: "g2",
                 switched_at: 50,
                 from_node: Some("a"),
                 to_node: "b",
@@ -235,20 +234,20 @@ mod tests {
         )
         .expect("event");
 
-        let g1 = events(&conn, 1, 10).expect("list");
+        let g1 = events(&conn, "g1", 10).expect("list");
         assert_eq!(g1.len(), 2);
         assert_eq!(g1[0].to_node, "b");
         assert_eq!(g1[0].reason, Reason::Failover);
         assert_eq!(g1[0].snapshot["nodes"], serde_json::json!([]));
-        assert_eq!(events(&conn, 1, 1).expect("limit").len(), 1);
+        assert_eq!(events(&conn, "g1", 1).expect("limit").len(), 1);
         assert_eq!(
-            events(&conn, 2, 10).expect("g2")[0].snapshot,
+            events(&conn, "g2", 10).expect("g2")[0].snapshot,
             serde_json::Value::Null
         );
 
         let last = last_switches(&conn).expect("last");
-        assert_eq!(last.get(&1), Some(&200));
-        assert_eq!(last.get(&2), Some(&50));
+        assert_eq!(last.get("g1"), Some(&200));
+        assert_eq!(last.get("g2"), Some(&50));
     }
 
     #[test]
@@ -267,7 +266,7 @@ mod tests {
             insert_event(
                 &conn,
                 &NewEvent {
-                    group_id: 1,
+                    group_name: "g1",
                     switched_at: at,
                     from_node: None,
                     to_node: "a",
@@ -280,6 +279,6 @@ mod tests {
 
         assert_eq!(purge(&conn, now).expect("purge"), (1, 1));
         assert_eq!(samples_since(&conn, 1, "u", 0).expect("read").len(), 1);
-        assert_eq!(events(&conn, 1, 10).expect("list").len(), 1);
+        assert_eq!(events(&conn, "g1", 10).expect("list").len(), 1);
     }
 }

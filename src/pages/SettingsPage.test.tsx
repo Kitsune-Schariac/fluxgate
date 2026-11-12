@@ -3,7 +3,16 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ThemeController } from '../hooks/useTheme';
-import { getCoreStatus, updateCoreSettings, type CoreStatus } from '../lib/ipc';
+import {
+  getCoreStatus,
+  getRouting,
+  updateCompilerSettings,
+  updateCoreSettings,
+  validateScore,
+  type CompilerSettings,
+  type CoreStatus,
+  type Routing,
+} from '../lib/ipc';
 import { SettingsPage } from './SettingsPage';
 
 const status: CoreStatus = {
@@ -16,28 +25,37 @@ const status: CoreStatus = {
 
 const theme: ThemeController = { preference: 'system', resolved: 'light', setPreference: vi.fn() };
 
+const compilerSettings: CompilerSettings = {
+  mainSubscriptionId: 1,
+  ipv6: false,
+  dnsMode: 'fake-ip',
+  overrideYaml: '',
+  probeUrl: 'https://www.gstatic.com/generate_204',
+  findProcess: true,
+  engine: {
+    takeover: true,
+    score: 'fail_rate_1h * 1000 + latency_p50',
+    intervalSec: 60,
+    timeoutMs: 5000,
+    select: { cooldownSec: 300, minImprovePct: 20, failSwitchAfter: 3, disconnectOnFailover: true },
+  },
+};
+
+const routing: Routing = {
+  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A' },
+  groups: [],
+  providers: [],
+  baseRules: [],
+  overrideRules: [],
+  settings: compilerSettings,
+};
+
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
   getCoreStatus: vi.fn(),
   onCoreStatus: vi.fn(() => Promise.resolve(() => undefined)),
   updateCoreSettings: vi.fn(),
-  getOrchestration: vi.fn(() =>
-    Promise.resolve({
-      groups: [],
-      providers: [],
-      rules: [],
-      settings: {
-        routingMode: 'custom',
-        managedSubscriptionId: null,
-        finalTarget: 'DIRECT',
-        ipv6: false,
-        dnsMode: 'fake-ip',
-        overrideYaml: '',
-        probeUrl: 'https://www.gstatic.com/generate_204',
-        findProcess: true,
-      },
-    }),
-  ),
+  getRouting: vi.fn(),
   listNodes: vi.fn(() => Promise.resolve([])),
   listSubscriptions: vi.fn(() => Promise.resolve([])),
   onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
@@ -45,6 +63,8 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
     Promise.resolve({ state: 'ok', issues: [], warnings: [], appliedAt: null, pending: false }),
   ),
   onCompileStatus: vi.fn(() => Promise.resolve(() => undefined)),
+  updateCompilerSettings: vi.fn(),
+  validateScore: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock('@tauri-apps/plugin-autostart', () => ({
@@ -61,9 +81,18 @@ async function portForm() {
   return { input, save: within(form).getByRole('button', { name: '保存' }) };
 }
 
+/** 智能切换表单：探测间隔与它所在表单里的「保存」 */
+async function engineForm() {
+  const interval = await screen.findByRole('spinbutton', { name: /探测间隔/ });
+  const form = interval.closest('form');
+  if (form === null) throw new Error('engine input is not inside a form');
+  return { interval, save: within(form).getByRole('button', { name: '保存' }) };
+}
+
 describe('SettingsPage mixed port', () => {
   beforeEach(() => {
     vi.mocked(getCoreStatus).mockResolvedValue(status);
+    vi.mocked(getRouting).mockResolvedValue(routing);
     vi.mocked(updateCoreSettings).mockReset();
   });
 
@@ -117,5 +146,87 @@ describe('SettingsPage mixed port', () => {
     await user.click(save);
 
     expect(vi.mocked(updateCoreSettings)).not.toHaveBeenCalled();
+  });
+});
+
+describe('SettingsPage engine', () => {
+  beforeEach(() => {
+    vi.mocked(getCoreStatus).mockResolvedValue(status);
+    vi.mocked(getRouting).mockResolvedValue(routing);
+    vi.mocked(updateCompilerSettings).mockReset();
+    vi.mocked(updateCompilerSettings).mockImplementation((next) => Promise.resolve(next));
+    vi.mocked(validateScore).mockReset();
+    vi.mocked(validateScore).mockResolvedValue(undefined);
+  });
+
+  it('shows the current engine settings and saves a changed interval', async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+
+    const { interval, save } = await engineForm();
+    expect(interval).toHaveProperty('value', '60');
+    expect(screen.getByRole('textbox', { name: /打分表达式/ })).toHaveProperty(
+      'value',
+      'fail_rate_1h * 1000 + latency_p50',
+    );
+    expect(save).toHaveProperty('disabled', true);
+
+    await user.clear(interval);
+    await user.type(interval, '120');
+    expect(save).toHaveProperty('disabled', false);
+    await user.click(save);
+
+    expect(vi.mocked(updateCompilerSettings)).toHaveBeenCalledWith({
+      ...compilerSettings,
+      engine: { ...compilerSettings.engine, intervalSec: 120 },
+    });
+  });
+
+  it('saves the takeover switch and failover options', async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+
+    await screen.findByRole('spinbutton', { name: /探测间隔/ });
+    await user.click(screen.getByRole('switch', { name: '接管自动选择组' }));
+    await user.click(screen.getByRole('switch', { name: '故障切换时断开旧连接' }));
+    const { save } = await engineForm();
+    await user.click(save);
+
+    expect(vi.mocked(updateCompilerSettings)).toHaveBeenCalledWith({
+      ...compilerSettings,
+      engine: {
+        ...compilerSettings.engine,
+        takeover: false,
+        select: { ...compilerSettings.engine.select, disconnectOnFailover: false },
+      },
+    });
+  });
+
+  it('validates the score expression on blur and keeps the form open', async () => {
+    const user = userEvent.setup();
+    vi.mocked(validateScore).mockRejectedValue('未知变量：latency_p99');
+    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+
+    const score = await screen.findByRole('textbox', { name: /打分表达式/ });
+    await user.clear(score);
+    await user.type(score, 'latency_p99');
+    await user.tab();
+
+    expect(vi.mocked(validateScore)).toHaveBeenCalledWith('latency_p99');
+    expect((await screen.findByRole('alert')).textContent).toContain('未知变量：latency_p99');
+    expect(vi.mocked(updateCompilerSettings)).not.toHaveBeenCalled();
+  });
+
+  it('shows why the backend rejected the engine settings', async () => {
+    const user = userEvent.setup();
+    vi.mocked(updateCompilerSettings).mockRejectedValue('探测间隔（秒）必须在 10 到 3600 之间');
+    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+
+    const { interval, save } = await engineForm();
+    await user.clear(interval);
+    await user.type(interval, '120');
+    await user.click(save);
+
+    expect((await screen.findByRole('alert')).textContent).toContain('必须在 10 到 3600 之间');
   });
 });

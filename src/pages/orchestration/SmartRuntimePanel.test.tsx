@@ -62,7 +62,7 @@ const events: SwitchEvent[] = [
 ];
 
 describe('SmartRuntimePanel', () => {
-  let pushUpdate: (groupId: number) => void = () => undefined;
+  let pushUpdate: (groupName: string) => void = () => undefined;
 
   beforeEach(() => {
     vi.mocked(getSmartGroupStatus).mockResolvedValue(running);
@@ -74,7 +74,7 @@ describe('SmartRuntimePanel', () => {
   });
 
   it('shows the current node first-class and ranks available nodes before failed ones', async () => {
-    render(<SmartRuntimePanel groupId={7} />);
+    render(<SmartRuntimePanel groupName="自动选择" />);
 
     const table = await screen.findByRole('table');
     const rows = within(table).getAllByRole('row').slice(1);
@@ -86,12 +86,13 @@ describe('SmartRuntimePanel', () => {
     expect(rows[0]?.getAttribute('aria-current')).toBe('true');
     expect(within(rows[1] as HTMLElement).getByText('故障')).toBeTruthy();
     expect(within(rows[2] as HTMLElement).getByText('无数据')).toBeTruthy();
-    expect(vi.mocked(listSwitchEvents)).toHaveBeenCalledWith(7, 50);
+    expect(vi.mocked(listSwitchEvents)).toHaveBeenCalledWith('自动选择', 50);
+    expect(vi.mocked(getSmartGroupStatus)).toHaveBeenCalledWith('自动选择');
   });
 
   it('expands a switch record into its score snapshot', async () => {
     const user = userEvent.setup();
-    render(<SmartRuntimePanel groupId={7} />);
+    render(<SmartRuntimePanel groupName="自动选择" />);
 
     const history = await screen.findByRole('region', { name: '切换历史' });
     const toggle = within(history).getByRole('button', { name: /故障切换/ });
@@ -103,13 +104,13 @@ describe('SmartRuntimePanel', () => {
   });
 
   it('flags all-down state and reloads when the engine reports this group', async () => {
-    render(<SmartRuntimePanel groupId={7} />);
+    render(<SmartRuntimePanel groupName="自动选择" />);
     await screen.findByRole('table');
 
     vi.mocked(getSmartGroupStatus).mockResolvedValue({ ...running, state: 'allDown' });
     // 别的组的更新不触发重读
-    pushUpdate(8);
-    pushUpdate(7);
+    pushUpdate('节点选择');
+    pushUpdate('自动选择');
 
     expect(await screen.findByText('全部不可用，暂不切换')).toBeTruthy();
     expect(vi.mocked(getSmartGroupStatus)).toHaveBeenCalledTimes(2);

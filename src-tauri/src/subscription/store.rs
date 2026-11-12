@@ -147,47 +147,39 @@ pub fn get(conn: &Connection, id: i64) -> AppResult<SubscriptionView> {
     .ok_or_else(|| AppError::Subscription("订阅不存在，可能已被删除".into()))
 }
 
-/// 读取一份订阅保存的完整配置。调用方会在锁外编译，避免把 JSON 处理和内核下发放在数据库锁里。
-pub fn source_config(conn: &Connection, id: i64) -> AppResult<Option<Value>> {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT source_config FROM subscriptions WHERE id = ?1",
-            [id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .flatten();
-    raw.map(|json| {
-        serde_json::from_str(&json)
-            .map_err(|e| AppError::Internal(format!("订阅完整配置损坏：{e}")))
-    })
-    .transpose()
+/// 选底用的主订阅：指定的 id 存在且启用就用它，否则回退到 id 最小的启用订阅。
+/// 回退结果不写回设置，所以删掉主订阅不需要额外处理。
+pub struct MainSubscription {
+    pub id: i64,
+    pub name: String,
+    /// 保存的完整配置；纯节点订阅为 None
+    pub config: Option<Map<String, Value>>,
 }
 
-/// 读取托管模式所需的主订阅状态和完整配置。
-pub fn managed_source(
+pub fn main_subscription(
     conn: &Connection,
-    id: i64,
-) -> AppResult<Option<(String, bool, Option<Value>)>> {
-    conn.query_row(
-        "SELECT name, enabled, source_config FROM subscriptions WHERE id = ?1",
-        [id],
-        |row| {
-            let name: String = row.get(0)?;
-            let enabled: bool = row.get(1)?;
-            let raw: Option<String> = row.get(2)?;
-            Ok((name, enabled, raw))
-        },
-    )
-    .optional()?
-    .map(|(name, enabled, raw)| {
+    preferred: Option<i64>,
+) -> AppResult<Option<MainSubscription>> {
+    let row: Option<(i64, String, Option<String>)> = conn
+        .query_row(
+            // preferred 不存在或已停用时为 NULL，排序后自然落到 id 最小的启用订阅
+            "SELECT id, name, source_config FROM subscriptions
+             WHERE enabled = 1
+             ORDER BY (id = ?1) DESC, id
+             LIMIT 1",
+            [preferred.unwrap_or(-1)],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(id, name, raw)| {
         let config = raw
-            .map(|raw| {
-                serde_json::from_str(&raw)
-                    .map_err(|e| AppError::Internal(format!("订阅完整配置损坏：{e}")))
+            .map(|raw| match serde_json::from_str::<Value>(&raw) {
+                Ok(Value::Object(map)) => Ok(map),
+                Ok(_) => Err(AppError::Internal("订阅完整配置不是对象".into())),
+                Err(e) => Err(AppError::Internal(format!("订阅完整配置损坏：{e}"))),
             })
             .transpose()?;
-        Ok((name, enabled, config))
+        Ok(MainSubscription { id, name, config })
     })
     .transpose()
 }
@@ -629,8 +621,43 @@ mod tests {
         tx.commit().expect("commit");
 
         assert!(get(&c, s).expect("view").has_config);
-        let config = source_config(&c, s).expect("source").expect("config");
-        assert_eq!(config["rules"][0], "MATCH,DIRECT");
+        let main = main_subscription(&c, Some(s)).expect("main").expect("some");
+        assert_eq!((main.id, main.name.as_str()), (s, "A"));
+        assert_eq!(main.config.expect("config")["rules"][0], "MATCH,DIRECT");
+    }
+
+    #[test]
+    fn main_subscription_prefers_a_valid_id_and_falls_back_to_the_smallest() {
+        let mut c = conn();
+        let a = add(&mut c, "A");
+        let b = add(&mut c, "B");
+        let id_of = |conn: &Connection, preferred| {
+            main_subscription(conn, preferred)
+                .expect("main")
+                .expect("some")
+                .id
+        };
+        // 指定一个不存在的 id：回退到 id 最小的启用订阅
+        assert_eq!(id_of(&c, Some(999)), a);
+        assert_eq!(id_of(&c, None), a);
+        assert_eq!(id_of(&c, Some(b)), b);
+        // 指定的订阅停用后回退到另一个启用订阅
+        let tx = c.transaction().expect("tx");
+        edit(
+            &tx,
+            b,
+            &Edit {
+                enabled: Some(false),
+                ..Edit::default()
+            },
+        )
+        .expect("edit");
+        tx.commit().expect("commit");
+        assert_eq!(id_of(&c, Some(b)), a);
+        // 全都停用就没有底
+        c.execute("UPDATE subscriptions SET enabled = 0", [])
+            .expect("disable");
+        assert!(main_subscription(&c, None).expect("main").is_none());
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! 编排模型与配置编译（fg-compiler，本任务 design.md）。
+//! 覆盖规则与配置编译（fg-airport-base-override-rules，本任务 design.md）。
 //!
-//! 流程：模型变更命令（单事务写库）→ `schedule()` → 防抖 300ms → `CoreManager::reapply()`
-//! → 读库、锁外编译 → 成功才下发给服务 → 结果记进 `CompileStatus` 并推 `compile-status`。
+//! 流程：覆盖规则变更（单事务写库）→ `schedule()` → 防抖 300ms → `CoreManager::reapply()`
+//! → 读库、锁外选底编译 → 成功才下发给服务 → 结果记进 `CompileStatus` 并推 `compile-status`。
 //! 订阅更新完成、内核设置变更也走同一条路：`CoreManager::push_config` 统一向这里要编译结果。
 
 mod compile;
@@ -19,30 +19,23 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, watch};
 
-pub use compile::{Compiled, Issue, SmartPlan, fallback};
-pub use model::{
-    CompilerSettings, Group, GroupDef, Pool, Provider, ProviderInput, RoutingMode, Rule, RuleInput,
-    Select,
-};
-pub use preset::{QuickRuleInput, TemplateSummary};
+pub use compile::{Compiled, GroupView, Issue, LocationKind, ProviderView, SmartPlan, fallback};
+pub use model::{CompilerSettings, Rule, RuleInput, RuleType, Select, Target};
 
 use crate::core::{CoreManager, CoreSettings, api, with_db};
-use crate::db;
 use crate::error::{AppError, AppResult};
-use crate::subscription::store as subscription_store;
+use crate::subscription::store::{self as subscription_store, MainSubscription};
 
 /// 合并连续写入：一次拖拽排序、几个订阅先后更新完，只下发一次；又短到用户不会觉得「改了没生效」。
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const STATUS_EVENT: &str = "compile-status";
-/// 添加订阅时自动生成了默认模板。订阅页据此提示用户生成了什么
-const TEMPLATE_EVENT: &str = "default-template-applied";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CompileState {
     /// 最近一次编译通过（并已下发，或内核未连接时等待下发）
     Ok,
-    /// 模型有问题，没有下发，内核继续用上一份配置
+    /// 配置有问题，没有下发，内核继续用上一份配置
     Invalid,
     /// 编译通过，但服务净化或内核热重载拒绝了，内核继续用上一份配置
     Rejected,
@@ -60,33 +53,61 @@ pub struct CompileStatus {
     pub pending: bool,
 }
 
-/// 编排页、规则页一次读全的模型。
+/// 底的来源。none 只在没有任何启用订阅时出现。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    Airport,
+    Template,
+    None,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingSource {
+    pub kind: SourceKind,
+    pub subscription_id: Option<i64>,
+    pub subscription_name: Option<String>,
+}
+
+/// 覆盖规则的视图：`invalid` 是编译期解析失败的原因，规则本身仍保留在库里。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverrideRuleView {
+    #[serde(flatten)]
+    pub rule: Rule,
+    pub invalid: Option<String>,
+}
+
+/// 代理组页、规则页一次读全的视图。和下发配置用同一套中间结果，保证「看到的就是下发的」。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Orchestration {
-    pub groups: Vec<Group>,
-    pub providers: Vec<Provider>,
-    pub rules: Vec<Rule>,
+pub struct Routing {
+    pub source: RoutingSource,
+    pub groups: Vec<GroupView>,
+    pub providers: Vec<ProviderView>,
+    /// 底规则的原文，按原顺序
+    pub base_rules: Vec<String>,
+    pub override_rules: Vec<OverrideRuleView>,
     pub settings: CompilerSettings,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GroupInput {
-    pub name: String,
-    pub definition: GroupDef,
+pub struct QuickRuleInput {
+    pub rule_type: RuleType,
+    pub payload: String,
+    #[serde(default)]
+    pub no_resolve: bool,
+    pub target: Target,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoutingModeInput {
-    pub mode: RoutingMode,
-    pub managed_subscription_id: Option<i64>,
-}
-
-enum AutoConfigureResult {
-    Managed,
-    Template(TemplateSummary),
+/// 一次编译要读的全部数据库输入。
+struct Inputs {
+    settings: CompilerSettings,
+    rules: Vec<Rule>,
+    nodes: Vec<compile::NodeRow>,
+    main: Option<MainSubscription>,
 }
 
 pub struct CompilerManager {
@@ -130,7 +151,7 @@ impl CompilerManager {
         });
     }
 
-    /// 模型或节点变了，安排一次重新编译下发。
+    /// 覆盖规则或节点变了，安排一次重新编译下发。
     pub fn schedule(&self) {
         self.dirty.store(true, Ordering::SeqCst);
         self.update_status(|s| s.pending = true);
@@ -149,80 +170,121 @@ impl CompilerManager {
         self.plans.subscribe()
     }
 
-    /// 读库（锁内只读）后在锁外编译当前模型。
+    fn read_inputs(&self) -> AppResult<Inputs> {
+        with_db(&self.app, |conn| {
+            let settings = store::settings(conn)?;
+            let main = subscription_store::main_subscription(conn, settings.main_subscription_id)?;
+            Ok(Inputs {
+                rules: store::rules(conn)?,
+                nodes: store::nodes(conn)?,
+                settings,
+                main,
+            })
+        })
+    }
+
+    /// 读库（锁内只读）后在锁外编译当前配置。
     pub fn compile_current(
         &self,
         core: &CoreSettings,
         tun_allowed: bool,
     ) -> AppResult<Result<Compiled, Vec<Issue>>> {
-        let (settings, groups, providers, rules, nodes, managed) = with_db(&self.app, |conn| {
-            let settings = store::settings(conn)?;
-            let managed = if settings.routing_mode == model::RoutingMode::Managed {
-                settings
-                    .managed_subscription_id
-                    .map(|id| subscription_store::managed_source(conn, id))
-                    .transpose()?
-                    .flatten()
-            } else {
-                None
-            };
-            Ok((
-                settings,
-                store::groups(conn)?,
-                store::providers(conn)?,
-                store::rules(conn)?,
-                store::nodes(conn)?,
-                managed,
-            ))
-        })?;
-        if settings.routing_mode == model::RoutingMode::Managed {
-            let Some(id) = settings.managed_subscription_id else {
-                return Ok(Err(vec![Issue {
-                    location: compile::Location {
-                        kind: compile::LocationKind::Settings,
-                        id: None,
-                    },
-                    message: "机场托管模式没有选择主订阅".into(),
-                }]));
-            };
-            let Some((name, enabled, Some(source))) = managed else {
-                return Ok(Err(vec![Issue {
-                    location: compile::Location {
-                        kind: compile::LocationKind::Settings,
-                        id: Some(id),
-                    },
-                    message: "主订阅不存在或没有可托管的完整配置".into(),
-                }]));
-            };
-            if !enabled {
-                return Ok(Err(vec![Issue {
-                    location: compile::Location {
-                        kind: compile::LocationKind::Settings,
-                        id: Some(id),
-                    },
-                    message: format!("主订阅「{name}」已停用，无法使用机场托管配置"),
-                }]));
-            }
-            return Ok(compile::compile_managed(
-                core,
-                tun_allowed,
-                &settings,
-                &source,
-            ));
-        }
+        let inputs = self.read_inputs()?;
+        let Some(main) = &inputs.main else {
+            // 没有任何启用订阅：下发最小配置（全直连），而不是让内核继续用可能已经失效的旧节点
+            return Ok(Ok(Compiled {
+                yaml: fallback(core, tun_allowed),
+                warnings: vec![Issue::new(
+                    LocationKind::Settings,
+                    None,
+                    "还没有启用任何订阅，当前配置全部直连",
+                )],
+                smart_groups: Vec::new(),
+            }));
+        };
+        let base = match &main.config {
+            Some(config) => compile::Base::from_source_config(config.clone()),
+            None => preset::template_base(&inputs.nodes, &inputs.settings.probe_url),
+        };
         Ok(compile::compile(&compile::Input {
             core,
             tun_allowed,
-            settings: &settings,
-            groups: &groups,
-            providers: &providers,
-            rules: &rules,
-            nodes: &nodes,
+            settings: &inputs.settings,
+            base: &base,
+            main_subscription_id: main.id,
+            rules: &inputs.rules,
+            nodes: &inputs.nodes,
         }))
     }
 
+    /// 代理组页和规则页的完整视图。跑的是与下发相同的规范化、接管和规则解析。
+    pub fn routing(&self) -> AppResult<Routing> {
+        let inputs = self.read_inputs()?;
+        let Some(main) = &inputs.main else {
+            return Ok(Routing {
+                source: RoutingSource {
+                    kind: SourceKind::None,
+                    subscription_id: None,
+                    subscription_name: None,
+                },
+                groups: Vec::new(),
+                providers: Vec::new(),
+                base_rules: Vec::new(),
+                override_rules: inputs
+                    .rules
+                    .iter()
+                    .map(|rule| OverrideRuleView {
+                        rule: rule.clone(),
+                        invalid: None,
+                    })
+                    .collect(),
+                settings: inputs.settings,
+            });
+        };
+        let (base, kind) = match &main.config {
+            Some(config) => (
+                compile::Base::from_source_config(config.clone()),
+                SourceKind::Airport,
+            ),
+            None => (
+                preset::template_base(&inputs.nodes, &inputs.settings.probe_url),
+                SourceKind::Template,
+            ),
+        };
+        // 视图不渲染配置，内核设置只影响运行时字段，这里用默认值即可
+        let core = CoreSettings::default();
+        let prepared = compile::prepare(&compile::Input {
+            core: &core,
+            tun_allowed: false,
+            settings: &inputs.settings,
+            base: &base,
+            main_subscription_id: main.id,
+            rules: &inputs.rules,
+            nodes: &inputs.nodes,
+        });
+        Ok(Routing {
+            source: RoutingSource {
+                kind,
+                subscription_id: Some(main.id),
+                subscription_name: Some(main.name.clone()),
+            },
+            groups: prepared.groups,
+            providers: prepared.providers,
+            base_rules: prepared.base_rules,
+            override_rules: prepared
+                .rules
+                .into_iter()
+                .map(|r| OverrideRuleView {
+                    rule: r.rule,
+                    invalid: r.invalid,
+                })
+                .collect(),
+            settings: inputs.settings,
+        })
+    }
+
     pub fn record_invalid(&self, issues: Vec<Issue>) {
-        tracing::warn!(count = issues.len(), first = ?issues.first().map(|i| &i.message), "编排配置有问题，未下发");
+        tracing::warn!(count = issues.len(), first = ?issues.first().map(|i| &i.message), "配置有问题，未下发");
         self.update_status(|s| {
             s.state = CompileState::Invalid;
             s.issues = issues;
@@ -231,7 +293,7 @@ impl CompilerManager {
         });
     }
 
-    /// 编译通过。`applied` 为 false 表示内核未连接，只是确认模型没问题，等连上后由内核管理器下发。
+    /// 编译通过。`applied` 为 false 表示内核未连接，只是确认配置没问题，等连上后由内核管理器下发。
     pub fn record_compiled(&self, compiled: Compiled, applied: bool) {
         let warnings = compiled.warnings;
         if applied {
@@ -252,13 +314,7 @@ impl CompilerManager {
         self.update_status(|s| {
             s.state = CompileState::Rejected;
             // 能编译通过却被拒绝，绝大多数来自覆写或内核才知道的内容（geo 分类名），归到覆写上
-            s.issues = vec![Issue {
-                location: compile::Location {
-                    kind: compile::LocationKind::Override,
-                    id: None,
-                },
-                message: message.to_owned(),
-            }];
+            s.issues = vec![Issue::new(LocationKind::Override, None, message.to_owned())];
             s.warnings = Vec::new();
             s.pending = false;
         });
@@ -273,19 +329,6 @@ impl CompilerManager {
             s.clone()
         };
         let _ = self.app.emit(STATUS_EVENT, &snapshot);
-    }
-
-    // ---- 模型读写 ----
-
-    pub fn orchestration(&self) -> AppResult<Orchestration> {
-        with_db(&self.app, |conn| {
-            Ok(Orchestration {
-                groups: store::groups(conn)?,
-                providers: store::providers(conn)?,
-                rules: store::rules(conn)?,
-                settings: store::settings(conn)?,
-            })
-        })
     }
 
     /// 在一个事务里写库，成功后安排下发。
@@ -303,68 +346,7 @@ impl CompilerManager {
         Ok(out)
     }
 
-    fn checked_group(input: GroupInput) -> AppResult<(String, GroupDef)> {
-        let name = model::validate_group_name(&input.name).map_err(AppError::Compiler)?;
-        let mut def = input.definition;
-        model::validate_group(&def).map_err(AppError::Compiler)?;
-        if let GroupDef::Smart(s) = &mut def {
-            s.score = s.score.trim().to_owned();
-            s.probe.url = s
-                .probe
-                .url
-                .take()
-                .map(|u| u.trim().to_owned())
-                .filter(|u| !u.is_empty());
-        }
-        Ok((name, def))
-    }
-
-    pub fn create_group(&self, input: GroupInput) -> AppResult<Group> {
-        let (name, definition) = Self::checked_group(input)?;
-        let id = self.mutate(|tx| store::insert_group(tx, &name, &definition))?;
-        tracing::info!(id, kind = definition.kind(), "组已创建");
-        Ok(Group {
-            id,
-            name,
-            definition,
-        })
-    }
-
-    pub fn update_group(&self, id: i64, input: GroupInput) -> AppResult<Group> {
-        let (name, definition) = Self::checked_group(input)?;
-        self.mutate(|tx| store::update_group(tx, id, &name, &definition))?;
-        Ok(Group {
-            id,
-            name,
-            definition,
-        })
-    }
-
-    pub fn delete_group(&self, id: i64) -> AppResult<()> {
-        self.mutate(|tx| store::delete_group(tx, id))?;
-        tracing::info!(id, "组已删除");
-        Ok(())
-    }
-
-    pub fn move_group(&self, id: i64, delta: i64) -> AppResult<()> {
-        self.mutate(|tx| store::move_group(tx, id, delta.signum()))
-    }
-
-    pub fn create_provider(&self, input: ProviderInput) -> AppResult<Provider> {
-        let input = model::validate_provider(&input).map_err(AppError::Compiler)?;
-        let id = self.mutate(|tx| store::insert_provider(tx, &input))?;
-        Ok(Provider { id, input })
-    }
-
-    pub fn update_provider(&self, id: i64, input: ProviderInput) -> AppResult<Provider> {
-        let input = model::validate_provider(&input).map_err(AppError::Compiler)?;
-        self.mutate(|tx| store::update_provider(tx, id, &input))?;
-        Ok(Provider { id, input })
-    }
-
-    pub fn delete_provider(&self, id: i64) -> AppResult<()> {
-        self.mutate(|tx| store::delete_provider(tx, id))
-    }
+    // ---- 覆盖规则 ----
 
     pub fn create_rule(&self, input: RuleInput) -> AppResult<Rule> {
         let input = model::validate_rule(&input).map_err(AppError::Compiler)?;
@@ -386,142 +368,24 @@ impl CompilerManager {
         self.mutate(|tx| store::move_rule(tx, id, delta.signum()))
     }
 
-    /// 快速规则：目标可以是地区（需要时自动建地区组），规则插到最前面。
+    /// 快速规则：直接指定组或节点，插到最前面（用户点名要的分流不能被通用规则抢先命中）。
     pub fn create_quick_rule(&self, input: QuickRuleInput) -> AppResult<Rule> {
-        self.mutate(|tx| preset::quick_rule(tx, &input, &store::nodes(tx)?))
-    }
-
-    /// 界面上的「应用默认模板」：只在编排为空时可用。
-    pub fn apply_default_template(&self) -> AppResult<TemplateSummary> {
-        let summary = self.mutate(|tx| {
-            let summary = preset::apply_default(tx, &store::nodes(tx)?)?;
-            let mut settings = store::settings(tx)?;
-            settings.routing_mode = model::RoutingMode::Custom;
-            settings.managed_subscription_id = None;
-            store::save_settings(tx, &settings)?;
-            Ok(summary)
-        })?;
-        tracing::info!(
-            groups = summary.groups,
-            rules = summary.rules,
-            "已应用默认模板"
-        );
-        Ok(summary)
-    }
-
-    /// 添加订阅成功后：完整配置默认进入机场托管；纯节点订阅沿用一次性的默认模板。
-    /// 配置和订阅分开提交，自动配置失败不影响订阅本身。
-    pub fn auto_configure_subscription(&self, subscription_id: i64) {
-        let result = with_db(&self.app, |conn| {
-            let tx = conn.unchecked_transaction()?;
-            if db::get_setting::<bool>(&tx, preset::APPLIED_KEY)?.unwrap_or(false)
-                || !store::is_blank(&tx)?
-            {
-                return Ok(None);
-            }
-            if subscription_store::source_config(&tx, subscription_id)?.is_some() {
-                let mut settings = store::settings(&tx)?;
-                settings.routing_mode = model::RoutingMode::Managed;
-                settings.managed_subscription_id = Some(subscription_id);
-                store::save_settings(&tx, &settings)?;
-                tx.commit()?;
-                return Ok(Some(AutoConfigureResult::Managed));
-            }
-            let summary = preset::apply_default(&tx, &store::nodes(&tx)?)?;
-            let mut settings = store::settings(&tx)?;
-            settings.routing_mode = model::RoutingMode::Custom;
-            settings.managed_subscription_id = None;
-            store::save_settings(&tx, &settings)?;
-            tx.commit()?;
-            Ok(Some(AutoConfigureResult::Template(summary)))
-        });
-        match result {
-            Ok(Some(AutoConfigureResult::Managed)) => {
-                tracing::info!(subscription_id, "首次添加完整订阅，已启用机场托管配置");
-                self.schedule();
-            }
-            Ok(Some(AutoConfigureResult::Template(summary))) => {
-                tracing::info!(subscription_id, "首次添加订阅，已自动生成默认模板");
-                self.schedule();
-                let _ = self.app.emit(TEMPLATE_EVENT, summary);
-            }
-            Ok(None) => {}
-            Err(e) => tracing::warn!(subscription_id, error = %e, "自动配置订阅失败"),
-        }
+        let input = model::validate_rule(&RuleInput {
+            rule_type: input.rule_type,
+            payload: input.payload,
+            target: input.target,
+            no_resolve: input.no_resolve,
+            enabled: true,
+        })
+        .map_err(AppError::Compiler)?;
+        let id = self.mutate(|tx| store::insert_rule_first(tx, &input))?;
+        Ok(Rule { id, input })
     }
 
     pub fn update_settings(&self, settings: CompilerSettings) -> AppResult<CompilerSettings> {
         let settings = model::validate_settings(&settings).map_err(AppError::Compiler)?;
         self.mutate(|tx| store::save_settings(tx, &settings))?;
         Ok(settings)
-    }
-
-    pub fn set_routing_mode(&self, input: RoutingModeInput) -> AppResult<CompilerSettings> {
-        let settings = with_db(&self.app, |conn| {
-            let tx = conn.unchecked_transaction()?;
-            let mut settings = store::settings(&tx)?;
-            match input.mode {
-                RoutingMode::Managed => {
-                    let id = input.managed_subscription_id.ok_or_else(|| {
-                        AppError::Compiler("机场托管模式需要选择一个完整订阅".into())
-                    })?;
-                    let Some((name, enabled, Some(_))) =
-                        subscription_store::managed_source(&tx, id)?
-                    else {
-                        return Err(AppError::Compiler("选择的订阅不存在或没有完整配置".into()));
-                    };
-                    if !enabled {
-                        return Err(AppError::Compiler(format!(
-                            "订阅「{name}」已停用，不能作为主配置"
-                        )));
-                    }
-                    settings.routing_mode = RoutingMode::Managed;
-                    settings.managed_subscription_id = Some(id);
-                }
-                RoutingMode::Custom => {
-                    settings.routing_mode = RoutingMode::Custom;
-                    settings.managed_subscription_id = None;
-                }
-            }
-            store::save_settings(&tx, &settings)?;
-            tx.commit()?;
-            Ok(settings)
-        })?;
-        self.schedule();
-        Ok(settings)
-    }
-
-    /// 主订阅被删除或停用时回到自定义模式，避免内核继续尝试一份不存在的机场配置。
-    pub fn disable_managed_subscription(&self, subscription_id: i64) {
-        let result = with_db(&self.app, |conn| {
-            let tx = conn.unchecked_transaction()?;
-            let mut settings = store::settings(&tx)?;
-            if settings.routing_mode != RoutingMode::Managed
-                || settings.managed_subscription_id != Some(subscription_id)
-            {
-                return Ok(false);
-            }
-            settings.routing_mode = RoutingMode::Custom;
-            settings.managed_subscription_id = None;
-            store::save_settings(&tx, &settings)?;
-            tx.commit()?;
-            Ok(true)
-        });
-        match result {
-            Ok(true) => {
-                tracing::info!(subscription_id, "主订阅不可用，已切回 FluxGate 自定义配置");
-                self.schedule();
-            }
-            Ok(false) => {}
-            Err(error) => tracing::warn!(subscription_id, %error, "切回 FluxGate 自定义配置失败"),
-        }
-    }
-
-    /// 节点池实时预览：返回命中的节点 id，顺序与编译结果一致。
-    pub fn preview_pool(&self, pool: &Pool) -> AppResult<Vec<i64>> {
-        let nodes = with_db(&self.app, store::nodes)?;
-        let hits = compile::filter_pool(pool, &nodes).map_err(AppError::Compiler)?;
-        Ok(hits.iter().map(|n| n.id).collect())
     }
 
     // ---- 手动选择（内核运行时） ----
@@ -533,12 +397,42 @@ impl CompilerManager {
         api::group_selections(&ep).await.map_err(AppError::Core)
     }
 
-    /// 只允许手动组：智能组由切换引擎接管，手动改了下一轮就会被引擎改回来，只会让人困惑。
-    pub async fn select(&self, group_id: i64, member: &str) -> AppResult<()> {
-        let group = with_db(&self.app, |conn| store::group(conn, group_id))?;
-        if !matches!(group.definition, GroupDef::Manual(_)) {
+    /// 只允许底里的 select 组：被引擎接管的组下一轮就会改回来，手动切换只会让人困惑；
+    /// 自动组和动态组由内核自己选成员。
+    pub async fn select(&self, group_name: &str, member: &str) -> AppResult<()> {
+        let inputs = self.read_inputs()?;
+        let Some(main) = &inputs.main else {
+            return Err(AppError::Compiler("还没有启用任何订阅".into()));
+        };
+        let base = match &main.config {
+            Some(config) => compile::Base::from_source_config(config.clone()),
+            None => preset::template_base(&inputs.nodes, &inputs.settings.probe_url),
+        };
+        let core = CoreSettings::default();
+        let prepared = compile::prepare(&compile::Input {
+            core: &core,
+            tun_allowed: false,
+            settings: &inputs.settings,
+            base: &base,
+            main_subscription_id: main.id,
+            rules: &inputs.rules,
+            nodes: &inputs.nodes,
+        });
+        let group = prepared
+            .groups
+            .iter()
+            .find(|g| g.name == group_name)
+            .ok_or_else(|| {
+                AppError::Compiler("这个代理组不在当前配置里，可能已被机场更新删除".into())
+            })?;
+        if group.taken_over {
             return Err(AppError::Compiler(
-                "智能组由切换引擎自动选择，不能手动切换".into(),
+                "这个组由 FluxGate 引擎自动选择，不能手动切换".into(),
+            ));
+        }
+        if group.kind != "select" {
+            return Err(AppError::Compiler(
+                "只有 select 类型的代理组可以手动切换节点".into(),
             ));
         }
         let ep = self
@@ -547,10 +441,10 @@ impl CompilerManager {
             .endpoint()
             .await
             .ok_or_else(|| AppError::Core("内核未运行，无法切换".into()))?;
-        api::select_proxy(&ep, &group.name, member)
+        api::select_proxy(&ep, group_name, member)
             .await
             .map_err(AppError::Core)?;
-        tracing::info!(group = group.name, "手动组已切换");
+        tracing::info!(group = group_name, member, "代理组已切换");
         Ok(())
     }
 }

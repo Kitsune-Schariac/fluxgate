@@ -1,7 +1,6 @@
-// 快速规则对话框用到的纯逻辑：常用服务清单、域名输入的解析、可选的地区。不引用 React，配有单测。
+// 快速规则对话框用到的纯逻辑：常用服务清单与域名输入的解析。不引用 React，配有单测。
 
-import type { Node, RuleType, Subscription } from './ipc';
-import { regionName } from './subscription';
+import type { RuleType } from './ipc';
 
 export interface ServiceGroup {
   label: string;
@@ -116,26 +115,4 @@ export function parseMatch(input: string): MatchResult {
     return { ok: true, ruleType: 'DOMAIN-SUFFIX', payload: host, noResolve: false };
   }
   return { ok: false, message: '认不出域名，请输入像 example.com 这样的域名、完整网址或 IPv4 地址' };
-}
-
-export interface RegionOption {
-  code: string;
-  name: string;
-  count: number;
-}
-
-/** 可以作为快速规则目标的地区：启用订阅的节点里出现过的，节点多的在前（与默认模板建组的顺序一致） */
-export function regionOptions(
-  nodes: readonly Node[],
-  subscriptions: readonly Subscription[],
-): RegionOption[] {
-  const enabled = new Set(subscriptions.filter((s) => s.enabled).map((s) => s.id));
-  const counts = new Map<string, number>();
-  for (const node of nodes) {
-    if (node.region === null || !enabled.has(node.subscriptionId)) continue;
-    counts.set(node.region, (counts.get(node.region) ?? 0) + 1);
-  }
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([code, count]) => ({ code, name: regionName(code), count }));
 }

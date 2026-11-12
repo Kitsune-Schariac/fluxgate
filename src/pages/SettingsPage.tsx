@@ -1,7 +1,8 @@
 import { Monitor, Moon, RotateCw, Save, Sun } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type SyntheticEvent } from 'react';
 
 import { CompileStatusBar } from '../components/CompileStatusBar';
+import { Field } from '../components/Field';
 import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
@@ -9,15 +10,18 @@ import { Switch } from '../components/Switch';
 import { useAutostart } from '../hooks/useAutostart';
 import { useCompileStatus } from '../hooks/useCompileStatus';
 import { useCoreStatus } from '../hooks/useCoreStatus';
-import { useOrchestration } from '../hooks/useOrchestration';
+import { useRouting } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
 import {
   errorMessage,
   updateCompilerSettings,
+  validateScore,
   type CompilerSettings,
+  type EngineSettings,
   type DnsMode,
   type Issue,
 } from '../lib/ipc';
+import { SCORE_VARIABLES } from '../lib/routing';
 import { CONTROL, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
 
@@ -44,8 +48,9 @@ const OVERRIDE_PLACEHOLDER = 'log-level: debug\nsniffer:\n  enable: true';
 export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPageProps) {
   const autostart = useAutostart();
   const core = useCoreStatus();
-  const orchestration = useOrchestration();
+  const routing = useRouting();
   const status = useCompileStatus();
+  const settings = routing.state.status === 'ready' ? routing.state.routing.settings : null;
 
   return (
     <>
@@ -105,17 +110,33 @@ export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPagePr
           )}
         </Panel>
         <Panel title="内核配置">
-          {orchestration.state.status === 'ready' ? (
+          {settings !== null ? (
             <CompilerSettingsForm
               // 保存后回读到的设置变了就重建表单：覆写草稿以后端为准
-              key={JSON.stringify(orchestration.state.model.settings)}
-              settings={orchestration.state.model.settings}
+              key={JSON.stringify(settings)}
+              settings={settings}
               highlighted={focus?.kind === 'override'}
-              onSaved={orchestration.reload}
+              onSaved={routing.reload}
             />
-          ) : orchestration.state.status === 'error' ? (
+          ) : routing.state.status === 'error' ? (
             <p role="alert" className="text-sm text-danger">
-              读取内核配置失败：{orchestration.state.message}
+              读取内核配置失败：{routing.state.message}
+            </p>
+          ) : (
+            <p className="text-sm text-fg-muted">正在读取…</p>
+          )}
+        </Panel>
+        <Panel title="智能切换">
+          {settings !== null ? (
+            <EngineSettingsForm
+              // 保存成功后按后端返回的引擎参数重建表单
+              key={JSON.stringify(settings.engine)}
+              settings={settings}
+              onSaved={routing.reload}
+            />
+          ) : routing.state.status === 'error' ? (
+            <p role="alert" className="text-sm text-danger">
+              读取智能切换设置失败：{routing.state.message}
             </p>
           ) : (
             <p className="text-sm text-fg-muted">正在读取…</p>
@@ -264,7 +285,7 @@ function CompilerSettingsForm({
           全局测速地址
         </label>
         <span className="text-xs text-fg-muted">
-          切换引擎经各节点访问这个地址来测延迟和失败率；智能组没有单独填写测速地址时使用它
+          切换引擎经各节点访问这个地址来测延迟和失败率；接管组自己没有测速地址时使用它
         </span>
         <div className="mt-1 flex gap-2">
           <input
@@ -336,5 +357,228 @@ function CompilerSettingsForm({
         </div>
       </form>
     </div>
+  );
+}
+
+function NumberField({
+  label,
+  hint,
+  value,
+  min,
+  max,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  value: number;
+  min: number;
+  max: number;
+  disabled: boolean;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <Field label={label} hint={hint}>
+      <input
+        type="number"
+        className={INPUT}
+        value={value}
+        min={min}
+        max={max}
+        required
+        disabled={disabled}
+        onChange={(e) => {
+          onChange(Number(e.target.value));
+        }}
+      />
+    </Field>
+  );
+}
+
+/** 智能切换引擎的全局参数：接管开关、打分和防抖参数全局一份，不做每组可调 */
+function EngineSettingsForm({
+  settings,
+  onSaved,
+}: {
+  settings: CompilerSettings;
+  onSaved: () => void;
+}) {
+  const [draft, setDraft] = useState<EngineSettings>(settings.engine);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [scoreError, setScoreError] = useState<string | null>(null);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(settings.engine);
+
+  const save = (e: SyntheticEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    updateCompilerSettings({ ...settings, engine: draft })
+      .then(() => {
+        setBusy(false);
+        onSaved();
+      })
+      .catch((err: unknown) => {
+        setBusy(false);
+        setError(errorMessage(err));
+      });
+  };
+
+  return (
+    <form className="flex flex-col gap-4" onSubmit={save}>
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <p className="text-sm">接管自动选择组</p>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            成员全是节点的 url-test / fallback 组改由 FluxGate 引擎按打分选节点，抖动更小；关闭后退回内核原生行为
+          </p>
+        </div>
+        <Switch
+          label="接管自动选择组"
+          checked={draft.takeover}
+          disabled={busy}
+          onChange={(takeover) => {
+            setDraft({ ...draft, takeover });
+          }}
+        />
+      </div>
+
+      <Field label="打分表达式" hint="越小越好，可用变量与函数如下">
+        <input
+          className={[INPUT, 'font-mono text-xs'].join(' ')}
+          value={draft.score}
+          spellCheck={false}
+          disabled={busy}
+          aria-invalid={scoreError !== null}
+          onChange={(e) => {
+            setScoreError(null);
+            setDraft({ ...draft, score: e.target.value });
+          }}
+          onBlur={() => {
+            validateScore(draft.score)
+              .then(() => {
+                setScoreError(null);
+              })
+              .catch((err: unknown) => {
+                setScoreError(errorMessage(err));
+              });
+          }}
+        />
+      </Field>
+      {scoreError !== null && (
+        <p role="alert" className="-mt-2 text-xs text-danger">
+          {scoreError}
+        </p>
+      )}
+      <details className="text-xs text-fg-muted">
+        <summary className="cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent">
+          可用变量与函数
+        </summary>
+        <ul className="mt-1.5 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
+          {SCORE_VARIABLES.map((v) => (
+            <li key={v.name}>
+              <code className="font-mono text-fg select-text">{v.name}</code> {v.label}
+            </li>
+          ))}
+        </ul>
+        <p className="mt-1.5">
+          支持 + - * / 和括号，以及 min、max、abs、sqrt、floor 等函数，例如
+          <code className="ml-1 font-mono text-fg select-text">
+            if consecutive_fails &gt; 2.0 {'{'} 99999.0 {'}'} else {'{'} latency_p50 {'}'}
+          </code>
+        </p>
+      </details>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <NumberField
+          label="探测间隔（秒）"
+          hint="10–3600"
+          value={draft.intervalSec}
+          min={10}
+          max={3600}
+          disabled={busy}
+          onChange={(intervalSec) => {
+            setDraft({ ...draft, intervalSec });
+          }}
+        />
+        <NumberField
+          label="探测超时（毫秒）"
+          hint="500–30000"
+          value={draft.timeoutMs}
+          min={500}
+          max={30000}
+          disabled={busy}
+          onChange={(timeoutMs) => {
+            setDraft({ ...draft, timeoutMs });
+          }}
+        />
+        <NumberField
+          label="冷却时间（秒）"
+          hint="两次切换之间至少间隔多久，0–86400"
+          value={draft.select.cooldownSec}
+          min={0}
+          max={86400}
+          disabled={busy}
+          onChange={(cooldownSec) => {
+            setDraft({ ...draft, select: { ...draft.select, cooldownSec } });
+          }}
+        />
+        <NumberField
+          label="最小改善幅度（%）"
+          hint="分数至少好这么多才切换，0–100"
+          value={draft.select.minImprovePct}
+          min={0}
+          max={100}
+          disabled={busy}
+          onChange={(minImprovePct) => {
+            setDraft({ ...draft, select: { ...draft.select, minImprovePct } });
+          }}
+        />
+        <NumberField
+          label="连续失败几次立即切换"
+          hint="1–20"
+          value={draft.select.failSwitchAfter}
+          min={1}
+          max={20}
+          disabled={busy}
+          onChange={(failSwitchAfter) => {
+            setDraft({ ...draft, select: { ...draft.select, failSwitchAfter } });
+          }}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <p className="text-sm">故障切换时断开旧连接</p>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            内核切换节点后，已建立的连接仍走旧节点；旧节点故障时断开它们，让应用重新连接。找到更优节点时的切换不会断开
+          </p>
+        </div>
+        <Switch
+          label="故障切换时断开旧连接"
+          checked={draft.select.disconnectOnFailover}
+          disabled={busy}
+          onChange={(disconnectOnFailover) => {
+            setDraft({ ...draft, select: { ...draft.select, disconnectOnFailover } });
+          }}
+        />
+      </div>
+
+      {error !== null && (
+        <p role="alert" className="text-xs text-danger">
+          {error}
+        </p>
+      )}
+      <div className="flex justify-end">
+        <button type="submit" className={PRIMARY_BUTTON} disabled={busy || !dirty}>
+          {busy ? (
+            <RotateCw aria-hidden size={15} className="motion-safe:animate-spin" />
+          ) : (
+            <Save aria-hidden size={15} />
+          )}
+          保存
+        </button>
+      </div>
+    </form>
   );
 }

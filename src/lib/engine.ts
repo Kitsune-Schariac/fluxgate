@@ -1,4 +1,4 @@
-// 智能组运行状态的显示逻辑：状态 / 原因文案、节点排序、数值格式。不引用 React，配有单测。
+// 接管组运行状态的显示逻辑：状态 / 原因文案、节点排序、数值格式。不引用 React，配有单测。
 
 import type { GroupState, NodeEval, NodeStatus, SwitchReason } from './ipc';
 
@@ -8,7 +8,7 @@ export const GROUP_STATE_TEXT: Record<GroupState, string> = {
   allDown: '全部不可用，暂不切换',
   scoreError: '打分表达式出错，暂不切换',
   coreStopped: '内核未运行，探测已暂停',
-  inactive: '尚未生效：编排还没有成功下发到内核',
+  inactive: '尚未生效：配置还没有成功下发到内核',
 };
 
 export const NODE_STATUS_TEXT: Record<NodeStatus, string> = {

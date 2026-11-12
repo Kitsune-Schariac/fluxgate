@@ -1,0 +1,81 @@
+---
+source: src-tauri/src/compiler/preset.rs
+expression: "serde_json::to_string_pretty(&base).expect(\"json\")"
+---
+{
+  "fields": {},
+  "groups": [
+    {
+      "name": "节点选择",
+      "type": "select",
+      "proxies": [
+        "自动选择",
+        "日本",
+        "香港",
+        "美国",
+        "DIRECT",
+        "香港 01",
+        "香港 02",
+        "日本 01",
+        "日本 02",
+        "日本 03",
+        "美国 01",
+        "IPLC 专线"
+      ]
+    },
+    {
+      "name": "自动选择",
+      "type": "url-test",
+      "proxies": [
+        "香港 01",
+        "香港 02",
+        "日本 01",
+        "日本 02",
+        "日本 03",
+        "美国 01",
+        "IPLC 专线"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300
+    },
+    {
+      "name": "日本",
+      "type": "url-test",
+      "proxies": [
+        "日本 01",
+        "日本 02",
+        "日本 03"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300
+    },
+    {
+      "name": "香港",
+      "type": "url-test",
+      "proxies": [
+        "香港 01",
+        "香港 02"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300
+    },
+    {
+      "name": "美国",
+      "type": "url-test",
+      "proxies": [
+        "美国 01"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300
+    }
+  ],
+  "providers": {},
+  "rules": [
+    "GEOSITE,private,DIRECT",
+    "GEOIP,private,DIRECT,no-resolve",
+    "GEOSITE,cn,DIRECT",
+    "GEOSITE,geolocation-!cn,节点选择",
+    "GEOIP,CN,DIRECT",
+    "MATCH,节点选择"
+  ]
+}

@@ -2,29 +2,29 @@ import { useCallback, useEffect, useState } from 'react';
 
 import {
   errorMessage,
-  getOrchestration,
+  getRouting,
   listNodes,
   listSubscriptions,
   onSubscriptionsChanged,
   type Node,
-  type Orchestration,
-  type Subscription,
+  type Routing,
 } from '../lib/ipc';
 
-export type OrchestrationState =
+export type RoutingState =
   | { status: 'loading' }
-  | { status: 'ready'; model: Orchestration; nodes: Node[]; subscriptions: Subscription[] }
+  | { status: 'ready'; routing: Routing; nodes: Node[] }
   | { status: 'error'; message: string };
 
-export interface OrchestrationController {
-  state: OrchestrationState;
+export interface RoutingController {
+  state: RoutingState;
   /** 写操作完成后回读真实状态 */
   reload: () => void;
 }
 
-/** 编排模型 + 节点 + 订阅一次读全。订阅变化（节点增删、改名）时自动重读，成员和预览里的节点名跟着更新。 */
-export function useOrchestration(): OrchestrationController {
-  const [state, setState] = useState<OrchestrationState>({ status: 'loading' });
+/** 底的视图 + 可用节点一次读全。节点只留启用订阅的：编译不会带上停用订阅的节点，目标选择器也不该列它。
+ *  订阅变化（节点增删、改名）时自动重读。 */
+export function useRouting(): RoutingController {
+  const [state, setState] = useState<RoutingState>({ status: 'loading' });
   const [version, setVersion] = useState(0);
 
   const reload = useCallback(() => {
@@ -50,9 +50,17 @@ export function useOrchestration(): OrchestrationController {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getOrchestration(), listNodes(), listSubscriptions()])
-      .then(([model, nodes, subscriptions]) => {
-        if (!cancelled) setState({ status: 'ready', model, nodes, subscriptions });
+    Promise.all([getRouting(), listNodes(), listSubscriptions()])
+      .then(([routing, nodes, subscriptions]) => {
+        // 编译只使用启用订阅的节点；停用订阅的节点在这里过滤掉，目标选择器不会给出一个选了就失效的节点
+        const enabled = new Set(subscriptions.filter((s) => s.enabled).map((s) => s.id));
+        if (!cancelled) {
+          setState({
+            status: 'ready',
+            routing,
+            nodes: nodes.filter((n) => enabled.has(n.subscriptionId)),
+          });
+        }
       })
       .catch((e: unknown) => {
         if (!cancelled) setState({ status: 'error', message: errorMessage(e) });

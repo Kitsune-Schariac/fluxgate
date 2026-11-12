@@ -27,6 +27,40 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
   listSubscriptions: vi.fn(() => Promise.resolve([])),
   listNodes: vi.fn(() => Promise.resolve([])),
   onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
+  getRouting: vi.fn(() =>
+    Promise.resolve({
+      source: { kind: 'none', subscriptionId: null, subscriptionName: null },
+      groups: [],
+      providers: [],
+      baseRules: [],
+      overrideRules: [],
+      settings: {
+        mainSubscriptionId: null,
+        ipv6: false,
+        dnsMode: 'fake-ip',
+        overrideYaml: '',
+        probeUrl: 'https://www.gstatic.com/generate_204',
+        findProcess: true,
+        engine: {
+          takeover: true,
+          score: 'fail_rate_1h * 1000 + latency_p50',
+          intervalSec: 60,
+          timeoutMs: 5000,
+          select: {
+            cooldownSec: 300,
+            minImprovePct: 20,
+            failSwitchAfter: 3,
+            disconnectOnFailover: true,
+          },
+        },
+      },
+    }),
+  ),
+  getCompileStatus: vi.fn(() =>
+    Promise.resolve({ state: 'ok', issues: [], warnings: [], appliedAt: null, pending: false }),
+  ),
+  onCompileStatus: vi.fn(() => Promise.resolve(() => undefined)),
+  getGroupSelections: vi.fn(() => Promise.resolve({})),
   onTraffic: vi.fn(() => Promise.resolve(() => undefined)),
   onMemory: vi.fn(() => Promise.resolve(() => undefined)),
   startRealtime: vi.fn(() => Promise.resolve()),
@@ -77,7 +111,7 @@ describe('App shell', () => {
     render(<App />);
     const nav = screen.getByRole('navigation', { name: '主导航' });
 
-    for (const label of ['订阅', '编排', '规则', '连接', '统计', '日志', '设置']) {
+    for (const label of ['订阅', '代理组', '规则', '连接', '统计', '日志', '设置']) {
       const button = within(nav).getByRole('button', { name: label });
       await user.click(button);
       expect(screen.getByRole('heading', { level: 1, name: label })).toBeDefined();

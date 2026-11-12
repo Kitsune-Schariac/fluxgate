@@ -18,12 +18,12 @@ import type { NodeEval, SwitchEvent } from '../../lib/ipc';
 import { BUTTON } from '../../lib/styles';
 
 interface SmartRuntimePanelProps {
-  groupId: number;
+  groupName: string;
 }
 
-/** 编排页选中智能组时显示：当前节点、组状态、每个节点的指标与分数、切换历史。 */
-export function SmartRuntimePanel({ groupId }: SmartRuntimePanelProps) {
-  const { runtime, reload } = useSmartGroupStatus(groupId);
+/** 代理组页选中被接管的组时显示：当前节点、组状态、每个节点的指标与分数、切换历史。 */
+export function SmartRuntimePanel({ groupName }: SmartRuntimePanelProps) {
+  const { runtime, reload } = useSmartGroupStatus(groupName);
 
   let body;
   if (runtime.status === 'loading') {

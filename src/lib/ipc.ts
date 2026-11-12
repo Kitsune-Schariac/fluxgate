@@ -200,86 +200,14 @@ export function onSubscriptionsChanged(handler: () => void): Promise<UnlistenFn>
   });
 }
 
-// ---- 编排（src-tauri/src/compiler.rs、compiler/model.rs、compiler/compile.rs） ----
+// ---- 分流（src-tauri/src/compiler.rs、compiler/model.rs、compiler/compile.rs） ----
 
-/** 规则目标 / 规则集下载出站 / 兜底目标：`DIRECT`、`REJECT` 或 `group:<组 id>` */
-export type Target = 'DIRECT' | 'REJECT' | `group:${number}`;
-
-/** 手动组成员：`node:<节点 id>`、`group:<组 id>`、`DIRECT`、`REJECT` */
-export type Member = 'DIRECT' | 'REJECT' | `node:${number}` | `group:${number}`;
-
-export interface Pool {
-  /** 订阅 id；空数组 = 全部启用的订阅 */
-  subscriptions: number[];
-  /** ISO 地区代码；空数组 = 不限 */
-  regions: string[];
-  /** Rust regex 语法，不区分大小写；空串 = 不限 */
-  nameInclude: string;
-  nameExclude: string;
-  /** 节点 type；空数组 = 不限 */
-  types: string[];
-}
-
-export interface Probe {
-  /** null = 用全局测速地址 */
-  url: string | null;
-  intervalSec: number;
-  timeoutMs: number;
-}
-
-export interface Select {
-  cooldownSec: number;
-  minImprovePct: number;
-  failSwitchAfter: number;
-  /** 因故障切换时断开经旧节点的连接 */
-  disconnectOnFailover: boolean;
-}
-
-export interface SmartDef {
-  kind: 'smart';
-  pool: Pool;
-  probe: Probe;
-  score: string;
-  select: Select;
-}
-
-export interface ManualDef {
-  kind: 'manual';
-  members: Member[];
-  /** 自动包含的节点池，排在固定成员之后。null = 不自动包含；条件全空 = 全部节点 */
-  pool: Pool | null;
-}
-
-export type GroupDef = SmartDef | ManualDef;
-
-export interface Group {
-  id: number;
-  name: string;
-  definition: GroupDef;
-}
-
-export interface GroupInput {
-  name: string;
-  definition: GroupDef;
-}
-
-export type ProviderBehavior = 'domain' | 'ipcidr' | 'classical';
-export type ProviderFormat = 'yaml' | 'text' | 'mrs';
-
-export interface ProviderInput {
-  name: string;
-  url: string;
-  behavior: ProviderBehavior;
-  format: ProviderFormat;
-  /** 0 = 不自动更新 */
-  intervalSec: number;
-  /** null = DIRECT */
-  via: Target | null;
-}
-
-export interface Provider extends ProviderInput {
-  id: number;
-}
+/** 覆盖规则的目标。节点同时带 id 和保存时的名称快照：id 扛得住重名后缀变化，节点重建后按名称再找一次 */
+export type Target =
+  | { kind: 'direct' }
+  | { kind: 'reject' }
+  | { kind: 'group'; name: string }
+  | { kind: 'node'; id: number; name: string };
 
 export type RuleType =
   | 'DOMAIN'
@@ -300,7 +228,7 @@ export type RuleType =
 
 export interface RuleInput {
   ruleType: RuleType;
-  /** RULE-SET 存规则集 id 的文本 */
+  /** RULE-SET 存底里 rule-providers 的名称 */
   payload: string;
   target: Target;
   noResolve: boolean;
@@ -311,31 +239,91 @@ export interface Rule extends RuleInput {
   id: number;
 }
 
+/** 编译期解析失败的覆盖规则：目标暂时不存在，规则留着等它恢复 */
+export interface OverrideRule extends Rule {
+  invalid: string | null;
+}
+
 export type DnsMode = 'fake-ip' | 'redir-host';
 
-export type RoutingMode = 'managed' | 'custom';
+/** 智能切换引擎的全局参数，打分和防抖全局一份，不做每组可调 */
+export interface Select {
+  cooldownSec: number;
+  minImprovePct: number;
+  failSwitchAfter: number;
+  /** 因故障切换时断开经旧节点的连接 */
+  disconnectOnFailover: boolean;
+}
+
+export interface EngineSettings {
+  /** 关闭后底里的 url-test / fallback 组保持原样，由 mihomo 自己选节点 */
+  takeover: boolean;
+  score: string;
+  intervalSec: number;
+  timeoutMs: number;
+  select: Select;
+}
 
 export interface CompilerSettings {
-  routingMode: RoutingMode;
-  managedSubscriptionId: number | null;
-  finalTarget: Target;
+  /** 作为底的主订阅；为空、不存在或已停用时回退到 id 最小的启用订阅 */
+  mainSubscriptionId: number | null;
   ipv6: boolean;
   dnsMode: DnsMode;
   overrideYaml: string;
-  /** 全局测速地址，智能组的 probe.url 为 null 时使用 */
+  /** 接管组自己没有测速地址时使用 */
   probeUrl: string;
   /** 识别连接所属进程：开 = find-process-mode always，关 = strict */
   findProcess: boolean;
+  engine: EngineSettings;
 }
 
-export interface Orchestration {
-  groups: Group[];
-  providers: Provider[];
-  rules: Rule[];
+/** airport：主订阅带完整配置；template：用默认模板生成；none：没有任何启用订阅 */
+export type RoutingSourceKind = 'airport' | 'template' | 'none';
+
+export interface RoutingSource {
+  kind: RoutingSourceKind;
+  subscriptionId: number | null;
+  subscriptionName: string | null;
+}
+
+export type MemberKind = 'node' | 'group' | 'builtin';
+
+export interface GroupMember {
+  name: string;
+  kind: MemberKind;
+}
+
+export interface GroupView {
+  name: string;
+  /** 底的原始类型（接管改写成 select 之前） */
+  type: string;
+  members: GroupMember[];
+  /** 用了 use / include-all*，成员由内核展开 */
+  dynamic: boolean;
+  takenOver: boolean;
+}
+
+export interface ProviderView {
+  name: string;
+  type: string;
+  behavior: string;
+  format: string | null;
+  url: string | null;
+  intervalSec: number | null;
+}
+
+/** 代理组页、规则页一次读全的视图；底规则是原文，只读 */
+export interface Routing {
+  source: RoutingSource;
+  groups: GroupView[];
+  providers: ProviderView[];
+  baseRules: string[];
+  overrideRules: OverrideRule[];
   settings: CompilerSettings;
 }
 
-export type IssueKind = 'group' | 'rule' | 'provider' | 'settings' | 'override';
+/** provider 不再有本地表，问题只可能落在组、规则、设置或覆写上 */
+export type IssueKind = 'group' | 'rule' | 'settings' | 'override';
 
 export interface Issue {
   location: { kind: IssueKind; id: number | null };
@@ -354,8 +342,8 @@ export interface CompileStatus {
   pending: boolean;
 }
 
-export function getOrchestration(): Promise<Orchestration> {
-  return invoke<Orchestration>('get_orchestration');
+export function getRouting(): Promise<Routing> {
+  return invoke<Routing>('get_routing');
 }
 
 export function getCompileStatus(): Promise<CompileStatus> {
@@ -367,35 +355,6 @@ export function onCompileStatus(handler: (status: CompileStatus) => void): Promi
   return listen<CompileStatus>('compile-status', (event) => {
     handler(event.payload);
   });
-}
-
-export function createGroup(input: GroupInput): Promise<Group> {
-  return invoke<Group>('create_group', { input });
-}
-
-export function updateGroup(id: number, input: GroupInput): Promise<Group> {
-  return invoke<Group>('update_group', { id, input });
-}
-
-export function deleteGroup(id: number): Promise<void> {
-  return invoke('delete_group', { id });
-}
-
-/** delta：-1 上移，1 下移 */
-export function moveGroup(id: number, delta: -1 | 1): Promise<void> {
-  return invoke('move_group', { id, delta });
-}
-
-export function createRuleProvider(input: ProviderInput): Promise<Provider> {
-  return invoke<Provider>('create_rule_provider', { input });
-}
-
-export function updateRuleProvider(id: number, input: ProviderInput): Promise<Provider> {
-  return invoke<Provider>('update_rule_provider', { id, input });
-}
-
-export function deleteRuleProvider(id: number): Promise<void> {
-  return invoke('delete_rule_provider', { id });
 }
 
 export function createRule(input: RuleInput): Promise<Rule> {
@@ -410,59 +369,25 @@ export function deleteRule(id: number): Promise<void> {
   return invoke('delete_rule', { id });
 }
 
+/** delta：-1 上移，1 下移 */
 export function moveRule(id: number, delta: -1 | 1): Promise<void> {
   return invoke('move_rule', { id, delta });
 }
 
-/** 对应 Rust 的 QuickRuleInput（compiler/preset.rs） */
+/** 对应 Rust 的 QuickRuleInput（compiler.rs）：目标直接指定组或节点，规则插到最前面 */
 export interface QuickRuleInput {
   ruleType: RuleType;
   payload: string;
   noResolve: boolean;
-  /** 除了普通目标，还可以是 `region:<地区代码>`：后端复用或新建这个地区的智能组 */
-  target: Target | `region:${string}`;
+  target: Target;
 }
 
-/** 快速规则：插到规则列表最前面 */
 export function createQuickRule(input: QuickRuleInput): Promise<Rule> {
   return invoke<Rule>('create_quick_rule', { input });
 }
 
-export interface TemplateSummary {
-  groups: number;
-  rules: number;
-}
-
-/** 生成默认的组和规则。只在编排为空（没有组也没有规则）时可用，否则 reject 原因文本 */
-export function applyDefaultTemplate(): Promise<TemplateSummary> {
-  return invoke<TemplateSummary>('apply_default_template');
-}
-
-/** 第一次添加订阅、后端自动生成了默认模板时推送 */
-export function onDefaultTemplateApplied(
-  handler: (summary: TemplateSummary) => void,
-): Promise<UnlistenFn> {
-  return listen<TemplateSummary>('default-template-applied', (event) => {
-    handler(event.payload);
-  });
-}
-
-export function setRoutingMode(
-  mode: RoutingMode,
-  managedSubscriptionId: number | null,
-): Promise<CompilerSettings> {
-  return invoke<CompilerSettings>('set_routing_mode', {
-    input: { mode, managedSubscriptionId },
-  });
-}
-
 export function updateCompilerSettings(settings: CompilerSettings): Promise<CompilerSettings> {
   return invoke<CompilerSettings>('update_compiler_settings', { settings });
-}
-
-/** 节点池实时预览：返回命中的节点 id */
-export function previewPool(pool: Pool): Promise<number[]> {
-  return invoke<number[]>('preview_pool', { pool });
 }
 
 /** 打分表达式校验，不合法时 reject 原因文本 */
@@ -475,14 +400,15 @@ export function getGroupSelections(): Promise<Record<string, string>> {
   return invoke<Record<string, string>>('get_group_selections');
 }
 
-export function selectGroupMember(groupId: number, member: string): Promise<void> {
-  return invoke('select_group_member', { groupId, member });
+/** 只有底里、没被引擎接管的 select 组可以手动切换；内核未运行时 reject 原因文本 */
+export function selectGroupMember(groupName: string, member: string): Promise<void> {
+  return invoke('select_group_member', { groupName, member });
 }
 
 // ---- 切换引擎（src-tauri/src/engine.rs、engine/decide.rs、engine/metrics.rs、engine/store.rs） ----
 
 /** running：正常；coldStart：等首轮探测；allDown：没有可用节点（不切换）；scoreError：表达式出错；
- *  coreStopped：内核未运行；inactive：编排还没成功下发，引擎里没有这个组 */
+ *  coreStopped：内核未运行；inactive：配置还没成功下发，引擎里没有这个组 */
 export type GroupState =
   | 'running'
   | 'coldStart'
@@ -543,18 +469,18 @@ export interface SwitchEvent {
   snapshot: SwitchSnapshot | null;
 }
 
-export function getSmartGroupStatus(groupId: number): Promise<SmartGroupStatus> {
-  return invoke<SmartGroupStatus>('get_smart_group_status', { groupId });
+export function getSmartGroupStatus(groupName: string): Promise<SmartGroupStatus> {
+  return invoke<SmartGroupStatus>('get_smart_group_status', { groupName });
 }
 
-export function listSwitchEvents(groupId: number, limit: number): Promise<SwitchEvent[]> {
-  return invoke<SwitchEvent[]>('list_switch_events', { groupId, limit });
+export function listSwitchEvents(groupName: string, limit: number): Promise<SwitchEvent[]> {
+  return invoke<SwitchEvent[]>('list_switch_events', { groupName, limit });
 }
 
-/** 某个智能组决策完一次（或内核起停导致状态变化）时推送 */
-export function onEngineGroupUpdated(handler: (groupId: number) => void): Promise<UnlistenFn> {
-  return listen<{ groupId: number }>('engine-group-updated', (event) => {
-    handler(event.payload.groupId);
+/** 某个接管组决策完一次（或内核起停导致状态变化）时推送 */
+export function onEngineGroupUpdated(handler: (groupName: string) => void): Promise<UnlistenFn> {
+  return listen<{ groupName: string }>('engine-group-updated', (event) => {
+    handler(event.payload.groupName);
   });
 }
 

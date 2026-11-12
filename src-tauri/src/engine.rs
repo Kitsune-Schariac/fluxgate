@@ -64,7 +64,8 @@ struct GroupRun {
 #[derive(Default)]
 struct State {
     units: HashMap<UnitKey, Unit>,
-    groups: HashMap<i64, GroupRun>,
+    /// 按组名索引：组不再有本地 id，机场给组改名等于换了一个组
+    groups: HashMap<String, GroupRun>,
     pending: Vec<PendingSample>,
 }
 
@@ -91,7 +92,7 @@ pub struct SmartGroupStatus {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdatedPayload {
-    group_id: i64,
+    group_name: String,
 }
 
 #[derive(Serialize)]
@@ -180,7 +181,7 @@ impl EngineManager {
                 .filter(|k| !st.units.contains_key(*k))
                 .cloned()
                 .collect();
-            let groups = plans.iter().any(|p| !st.groups.contains_key(&p.group_id));
+            let groups = plans.iter().any(|p| !st.groups.contains_key(&p.name));
             (units, groups)
         };
         // 锁外读库：单位多时恢复要几十毫秒，不能卡住调度和界面查询
@@ -234,10 +235,10 @@ impl EngineManager {
             unit.interval_sec = interval_sec;
         }
 
-        let ids: HashSet<i64> = plans.iter().map(|p| p.group_id).collect();
-        st.groups.retain(|id, _| ids.contains(id));
+        let names: HashSet<&str> = plans.iter().map(|p| p.name.as_str()).collect();
+        st.groups.retain(|name, _| names.contains(name.as_str()));
         for p in plans {
-            match st.groups.get_mut(&p.group_id) {
+            match st.groups.get_mut(&p.name) {
                 Some(g) if g.plan == *p => {}
                 Some(g) => {
                     if g.plan.score != p.score {
@@ -249,7 +250,7 @@ impl EngineManager {
                 }
                 None => {
                     st.groups.insert(
-                        p.group_id,
+                        p.name.clone(),
                         GroupRun {
                             plan: p.clone(),
                             scorer: Scorer::new(&p.score).map(Arc::new),
@@ -257,7 +258,7 @@ impl EngineManager {
                             next_decision: now,
                             deciding: false,
                             current: None,
-                            last_switch_at: last_switches.get(&p.group_id).copied(),
+                            last_switch_at: last_switches.get(&p.name).copied(),
                             last_decision_at: None,
                             state: GroupState::ColdStart,
                         },
@@ -276,19 +277,19 @@ impl EngineManager {
         let core = Arc::clone(&self.app.state::<Arc<CoreManager>>());
         let Some(ep) = core.endpoint().await else {
             // 内核没在跑：不探测（否则所有节点都会被记成失败），界面显示「内核未运行」
-            let changed: Vec<i64> = {
+            let changed: Vec<String> = {
                 let mut st = self.lock();
                 st.groups
                     .iter_mut()
                     .filter(|(_, g)| g.state != GroupState::CoreStopped)
-                    .map(|(id, g)| {
+                    .map(|(name, g)| {
                         g.state = GroupState::CoreStopped;
-                        *id
+                        name.clone()
                     })
                     .collect()
             };
-            for id in changed {
-                self.emit_updated(id);
+            for name in changed {
+                self.emit_updated(&name);
             }
             return;
         };
@@ -305,14 +306,14 @@ impl EngineManager {
                     (k.clone(), u.name.clone(), u.timeout_ms)
                 })
                 .collect();
-            let groups: Vec<i64> = st
+            let groups: Vec<String> = st
                 .groups
                 .iter_mut()
                 .filter(|(_, g)| !g.deciding && g.next_decision <= now)
-                .map(|(id, g)| {
+                .map(|(name, g)| {
                     g.deciding = true;
                     g.next_decision = now + i64::from(g.plan.interval_sec);
-                    *id
+                    name.clone()
                 })
                 .collect();
             (units, groups)
@@ -329,10 +330,10 @@ impl EngineManager {
                 me.record(key, result);
             });
         }
-        for id in groups {
+        for name in groups {
             let me = Arc::clone(self);
             let ep = ep.clone();
-            tauri::async_runtime::spawn(async move { me.decide_group(id, &ep).await });
+            tauri::async_runtime::spawn(async move { me.decide_group(&name, &ep).await });
         }
     }
 
@@ -380,9 +381,9 @@ impl EngineManager {
     }
 
     /// 锁内拷出决策需要的一切。组已不存在时返回 None。
-    fn snapshot(&self, group_id: i64, now: i64) -> Option<GroupSnapshot> {
+    fn snapshot(&self, group_name: &str, now: i64) -> Option<GroupSnapshot> {
         let st = self.lock();
-        let g = st.groups.get(&group_id)?;
+        let g = st.groups.get(group_name)?;
         let nodes = g
             .plan
             .nodes
@@ -404,20 +405,13 @@ impl EngineManager {
         })
     }
 
-    async fn decide_group(&self, group_id: i64, ep: &api::Endpoint) {
-        let Some(name) = self
-            .lock()
-            .groups
-            .get(&group_id)
-            .map(|g| g.plan.name.clone())
-        else {
-            return;
-        };
+    async fn decide_group(&self, group_name: &str, ep: &api::Endpoint) {
+        let name = group_name.to_owned();
         let current = match api::proxy_now(&self.client, ep, &name).await {
             Ok(current) => current,
             Err(e) => {
                 tracing::debug!(group = name, error = %e, "读取当前选择失败，跳过本次决策");
-                self.finish(group_id, None, None, None);
+                self.finish(group_name, None, None, None);
                 return;
             }
         };
@@ -428,15 +422,20 @@ impl EngineManager {
             since,
             last_switch_at,
             nodes: inputs,
-        }) = self.snapshot(group_id, now)
+        }) = self.snapshot(group_name, now)
         else {
-            self.finish(group_id, None, None, None);
+            self.finish(group_name, None, None, None);
             return;
         };
         let scorer = match scorer {
             Ok(s) => s,
             Err(_) => {
-                self.finish(group_id, Some(GroupState::ScoreError), Some(current), None);
+                self.finish(
+                    group_name,
+                    Some(GroupState::ScoreError),
+                    Some(current),
+                    None,
+                );
                 return;
             }
         };
@@ -454,7 +453,7 @@ impl EngineManager {
 
         let (to, reason) = match decision {
             Decision::Stay(state) => {
-                self.finish(group_id, Some(state), Some(current), None);
+                self.finish(group_name, Some(state), Some(current), None);
                 return;
             }
             Decision::Switch { to, reason } => (to, reason),
@@ -463,7 +462,7 @@ impl EngineManager {
         if let Err(e) = api::select_proxy(ep, &plan.name, &target).await {
             // 多半是计划刚变、内核里还是旧的组；下一次决策重试，不写记录
             tracing::warn!(group = plan.name, error = %e, "切换失败");
-            self.finish(group_id, Some(GroupState::Running), Some(current), None);
+            self.finish(group_name, Some(GroupState::Running), Some(current), None);
             return;
         }
         tracing::info!(
@@ -497,7 +496,7 @@ impl EngineManager {
             store::insert_event(
                 conn,
                 &NewEvent {
-                    group_id,
+                    group_name: &plan.name,
                     switched_at: now,
                     from_node: current.as_deref(),
                     to_node: &target,
@@ -509,7 +508,7 @@ impl EngineManager {
             tracing::error!(group = plan.name, error = %e, "写切换记录失败");
         }
         self.finish(
-            group_id,
+            group_name,
             Some(GroupState::Running),
             Some(Some(target)),
             Some(now),
@@ -519,14 +518,14 @@ impl EngineManager {
     /// 决策结束：解除 deciding、更新运行态并通知界面。`None` 表示该项不变。
     fn finish(
         &self,
-        group_id: i64,
+        group_name: &str,
         state: Option<GroupState>,
         current: Option<Option<String>>,
         switched_at: Option<i64>,
     ) {
         {
             let mut st = self.lock();
-            let Some(g) = st.groups.get_mut(&group_id) else {
+            let Some(g) = st.groups.get_mut(group_name) else {
                 return;
             };
             g.deciding = false;
@@ -541,11 +540,16 @@ impl EngineManager {
                 g.last_switch_at = switched_at;
             }
         }
-        self.emit_updated(group_id);
+        self.emit_updated(group_name);
     }
 
-    fn emit_updated(&self, group_id: i64) {
-        let _ = self.app.emit(UPDATED_EVENT, UpdatedPayload { group_id });
+    fn emit_updated(&self, group_name: &str) {
+        let _ = self.app.emit(
+            UPDATED_EVENT,
+            UpdatedPayload {
+                group_name: group_name.to_owned(),
+            },
+        );
     }
 
     /// 把待落库的样本写进 `probe_samples`。60 秒一次；退出时（`RunEvent::Exit`）再调一次。
@@ -571,16 +575,16 @@ impl EngineManager {
 
     // ---- 给界面 ----
 
-    pub fn group_status(&self, group_id: i64) -> SmartGroupStatus {
+    pub fn group_status(&self, group_name: &str) -> SmartGroupStatus {
         let now = now();
         let Some(GroupSnapshot {
             plan,
             scorer,
             nodes: inputs,
             ..
-        }) = self.snapshot(group_id, now)
+        }) = self.snapshot(group_name, now)
         else {
-            // 不在计划里：编排还没下发成功，或者不是智能组
+            // 不在计划里：配置还没下发成功，或者不是被接管的组
             return SmartGroupStatus {
                 state: GroupState::Inactive,
                 current: None,
@@ -613,7 +617,7 @@ impl EngineManager {
             ),
         };
         let st = self.lock();
-        let g = st.groups.get(&group_id);
+        let g = st.groups.get(group_name);
         SmartGroupStatus {
             state: g.map_or(GroupState::Inactive, |g| g.state),
             current: g.and_then(|g| g.current.clone()),
@@ -623,9 +627,9 @@ impl EngineManager {
         }
     }
 
-    pub fn events(&self, group_id: i64, limit: u32) -> AppResult<Vec<SwitchEvent>> {
+    pub fn events(&self, group_name: &str, limit: u32) -> AppResult<Vec<SwitchEvent>> {
         with_db(&self.app, |conn| {
-            store::events(conn, group_id, limit.clamp(1, MAX_EVENTS))
+            store::events(conn, group_name, limit.clamp(1, MAX_EVENTS))
         })
     }
 }

@@ -1,19 +1,18 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   addRemoteSubscription,
   deleteSubscription,
-  getOrchestration,
+  getRouting,
   listNodes,
   listSubscriptions,
-  onDefaultTemplateApplied,
-  setRoutingMode,
+  updateCompilerSettings,
+  type CompilerSettings,
   type Node,
-  type Orchestration,
+  type Routing,
   type Subscription,
-  type TemplateSummary,
 } from '../lib/ipc';
 import { SubscriptionsPage } from './SubscriptionsPage';
 
@@ -40,19 +39,52 @@ const airport: Subscription = {
   updating: false,
 };
 
+const second: Subscription = {
+  ...airport,
+  id: 2,
+  name: '机场B',
+  url: 'https://other.example.com/sub',
+  lastError: null,
+  hasConfig: true,
+};
+
 const nodes: Node[] = [
   { id: 10, name: '🇯🇵 日本 01', type: 'vmess', region: 'JP', subscriptionId: 1, subscriptionName: '机场A' },
   { id: 11, name: '新加坡 IPLC', type: 'vless', region: 'SG', subscriptionId: 1, subscriptionName: '机场A' },
 ];
+
+const compilerSettings: CompilerSettings = {
+  mainSubscriptionId: null,
+  ipv6: false,
+  dnsMode: 'fake-ip',
+  overrideYaml: '',
+  probeUrl: 'https://www.gstatic.com/generate_204',
+  findProcess: true,
+  engine: {
+    takeover: true,
+    score: 'fail_rate_1h * 1000 + latency_p50',
+    intervalSec: 60,
+    timeoutMs: 5000,
+    select: { cooldownSec: 300, minImprovePct: 20, failSwitchAfter: 3, disconnectOnFailover: true },
+  },
+};
+
+const routing: Routing = {
+  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A' },
+  groups: [],
+  providers: [],
+  baseRules: [],
+  overrideRules: [],
+  settings: compilerSettings,
+};
 
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
   listSubscriptions: vi.fn(),
   listNodes: vi.fn(),
   onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
-  onDefaultTemplateApplied: vi.fn(() => Promise.resolve(() => undefined)),
-  getOrchestration: vi.fn(),
-  setRoutingMode: vi.fn(),
+  getRouting: vi.fn(),
+  updateCompilerSettings: vi.fn(),
   addRemoteSubscription: vi.fn(),
   deleteSubscription: vi.fn(() => Promise.resolve()),
 }));
@@ -61,21 +93,9 @@ describe('SubscriptionsPage', () => {
   beforeEach(() => {
     vi.mocked(listSubscriptions).mockResolvedValue([airport]);
     vi.mocked(listNodes).mockResolvedValue(nodes);
-    vi.mocked(getOrchestration).mockResolvedValue({
-      groups: [],
-      providers: [],
-      rules: [],
-      settings: {
-        routingMode: 'custom',
-        managedSubscriptionId: null,
-        finalTarget: 'DIRECT',
-        ipv6: false,
-        dnsMode: 'fake-ip',
-        overrideYaml: '',
-        probeUrl: 'https://www.gstatic.com/generate_204',
-        findProcess: true,
-      },
-    } satisfies Orchestration);
+    vi.mocked(getRouting).mockResolvedValue(routing);
+    vi.mocked(updateCompilerSettings).mockReset();
+    vi.mocked(updateCompilerSettings).mockImplementation((next) => Promise.resolve(next));
   });
 
   it('shows subscription status, usage, last error and nodes', async () => {
@@ -93,43 +113,6 @@ describe('SubscriptionsPage', () => {
     const table = screen.getByRole('table');
     expect(within(table).getByText('日本')).toBeDefined();
     expect(within(table).getByText('新加坡')).toBeDefined();
-  });
-
-
-  it('switches from airport managed rules to FluxGate custom rules', async () => {
-    const user = userEvent.setup();
-    vi.mocked(listSubscriptions).mockResolvedValue([{ ...airport, hasConfig: true }]);
-    vi.mocked(getOrchestration).mockResolvedValue({
-      groups: [],
-      providers: [],
-      rules: [],
-      settings: {
-        routingMode: 'managed',
-        managedSubscriptionId: 1,
-        finalTarget: 'DIRECT',
-        ipv6: false,
-        dnsMode: 'fake-ip',
-        overrideYaml: '',
-        probeUrl: 'https://www.gstatic.com/generate_204',
-        findProcess: true,
-      },
-    });
-    vi.mocked(setRoutingMode).mockResolvedValue({
-      routingMode: 'custom',
-      managedSubscriptionId: null,
-      finalTarget: 'DIRECT',
-      ipv6: false,
-      dnsMode: 'fake-ip',
-      overrideYaml: '',
-      probeUrl: 'https://www.gstatic.com/generate_204',
-      findProcess: true,
-    });
-
-    render(<SubscriptionsPage summary="s" />);
-
-    expect(await screen.findByText(/使用「机场A」提供的规则/)).toBeDefined();
-    await user.click(screen.getByRole('button', { name: '改用 FluxGate 自定义规则' }));
-    expect(vi.mocked(setRoutingMode)).toHaveBeenCalledWith('custom', null);
   });
 
   it('filters nodes by region and name', async () => {
@@ -186,23 +169,42 @@ describe('SubscriptionsPage', () => {
     expect(deleteSubscription).toHaveBeenCalledWith(1);
   });
 
-  it('tells the user once when the default template was generated', async () => {
-    const user = userEvent.setup();
-    let emit: ((summary: TemplateSummary) => void) | undefined;
-    vi.mocked(onDefaultTemplateApplied).mockImplementation((handler) => {
-      emit = handler;
-      return Promise.resolve(() => undefined);
+  it('marks the effective main subscription only when there are several', async () => {
+    vi.mocked(listSubscriptions).mockResolvedValue([airport, second]);
+    vi.mocked(getRouting).mockResolvedValue({
+      ...routing,
+      source: { kind: 'airport', subscriptionId: 2, subscriptionName: '机场B' },
     });
     render(<SubscriptionsPage summary="s" />);
-    await screen.findByRole('table');
-    expect(screen.queryByRole('status')).toBeNull();
 
-    act(() => {
-      emit?.({ groups: 5, rules: 5 });
+    const rows = await screen.findAllByRole('listitem');
+    const subscriptions = screen.getByRole('list');
+    await within(subscriptions).findByText('主订阅');
+    expect(within(rows[0] as HTMLElement).queryByText('主订阅')).toBeNull();
+    expect(within(rows[1] as HTMLElement).getByText('主订阅')).toBeTruthy();
+    expect(within(rows[0] as HTMLElement).getByRole('button', { name: '设为主订阅' })).toBeTruthy();
+    expect(within(rows[1] as HTMLElement).queryByRole('button', { name: '设为主订阅' })).toBeNull();
+  });
+
+  it('sets another subscription as the main one', async () => {
+    const user = userEvent.setup();
+    vi.mocked(listSubscriptions).mockResolvedValue([airport, second]);
+    render(<SubscriptionsPage summary="s" />);
+
+    const subscriptions = await screen.findByRole('list');
+    await within(subscriptions).findByText('主订阅');
+    await user.click(screen.getByRole('button', { name: '设为主订阅' }));
+
+    expect(vi.mocked(updateCompilerSettings)).toHaveBeenCalledWith({
+      ...compilerSettings,
+      mainSubscriptionId: 2,
     });
-    expect(screen.getByRole('status').textContent).toContain('已生成默认编排：5 个组、5 条规则');
+  });
 
-    await user.click(screen.getByRole('button', { name: '关闭提示' }));
-    expect(screen.queryByRole('status')).toBeNull();
+  it('does not mention the main subscription when there is only one', async () => {
+    render(<SubscriptionsPage summary="s" />);
+    await screen.findByRole('table');
+    expect(screen.queryByText('主订阅')).toBeNull();
+    expect(screen.queryByRole('button', { name: '设为主订阅' })).toBeNull();
   });
 });

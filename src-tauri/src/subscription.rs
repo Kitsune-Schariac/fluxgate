@@ -172,9 +172,6 @@ impl SubscriptionManager {
             filtered = parsed.filtered,
             "订阅已添加"
         );
-        self.app
-            .state::<Arc<CompilerManager>>()
-            .auto_configure_subscription(id);
         self.changed();
         self.view(id)
     }
@@ -201,9 +198,6 @@ impl SubscriptionManager {
             filtered = parsed.filtered,
             "本地订阅已添加"
         );
-        self.app
-            .state::<Arc<CompilerManager>>()
-            .auto_configure_subscription(id);
         self.changed();
         self.view(id)
     }
@@ -257,11 +251,6 @@ impl SubscriptionManager {
             tx.commit()?;
             Ok(())
         })?;
-        if patch.enabled == Some(false) {
-            self.app
-                .state::<Arc<CompilerManager>>()
-                .disable_managed_subscription(id);
-        }
         self.changed();
         self.view(id)
     }
@@ -273,13 +262,7 @@ impl SubscriptionManager {
         }
         let guard = self.begin(id)?;
         let parsed = parse_blocking(content.into_bytes()).await?;
-        let has_config = parsed.source_config.is_some();
         self.save(id, &parsed, None)?;
-        if !has_config {
-            self.app
-                .state::<Arc<CompilerManager>>()
-                .disable_managed_subscription(id);
-        }
         drop(guard);
         tracing::info!(
             id,
@@ -309,13 +292,7 @@ impl SubscriptionManager {
             .await;
         let outcome = match result {
             Ok((parsed, userinfo, _)) => {
-                let has_config = parsed.source_config.is_some();
                 let saved = self.save(id, &parsed, userinfo.as_ref());
-                if saved.is_ok() && !has_config {
-                    self.app
-                        .state::<Arc<CompilerManager>>()
-                        .disable_managed_subscription(id);
-                }
                 saved.map(|()| {
                     tracing::info!(
                         id,
@@ -349,9 +326,6 @@ impl SubscriptionManager {
             tx.commit()?;
             Ok(())
         })?;
-        self.app
-            .state::<Arc<CompilerManager>>()
-            .disable_managed_subscription(id);
         tracing::info!(id, "订阅已删除");
         self.changed();
         Ok(())

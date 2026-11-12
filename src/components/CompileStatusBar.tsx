@@ -9,7 +9,7 @@ interface CompileStatusBarProps {
   onLocate: (location: Issue['location']) => void;
 }
 
-/** 编排、规则、设置三页顶部的编译状态：问题列表可点击定位；没问题时只显示一行「已生效」。 */
+/** 代理组、规则、设置三页顶部的编译状态：问题列表可点击定位；没问题时只显示一行「已生效」。 */
 export function CompileStatusBar({ status, onLocate }: CompileStatusBarProps) {
   if (status === null) return null;
 
@@ -44,7 +44,7 @@ export function CompileStatusBar({ status, onLocate }: CompileStatusBarProps) {
 
   const title =
     status.state === 'invalid'
-      ? `编排配置有 ${String(status.issues.length)} 个问题，没有应用，内核继续使用上一份配置`
+      ? `配置有 ${String(status.issues.length)} 个问题，没有应用，内核继续使用上一份配置`
       : '内核拒绝了新配置，继续使用上一份配置';
   return (
     <div role="alert" className="mb-4 rounded-lg border border-danger/40 bg-surface px-4 py-3">

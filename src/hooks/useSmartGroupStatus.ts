@@ -22,8 +22,8 @@ export interface SmartGroupRuntimeController {
   reload: () => void;
 }
 
-/** 智能组的运行状态与切换历史。引擎每决策一次推一次 `engine-group-updated`，收到本组的就重读。 */
-export function useSmartGroupStatus(groupId: number): SmartGroupRuntimeController {
+/** 接管组的运行状态与切换历史。引擎每决策一次推一次 `engine-group-updated`，收到本组的就重读。 */
+export function useSmartGroupStatus(groupName: string): SmartGroupRuntimeController {
   const [runtime, setRuntime] = useState<SmartGroupRuntime>({ status: 'loading' });
   const [version, setVersion] = useState(0);
 
@@ -31,7 +31,7 @@ export function useSmartGroupStatus(groupId: number): SmartGroupRuntimeControlle
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     const read = () => {
-      Promise.all([getSmartGroupStatus(groupId), listSwitchEvents(groupId, EVENT_LIMIT)])
+      Promise.all([getSmartGroupStatus(groupName), listSwitchEvents(groupName, EVENT_LIMIT)])
         .then(([group, events]) => {
           if (!cancelled) setRuntime({ status: 'ready', group, events });
         })
@@ -40,8 +40,8 @@ export function useSmartGroupStatus(groupId: number): SmartGroupRuntimeControlle
         });
     };
     // 先订阅再读取：反过来的话，读取和订阅之间发生的决策会丢
-    onEngineGroupUpdated((id) => {
-      if (!cancelled && id === groupId) read();
+    onEngineGroupUpdated((name) => {
+      if (!cancelled && name === groupName) read();
     })
       .then((fn) => {
         if (cancelled) fn();
@@ -53,7 +53,7 @@ export function useSmartGroupStatus(groupId: number): SmartGroupRuntimeControlle
       cancelled = true;
       unlisten?.();
     };
-  }, [groupId, version]);
+  }, [groupName, version]);
 
   const reload = useCallback(() => {
     setVersion((v) => v + 1);

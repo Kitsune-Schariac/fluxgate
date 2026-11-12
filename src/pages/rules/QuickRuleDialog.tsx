@@ -6,18 +6,18 @@ import { SegmentedControl, type SegmentOption } from '../../components/Segmented
 import {
   createQuickRule,
   errorMessage,
-  type Group,
+  type GroupView,
   type Node,
   type QuickRuleInput,
-  type Subscription,
+  type Target,
 } from '../../lib/ipc';
-import { parseMatch, regionOptions, SERVICES } from '../../lib/quickRule';
+import { parseMatch, SERVICES } from '../../lib/quickRule';
 import { CONTROL, INPUT } from '../../lib/styles';
+import { TargetPicker } from './TargetPicker';
 
 interface QuickRuleDialogProps {
-  groups: Group[];
+  groups: GroupView[];
   nodes: Node[];
-  subscriptions: Subscription[];
   onClose: () => void;
   onSaved: () => void;
 }
@@ -29,15 +29,14 @@ const MATCH_MODES: readonly SegmentOption<MatchMode>[] = [
   { value: 'service', label: '服务' },
 ];
 
-/** 快速规则：只问「匹配什么」和「走哪里」。规则类型、地区组的创建、插到最前面都由后端处理。 */
-export function QuickRuleDialog({ groups, nodes, subscriptions, onClose, onSaved }: QuickRuleDialogProps) {
-  const regions = regionOptions(nodes, subscriptions);
+/** 快速规则：只问「匹配什么」和「走哪里」。规则类型和插到最前面都由后端处理。 */
+export function QuickRuleDialog({ groups, nodes, onClose, onSaved }: QuickRuleDialogProps) {
   const [mode, setMode] = useState<MatchMode>('domain');
   const [domain, setDomain] = useState('');
   const [service, setService] = useState(SERVICES[0]?.services[0]?.geosite ?? '');
-  // 这个入口就是为「按地区分流」准备的，所以默认选节点最多的地区；一个地区都没有时退回直连
-  const [target, setTarget] = useState<QuickRuleInput['target']>(
-    regions[0] ? `region:${regions[0].code}` : 'DIRECT',
+  // 快速规则就是为指定出口准备的：默认选底里的第一个组，底里没有组时退回直连
+  const [target, setTarget] = useState<Target>(() =>
+    groups[0] === undefined ? { kind: 'direct' } : { kind: 'group', name: groups[0].name },
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -133,46 +132,16 @@ export function QuickRuleDialog({ groups, nodes, subscriptions, onClose, onSaved
             </select>
           </Field>
         )}
-        <Field
-          label="走哪里"
-          hint={
-            target.startsWith('region:')
-              ? '按地区分流用的是这个地区的智能组：已经有就直接用，没有会自动创建，之后可以在编排页调整'
-              : undefined
-          }
-        >
-          <select
-            className={[CONTROL, 'w-full'].join(' ')}
+        <div className="flex flex-col gap-1">
+          <span className="text-sm">走哪里</span>
+          <TargetPicker
+            groups={groups}
+            nodes={nodes}
             value={target}
             disabled={busy}
-            onChange={(e) => {
-              setTarget(e.target.value as QuickRuleInput['target']);
-            }}
-          >
-            {regions.length > 0 && (
-              <optgroup label="地区">
-                {regions.map((r) => (
-                  <option key={r.code} value={`region:${r.code}`}>
-                    {r.name}（{r.count} 个节点）
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {groups.length > 0 && (
-              <optgroup label="组">
-                {groups.map((g) => (
-                  <option key={g.id} value={`group:${String(g.id)}`}>
-                    {g.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            <optgroup label="出站">
-              <option value="DIRECT">直连</option>
-              <option value="REJECT">拒绝</option>
-            </optgroup>
-          </select>
-        </Field>
+            onChange={setTarget}
+          />
+        </div>
         <p className="text-xs text-fg-muted">新规则会放在规则列表最前面，优先于已有的规则。</p>
         <DialogActions busy={busy} busyText="正在添加" submitText="添加" error={error} onClose={onClose} />
       </form>

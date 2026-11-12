@@ -4,8 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import type { Node, Subscription } from './ipc';
-import { parseMatch, regionOptions, SERVICES } from './quickRule';
+import { parseMatch, SERVICES } from './quickRule';
 
 // 相对 vitest 的工作目录（仓库根）。这个文件由 `pnpm fetch-resources` 拉取，不进 git
 const GEOSITE = 'resources/geosite.dat';
@@ -68,42 +67,6 @@ describe('parseMatch', () => {
     for (const input of ['', '   ', 'google', 'not a domain', '256.1.1.1', '1.2.3', 'http://[::1]/', 'exa_mple..com', '例子.com']) {
       expect(parseMatch(input).ok, input).toBe(false);
     }
-  });
-});
-
-describe('regionOptions', () => {
-  const sub = (id: number, enabled: boolean) => ({ id, enabled }) as Subscription;
-  const node = (id: number, region: string | null, subscriptionId: number): Node => ({
-    id,
-    name: `n${id}`,
-    type: 'ss',
-    region,
-    subscriptionId,
-    subscriptionName: 's',
-  });
-
-  it('counts regions of enabled subscriptions, most nodes first', () => {
-    const nodes = [
-      node(1, 'US', 1),
-      node(2, 'JP', 1),
-      node(3, 'JP', 1),
-      node(4, 'HK', 1),
-      node(5, null, 1),
-      // 停用订阅的节点不进内核，不能拿来当目标
-      node(6, 'SG', 2),
-      node(7, 'ZZ', 1),
-    ];
-    expect(regionOptions(nodes, [sub(1, true), sub(2, false)])).toEqual([
-      { code: 'JP', name: '日本', count: 2 },
-      { code: 'HK', name: '香港', count: 1 },
-      { code: 'US', name: '美国', count: 1 },
-      // 没有中文名的地区显示代码
-      { code: 'ZZ', name: 'ZZ', count: 1 },
-    ]);
-  });
-
-  it('is empty without nodes', () => {
-    expect(regionOptions([], [])).toEqual([]);
   });
 });
 

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { useTheme, type ThemeController } from './hooks/useTheme';
 import type { Issue } from './lib/ipc';
-import { pageOfIssue } from './lib/orchestration';
+import { pageOfIssue } from './lib/routing';
 import { NAV_ITEMS, type NavItem, type PageId } from './navigation';
 import { ConnectionsPage } from './pages/ConnectionsPage';
 import { LogsPage } from './pages/LogsPage';
@@ -67,7 +67,7 @@ function renderPage(item: NavItem, theme: ThemeController, nav: PageNav) {
     case 'subscriptions':
       return <SubscriptionsPage summary={item.summary} />;
     case 'orchestration':
-      return <OrchestrationPage summary={item.summary} {...nav} />;
+      return <OrchestrationPage summary={item.summary} onLocate={nav.onLocate} />;
     case 'rules':
       return <RulesPage summary={item.summary} {...nav} />;
     case 'connections':

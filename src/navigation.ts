@@ -28,7 +28,7 @@ export interface NavItem {
   summary: string;
 }
 
-// 顺序即侧边栏顺序。编排、规则由 fg-compiler 实现（智能组的指标与切换记录归 fg-switch-engine）；
+// 顺序即侧边栏顺序。代理组、规则由 fg-compiler 实现（接管组的指标与切换记录归 fg-switch-engine）；
 // 连接、统计与概览的实时面板归 fg-stats
 export const NAV_ITEMS: readonly NavItem[] = [
   { id: 'overview', label: '概览', icon: LayoutDashboard, summary: '运行状态、实时速率与应用信息。' },
@@ -40,15 +40,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
   {
     id: 'orchestration',
-    label: '编排',
+    label: '代理组',
     icon: Workflow,
-    summary: '智能组与手动组：按地区、名称筛选节点池，用打分表达式自动选出最优节点。',
+    summary: '机场配置或默认模板提供的代理组，只能查看；自动选择组由 FluxGate 引擎接管。',
   },
   {
     id: 'rules',
     label: '规则',
     icon: ListFilter,
-    summary: '规则集与自定义规则，按顺序匹配，未命中的流量落到默认组。',
+    summary: '在底规则之前插入自定义覆盖规则，目标可以是代理组或具体节点。',
   },
   {
     id: 'connections',

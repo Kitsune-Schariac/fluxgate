@@ -1,5 +1,6 @@
-import { CircleCheck, Pencil, Plus, RotateCw, Search, Trash2, X, type LucideIcon } from 'lucide-react';
+import { Pencil, Plus, RotateCw, Search, Star, Trash2, type LucideIcon } from 'lucide-react';
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -21,19 +22,17 @@ import {
   deleteSubscription,
   editSubscription,
   errorMessage,
-  getOrchestration,
-  onDefaultTemplateApplied,
+  getRouting,
   onSubscriptionsChanged,
   refreshSubscription,
   replaceLocalContent,
-  setRoutingMode,
-  type CompilerSettings,
+  updateCompilerSettings,
   type Node,
+  type Routing,
   type Subscription,
   type SubscriptionPatch,
-  type TemplateSummary,
 } from '../lib/ipc';
-import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PANEL_PRIMARY_BUTTON } from '../lib/styles';
+import { BUTTON, CONTROL, INPUT } from '../lib/styles';
 import {
   expireText,
   formatBytes,
@@ -57,48 +56,30 @@ type DialogState =
 
 const DEFAULT_INTERVAL_MIN = 1440;
 
-
 export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
   const { state, reload } = useSubscriptions();
   const [dialog, setDialog] = useState<DialogState>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [template, setTemplate] = useState<TemplateSummary | null>(null);
-  const [compilerSettings, setCompilerSettings] = useState<CompilerSettings | null>(null);
+  const [routing, setRouting] = useState<Routing | null>(null);
+  const [mainBusy, setMainBusy] = useState(false);
   const now = useNow();
 
-  const reloadCompilerSettings = () => {
-    getOrchestration()
-      .then((model) => {
-        setCompilerSettings(model.settings);
+  // 主订阅是谁由后端的回退规则决定（指定的订阅停用或删除后落到 id 最小的启用订阅），
+  // 所以读 source.subscriptionId，而不是设置里可能已经失效的 id
+  const reloadRouting = useCallback(() => {
+    getRouting()
+      .then((next) => {
+        setRouting(next);
       })
       .catch(() => undefined);
-  };
-
-  // 第一次添加订阅时后端会自动生成默认编排。那是在别的页面才看得到的变化，这里说一声生成了什么、去哪里改
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    onDefaultTemplateApplied((summary) => {
-      if (!cancelled) setTemplate(summary);
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlisten = fn;
-      })
-      // 订阅不上只是少一条提示，不影响订阅页本身
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
   }, []);
 
   useEffect(() => {
-    reloadCompilerSettings();
+    reloadRouting();
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     onSubscriptionsChanged(() => {
-      if (!cancelled) reloadCompilerSettings();
+      if (!cancelled) reloadRouting();
     })
       .then((fn) => {
         if (cancelled) fn();
@@ -109,7 +90,7 @@ export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [reloadRouting]);
 
   const closeDialog = () => {
     setDialog(null);
@@ -117,7 +98,7 @@ export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
   const finishDialog = () => {
     setDialog(null);
     reload();
-    reloadCompilerSettings();
+    reloadRouting();
   };
 
   const refresh = (id: number) => {
@@ -136,37 +117,7 @@ export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
   return (
     <>
       <PageHeader title="订阅" summary={summary} />
-      {template !== null && (
-        <div
-          role="status"
-          className="mb-4 flex items-start gap-2 rounded-lg border border-accent/40 bg-accent-soft px-4 py-2.5 text-sm"
-        >
-          <CircleCheck aria-hidden size={16} className="mt-0.5 shrink-0 text-accent" />
-          <p className="min-w-0 flex-1">
-            已生成默认编排：{template.groups} 个组、{template.rules} 条规则。国内直连，国外走「节点选择」，可以在编排页和规则页调整。
-          </p>
-          <button
-            type="button"
-            aria-label="关闭提示"
-            className={ICON_BUTTON}
-            onClick={() => {
-              setTemplate(null);
-            }}
-          >
-            <X aria-hidden size={15} />
-          </button>
-        </div>
-      )}
       <div className="flex flex-col gap-4">
-        {state.status === 'ready' && compilerSettings !== null && (
-          <RoutingSourcePanel
-            subscriptions={state.subscriptions}
-            settings={compilerSettings}
-            onChanged={(next) => {
-              setCompilerSettings(next);
-            }}
-          />
-        )}
         <Panel
           title="订阅"
           actions={
@@ -193,6 +144,12 @@ export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
               还没有订阅。点击右上角「添加订阅」，导入订阅链接或直接粘贴分享链接。
             </p>
           )}
+          {state.status === 'ready' && state.subscriptions.length > 1 && (
+            <p className="mb-3 text-xs text-fg-muted">
+              主订阅决定代理组和规则的来源。停用或删除主订阅后，自动改用 id
+              最小的启用订阅；主订阅没有完整配置时按默认模板生成。
+            </p>
+          )}
           {state.status === 'ready' && state.subscriptions.length > 0 && (
             <ul className="flex flex-col divide-y divide-line">
               {state.subscriptions.map((sub) => (
@@ -200,6 +157,23 @@ export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
                   key={sub.id}
                   sub={sub}
                   now={now}
+                  isMain={state.subscriptions.length > 1 && routing?.source.subscriptionId === sub.id}
+                  showMain={state.subscriptions.length > 1 && routing !== null}
+                  mainBusy={mainBusy}
+                  onSetMain={() => {
+                    if (routing === null) return;
+                    setActionError(null);
+                    setMainBusy(true);
+                    updateCompilerSettings({ ...routing.settings, mainSubscriptionId: sub.id })
+                      .then(() => {
+                        setMainBusy(false);
+                        reloadRouting();
+                      })
+                      .catch((e: unknown) => {
+                        setMainBusy(false);
+                        setActionError(errorMessage(e));
+                      });
+                  }}
                   onRefresh={() => {
                     refresh(sub.id);
                   }}
@@ -253,127 +227,13 @@ function useNow(): number {
   return now;
 }
 
-function RoutingSourcePanel({
-  subscriptions,
-  settings,
-  onChanged,
-}: {
-  subscriptions: Subscription[];
-  settings: CompilerSettings;
-  onChanged: (settings: CompilerSettings) => void;
-}) {
-  const sources = subscriptions.filter((sub) => sub.hasConfig);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const effectiveSelectedId =
-    selectedId !== null && sources.some((sub) => sub.id === selectedId)
-      ? selectedId
-      : settings.managedSubscriptionId ?? sources[0]?.id ?? null;
-
-  if (sources.length === 0) return null;
-
-  const managedName = sources.find((sub) => sub.id === settings.managedSubscriptionId)?.name;
-  const switchMode = (mode: 'managed' | 'custom') => {
-    setBusy(true);
-    setError(null);
-    setRoutingMode(mode, mode === 'managed' ? effectiveSelectedId : null)
-      .then((next) => {
-        onChanged(next);
-      })
-      .catch((reason: unknown) => {
-        setError(errorMessage(reason));
-      })
-      .finally(() => {
-        setBusy(false);
-      });
-  };
-
-  return (
-    <Panel title="配置来源">
-      <div className="flex flex-col gap-3">
-        {settings.routingMode === 'managed' && managedName !== undefined ? (
-          <p className="text-sm text-fg-muted">
-            当前使用「{managedName}」提供的规则、规则集和代理组，导入后可以直接使用。
-          </p>
-        ) : (
-          <p className="text-sm text-fg-muted">
-            当前由 FluxGate 生成规则和编排；机场完整配置仍保存在订阅里，可以随时切回。
-          </p>
-        )}
-        {sources.length > 1 && (
-          <label className="flex flex-col gap-1 text-sm">
-            <span>机场主配置</span>
-            <select
-              className={CONTROL}
-              aria-label="机场主配置"
-              value={effectiveSelectedId === null ? '' : String(effectiveSelectedId)}
-              disabled={busy}
-              onChange={(event) => {
-                setSelectedId(Number(event.target.value));
-              }}
-            >
-              {sources.map((sub) => (
-                <option key={sub.id} value={sub.id}>
-                  {sub.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          {settings.routingMode === 'managed' ? (
-            <>
-              <button
-                type="button"
-                className={BUTTON}
-                disabled={busy}
-                onClick={() => {
-                  switchMode('custom');
-                }}
-              >
-                改用 FluxGate 自定义规则
-              </button>
-              {sources.length > 1 && effectiveSelectedId !== settings.managedSubscriptionId && (
-                <button
-                  type="button"
-                  className={BUTTON}
-                  disabled={busy}
-                  onClick={() => {
-                    switchMode('managed');
-                  }}
-                >
-                  使用选中的机场配置
-                </button>
-              )}
-            </>
-          ) : (
-            <button
-              type="button"
-              className={PANEL_PRIMARY_BUTTON}
-              disabled={busy || effectiveSelectedId === null}
-              onClick={() => {
-                switchMode('managed');
-              }}
-            >
-              使用机场规则
-            </button>
-          )}
-          {busy && <span className="text-xs text-fg-muted">正在切换…</span>}
-        </div>
-        {error !== null && (
-          <p role="alert" className="text-xs text-danger">
-            {error}
-          </p>
-        )}
-      </div>
-    </Panel>
-  );
-}
-
 function SubscriptionRow({
   sub,
   now,
+  isMain,
+  showMain,
+  mainBusy,
+  onSetMain,
   onRefresh,
   onToggle,
   onEdit,
@@ -381,6 +241,10 @@ function SubscriptionRow({
 }: {
   sub: Subscription;
   now: number;
+  isMain: boolean;
+  showMain: boolean;
+  mainBusy: boolean;
+  onSetMain: () => void;
   onRefresh: () => void;
   onToggle: (enabled: boolean) => void;
   onEdit: () => void;
@@ -409,6 +273,12 @@ function SubscriptionRow({
               <Badge>本地</Badge>
             ) : (
               <span className="truncate text-xs text-fg-muted">{hostOf(sub.url ?? '')}</span>
+            )}
+            {isMain && (
+              <Badge>
+                <Star aria-hidden size={11} className="mr-1 inline" />
+                主订阅
+              </Badge>
             )}
             {!sub.enabled && <Badge>已停用</Badge>}
           </p>
@@ -472,6 +342,15 @@ function SubscriptionRow({
         <p role="alert" className="mt-2 text-xs text-danger">
           最近一次更新失败：{sub.lastError}（已保留上次的节点）
         </p>
+      )}
+
+      {showMain && !isMain && (
+        <div className="mt-2">
+          <button type="button" className={BUTTON} disabled={mainBusy} onClick={onSetMain}>
+            <Star aria-hidden size={15} />
+            设为主订阅
+          </button>
+        </div>
       )}
     </li>
   );
