@@ -449,6 +449,7 @@ impl EngineManager {
             nodes: &nodes,
             select: &plan.select,
             last_switch_at,
+            failover_only: plan.failover_only,
         });
 
         let (to, reason) = match decision {

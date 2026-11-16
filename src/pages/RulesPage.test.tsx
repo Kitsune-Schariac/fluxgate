@@ -69,8 +69,10 @@ const routing: Routing = {
       members: [{ name: '日本 01', kind: 'node' }],
       dynamic: false,
       takenOver: false,
+      smartId: null,
     },
   ],
+  smartGroups: [],
   providers,
   baseRules: [
     'DOMAIN-SUFFIX,google.com,代理',
@@ -202,6 +204,42 @@ describe('RulesPage', () => {
       ruleType: 'DOMAIN-SUFFIX',
       payload: 'example.com',
       target: { kind: 'node', id: 1, name: '日本 01' },
+      noResolve: false,
+      enabled: true,
+    });
+  });
+
+  it('offers smart groups as targets and saves them by id', async () => {
+    const user = userEvent.setup();
+    vi.mocked(getRouting).mockResolvedValue({
+      ...routing,
+      groups: [
+        ...routing.groups,
+        {
+          name: '美国稳定',
+          type: 'select',
+          members: [{ name: '日本 01', kind: 'node' }],
+          dynamic: false,
+          takenOver: true,
+          smartId: 7,
+        },
+      ],
+    });
+    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+    await user.click(await screen.findByRole('button', { name: '新增规则' }));
+    const dialog = screen.getByRole('dialog', { name: '新增规则' });
+    await user.type(within(dialog).getByLabelText('匹配内容'), 'openai.com');
+    // 智能组单独成区，不混在底的代理组里
+    const smart = within(dialog).getByRole('group', { name: '智能组' });
+    expect(within(within(dialog).getByRole('group', { name: '代理组' })).queryByText('美国稳定')).toBeNull();
+    await user.click(within(smart).getByRole('option', { name: '美国稳定' }));
+    await user.click(within(dialog).getByRole('button', { name: '保存' }));
+
+    expect(vi.mocked(createRule)).toHaveBeenCalledWith({
+      ruleType: 'DOMAIN-SUFFIX',
+      payload: 'openai.com',
+      target: { kind: 'smart', id: 7, name: '美国稳定' },
       noResolve: false,
       enabled: true,
     });

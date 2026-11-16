@@ -66,6 +66,8 @@ export function targetLabel(target: Target): string {
       return target.name;
     case 'node':
       return target.name;
+    case 'smart':
+      return target.name;
   }
 }
 
@@ -80,6 +82,8 @@ export function targetKey(target: Target): string {
       return `group:${target.name}`;
     case 'node':
       return `node:${String(target.id)}`;
+    case 'smart':
+      return `smart:${String(target.id)}`;
   }
 }
 

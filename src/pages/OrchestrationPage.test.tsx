@@ -3,15 +3,21 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createSmartGroup,
+  deleteSmartGroup,
   getCompileStatus,
   getGroupSelections,
   getRouting,
   getSmartGroupStatus,
   listNodes,
+  listSubscriptions,
   selectGroupMember,
+  updateSmartGroup,
   type CompileStatus,
   type Node,
   type Routing,
+  type SmartGroupView,
+  type Subscription,
 } from '../lib/ipc';
 import { OrchestrationPage } from './OrchestrationPage';
 
@@ -34,6 +40,7 @@ const routing: Routing = {
       ],
       dynamic: false,
       takenOver: false,
+      smartId: null,
     },
     {
       name: '自动选择',
@@ -44,6 +51,7 @@ const routing: Routing = {
       ],
       dynamic: false,
       takenOver: true,
+      smartId: null,
     },
     {
       name: '落地',
@@ -51,9 +59,11 @@ const routing: Routing = {
       members: [{ name: '日本 东京 01', kind: 'node' }],
       dynamic: false,
       takenOver: false,
+      smartId: null,
     },
-    { name: '动态组', type: 'url-test', members: [], dynamic: true, takenOver: false },
+    { name: '动态组', type: 'url-test', members: [], dynamic: true, takenOver: false, smartId: null },
   ],
+  smartGroups: [],
   providers: [],
   baseRules: ['MATCH,节点选择'],
   overrideRules: [],
@@ -74,13 +84,82 @@ const routing: Routing = {
   },
 };
 
+/** 两个进了配置的智能组（一个有节点、一个池为空）和一个因重名没进配置的 */
+const usPool: SmartGroupView = {
+  id: 7,
+  name: '美国稳定',
+  pool: { kind: 'region', code: 'JP' },
+  probeUrl: 'https://ai.example/probe',
+  failoverOnly: true,
+  poolSize: 1,
+  inConfig: true,
+  issue: null,
+};
+const emptyPool: SmartGroupView = {
+  id: 8,
+  name: '手选',
+  pool: { kind: 'nodes', nodes: [{ id: 99, name: '已经不在的节点' }] },
+  probeUrl: null,
+  failoverOnly: false,
+  poolSize: 0,
+  inConfig: true,
+  issue: '智能组「手选」的节点池是空的，走它的流量会被拦截',
+};
+const clashing: SmartGroupView = {
+  id: 9,
+  name: '落地',
+  pool: { kind: 'region', code: 'SG' },
+  probeUrl: null,
+  failoverOnly: false,
+  poolSize: 0,
+  inConfig: false,
+  issue: '智能组「落地」与底里的代理组重名，没有加入配置',
+};
+const withSmart: Routing = {
+  ...routing,
+  groups: [
+    ...routing.groups,
+    {
+      name: '美国稳定',
+      type: 'select',
+      members: [{ name: '日本 东京 01', kind: 'node' }],
+      dynamic: false,
+      takenOver: true,
+      smartId: 7,
+    },
+    {
+      name: '手选',
+      type: 'select',
+      members: [{ name: 'REJECT', kind: 'builtin' }],
+      dynamic: false,
+      takenOver: false,
+      smartId: 8,
+    },
+  ],
+  smartGroups: [usPool, emptyPool, clashing],
+  overrideRules: [
+    {
+      id: 1,
+      ruleType: 'DOMAIN',
+      payload: 'openai.com',
+      target: { kind: 'smart', id: 7, name: '美国稳定' },
+      noResolve: false,
+      enabled: true,
+      invalid: null,
+    },
+  ],
+};
+
 const okStatus: CompileStatus = { state: 'ok', issues: [], warnings: [], appliedAt: 1, pending: false };
 
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
   getRouting: vi.fn(),
   listNodes: vi.fn(),
-  listSubscriptions: vi.fn(() => Promise.resolve([])),
+  listSubscriptions: vi.fn(),
+  createSmartGroup: vi.fn(),
+  updateSmartGroup: vi.fn(),
+  deleteSmartGroup: vi.fn(() => Promise.resolve()),
   onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
   getCompileStatus: vi.fn(),
   onCompileStatus: vi.fn(() => Promise.resolve(() => undefined)),
@@ -97,6 +176,11 @@ describe('OrchestrationPage', () => {
   beforeEach(() => {
     vi.mocked(getRouting).mockResolvedValue(routing);
     vi.mocked(listNodes).mockResolvedValue(nodes);
+    // 节点只留启用订阅的：智能组的对话框要从它们里面选
+    vi.mocked(listSubscriptions).mockResolvedValue([{ id: 1, enabled: true } as Subscription]);
+    vi.mocked(createSmartGroup).mockReset();
+    vi.mocked(updateSmartGroup).mockReset();
+    vi.mocked(deleteSmartGroup).mockClear();
     vi.mocked(getCompileStatus).mockResolvedValue(okStatus);
     vi.mocked(getGroupSelections).mockResolvedValue({
       节点选择: '日本 东京 01',
@@ -108,7 +192,7 @@ describe('OrchestrationPage', () => {
   });
 
   it('shows where the base comes from and marks taken-over groups', async () => {
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
 
     expect(await screen.findByText(/底来自机场「机场A」/)).toBeTruthy();
     const list = screen.getByRole('list', { name: '代理组列表' });
@@ -118,7 +202,7 @@ describe('OrchestrationPage', () => {
 
   it('switches the member of a select group', async () => {
     const user = userEvent.setup();
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
 
     await user.click(await screen.findByRole('button', { name: /节点选择/ }));
     const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
@@ -133,7 +217,7 @@ describe('OrchestrationPage', () => {
   it('shows why switching failed instead of changing the selection', async () => {
     const user = userEvent.setup();
     vi.mocked(selectGroupMember).mockRejectedValue('内核未运行，无法切换');
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
 
     await user.click(await screen.findByRole('button', { name: /节点选择/ }));
     const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
@@ -144,7 +228,7 @@ describe('OrchestrationPage', () => {
 
   it('shows members read-only for groups the engine does not manage', async () => {
     const user = userEvent.setup();
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
 
     await user.click(await screen.findByRole('button', { name: /落地/ }));
     const members = await screen.findByRole('list', { name: '落地 的成员' });
@@ -155,7 +239,7 @@ describe('OrchestrationPage', () => {
 
   it('reuses the smart runtime panel for taken-over groups', async () => {
     const user = userEvent.setup();
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
 
     await user.click(await screen.findByRole('button', { name: /自动选择/ }));
     expect(screen.getByText('由 FluxGate 引擎接管')).toBeTruthy();
@@ -165,7 +249,7 @@ describe('OrchestrationPage', () => {
 
   it('explains groups whose members are expanded by the kernel', async () => {
     const user = userEvent.setup();
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
 
     await user.click(await screen.findByRole('button', { name: /动态组/ }));
     expect(screen.getByText(/成员由内核按 use \/ include-all\* 动态展开/)).toBeTruthy();
@@ -175,7 +259,7 @@ describe('OrchestrationPage', () => {
   it('does not offer switching before the config reached the kernel', async () => {
     const user = userEvent.setup();
     vi.mocked(getGroupSelections).mockResolvedValue({});
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
 
     await user.click(await screen.findByRole('button', { name: /节点选择/ }));
     expect(await screen.findByText('内核未运行，或配置还没有下发，暂时不能切换。')).toBeTruthy();
@@ -187,7 +271,7 @@ describe('OrchestrationPage', () => {
       ...routing,
       source: { kind: 'template', subscriptionId: 1, subscriptionName: '机场A' },
     });
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
     expect(await screen.findByText(/底由默认模板生成/)).toBeTruthy();
   });
 
@@ -198,14 +282,179 @@ describe('OrchestrationPage', () => {
       groups: [],
       baseRules: [],
     });
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
     expect(await screen.findByText(/还没有启用任何订阅/)).toBeTruthy();
     expect(screen.getByText('当前配置里没有代理组。')).toBeTruthy();
   });
 
+  describe('smart groups', () => {
+    it('creates a region pool and rereads the routing', async () => {
+      const user = userEvent.setup();
+      vi.mocked(createSmartGroup).mockResolvedValue({ ...usPool });
+      render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+      await user.click(await screen.findByRole('button', { name: '新建智能组' }));
+      const dialog = screen.getByRole('dialog', { name: '新建智能组' });
+      await user.type(within(dialog).getByLabelText('名称'), '日本稳定');
+      // 地区选项来自当前节点，带节点数
+      const region = within(dialog).getByRole('combobox', { name: '地区' });
+      expect(within(region).getByRole('option', { name: '日本（1 个节点）' })).toBeTruthy();
+      await user.selectOptions(region, 'JP');
+      await user.click(within(dialog).getByRole('switch', { name: '只在故障时切换' }));
+      await user.click(within(dialog).getByRole('button', { name: '保存' }));
+
+      expect(vi.mocked(createSmartGroup)).toHaveBeenCalledWith({
+        name: '日本稳定',
+        pool: { kind: 'region', code: 'JP' },
+        probeUrl: null,
+        failoverOnly: true,
+      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(vi.mocked(getRouting)).toHaveBeenCalledTimes(2);
+    });
+
+    it('creates a hand-picked pool and keeps the dialog open on a backend error', async () => {
+      const user = userEvent.setup();
+      vi.mocked(createSmartGroup).mockRejectedValue('已经有一个叫「手选」的智能组');
+      render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+      await user.click(await screen.findByRole('button', { name: '新建智能组' }));
+      const dialog = screen.getByRole('dialog', { name: '新建智能组' });
+      await user.type(within(dialog).getByLabelText('名称'), '手选');
+      await user.click(within(dialog).getByRole('radio', { name: '手选节点' }));
+      await user.type(within(dialog).getByRole('searchbox', { name: '搜索节点' }), '新加坡');
+      expect(within(dialog).queryByRole('checkbox', { name: '日本 东京 01' })).toBeNull();
+      await user.click(within(dialog).getByRole('checkbox', { name: '新加坡 01' }));
+      expect(within(dialog).getByText(/已选 1 个节点/)).toBeTruthy();
+      await user.type(within(dialog).getByLabelText(/探测地址/), 'https://ai.example/probe');
+      await user.click(within(dialog).getByRole('button', { name: '保存' }));
+
+      expect(vi.mocked(createSmartGroup)).toHaveBeenCalledWith({
+        name: '手选',
+        pool: { kind: 'nodes', nodes: [{ id: 2, name: '新加坡 01' }] },
+        probeUrl: 'https://ai.example/probe',
+        failoverOnly: false,
+      });
+      expect((await within(dialog).findByRole('alert')).textContent).toContain('已经有一个叫「手选」的智能组');
+      expect(screen.getByRole('dialog', { name: '新建智能组' })).toBeTruthy();
+    });
+
+    it('shows the definition and runtime of a smart group, without manual switching', async () => {
+      const user = userEvent.setup();
+      vi.mocked(getRouting).mockResolvedValue(withSmart);
+      vi.mocked(getGroupSelections).mockResolvedValue({ 美国稳定: '日本 东京 01' });
+      render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+      const list = await screen.findByRole('list', { name: '代理组列表' });
+      expect(within(list).getByText('智能组 · 1 个节点')).toBeTruthy();
+      await user.click(within(list).getByRole('button', { name: /美国稳定/ }));
+
+      expect(screen.getByRole('heading', { name: '智能组「美国稳定」' })).toBeTruthy();
+      expect(screen.getByText('日本的全部节点，当前可用 1 个')).toBeTruthy();
+      expect(screen.getByText('https://ai.example/probe')).toBeTruthy();
+      expect(screen.getByText('只在当前节点故障时切换')).toBeTruthy();
+      expect(screen.getByText('由 FluxGate 引擎选节点')).toBeTruthy();
+      expect(screen.queryByRole('radiogroup')).toBeNull();
+      expect(await screen.findByRole('heading', { name: '运行状态' })).toBeTruthy();
+      expect(vi.mocked(getSmartGroupStatus)).toHaveBeenCalledWith('美国稳定');
+    });
+
+    it('edits a smart group and warns that renaming drops selections', async () => {
+      const user = userEvent.setup();
+      vi.mocked(getRouting).mockResolvedValue(withSmart);
+      vi.mocked(updateSmartGroup).mockResolvedValue({ ...usPool, name: '日本稳定' });
+      render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+      await user.click(await screen.findByRole('button', { name: /美国稳定/ }));
+      await user.click(screen.getByRole('button', { name: '编辑' }));
+      const dialog = screen.getByRole('dialog', { name: '编辑智能组' });
+      const name = within(dialog).getByLabelText(/名称/);
+      expect(within(dialog).queryByText(/需要重新选一次/)).toBeNull();
+      await user.clear(name);
+      await user.type(name, '日本稳定');
+      expect(within(dialog).getByText(/需要重新选一次/)).toBeTruthy();
+      await user.click(within(dialog).getByRole('button', { name: '保存' }));
+
+      expect(vi.mocked(updateSmartGroup)).toHaveBeenCalledWith(7, {
+        name: '日本稳定',
+        pool: { kind: 'region', code: 'JP' },
+        probeUrl: 'https://ai.example/probe',
+        failoverOnly: true,
+      });
+    });
+
+    it('explains an empty pool and does not offer switching to REJECT', async () => {
+      const user = userEvent.setup();
+      vi.mocked(getRouting).mockResolvedValue(withSmart);
+      vi.mocked(getGroupSelections).mockResolvedValue({ 手选: 'REJECT' });
+      render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+      const list = await screen.findByRole('list', { name: '代理组列表' });
+      expect(within(list).getByText('智能组 · 节点池为空')).toBeTruthy();
+      await user.click(within(list).getByRole('button', { name: /手选/ }));
+
+      expect(screen.getByRole('alert').textContent).toContain('节点池是空的，走它的流量会被拦截');
+      expect(screen.queryByRole('radiogroup')).toBeNull();
+      expect(screen.queryByRole('heading', { name: '运行状态' })).toBeNull();
+    });
+
+    it('lists a smart group that clashes with a base group separately and lets it be fixed', async () => {
+      const user = userEvent.setup();
+      vi.mocked(getRouting).mockResolvedValue(withSmart);
+      render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+      const list = await screen.findByRole('list', { name: '代理组列表' });
+      // 底里那个「落地」和撞名的智能组各占一行，互不顶替
+      expect(within(list).getAllByRole('button', { name: /落地/ })).toHaveLength(2);
+      await user.click(within(list).getByRole('button', { name: /落地.*未生效/ }));
+
+      expect(screen.getByRole('alert').textContent).toContain('与底里的代理组重名');
+      expect(screen.getByRole('button', { name: '编辑' })).toBeTruthy();
+      expect(screen.queryByRole('list', { name: '落地 的成员' })).toBeNull();
+    });
+
+    it('selects the smart group an issue points at', async () => {
+      vi.mocked(getRouting).mockResolvedValue(withSmart);
+      render(
+        <OrchestrationPage summary="s" focus={{ kind: 'group', id: 8 }} onLocate={vi.fn()} />,
+      );
+      expect(await screen.findByRole('heading', { name: '智能组「手选」' })).toBeTruthy();
+    });
+
+    it('confirms deletion and says how many rules will break', async () => {
+      const user = userEvent.setup();
+      vi.mocked(getRouting).mockResolvedValue(withSmart);
+      render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+      await user.click(await screen.findByRole('button', { name: /美国稳定/ }));
+      await user.click(screen.getByRole('button', { name: '删除' }));
+      const dialog = screen.getByRole('dialog', { name: '删除智能组' });
+      expect(dialog.textContent).toContain('有 1 条覆盖规则指向它');
+      expect(vi.mocked(deleteSmartGroup)).not.toHaveBeenCalled();
+      await user.click(within(dialog).getByRole('button', { name: '删除' }));
+
+      expect(vi.mocked(deleteSmartGroup)).toHaveBeenCalledWith(7);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    it('still lists smart groups for editing when no subscription is enabled', async () => {
+      vi.mocked(getRouting).mockResolvedValue({
+        ...routing,
+        source: { kind: 'none', subscriptionId: null, subscriptionName: null },
+        groups: [],
+        baseRules: [],
+        smartGroups: [{ ...usPool, inConfig: false }],
+      });
+      render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
+
+      const list = await screen.findByRole('list', { name: '代理组列表' });
+      expect(within(list).getByRole('button', { name: /美国稳定.*未生效/ })).toBeTruthy();
+    });
+  });
+
   it('shows a read error', async () => {
     vi.mocked(getRouting).mockRejectedValue('数据库损坏');
-    render(<OrchestrationPage summary="s" onLocate={vi.fn()} />);
+    render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
     expect((await screen.findByRole('alert')).textContent).toContain('数据库损坏');
   });
 });

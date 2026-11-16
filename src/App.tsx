@@ -67,7 +67,7 @@ function renderPage(item: NavItem, theme: ThemeController, nav: PageNav) {
     case 'subscriptions':
       return <SubscriptionsPage summary={item.summary} />;
     case 'orchestration':
-      return <OrchestrationPage summary={item.summary} onLocate={nav.onLocate} />;
+      return <OrchestrationPage summary={item.summary} {...nav} />;
     case 'rules':
       return <RulesPage summary={item.summary} {...nav} />;
     case 'connections':

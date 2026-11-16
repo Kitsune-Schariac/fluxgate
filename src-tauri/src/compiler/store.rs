@@ -3,10 +3,15 @@
 //! 目标按名称（组）或 id + 名称快照（节点）存，不加外键：目标暂时消失时规则要留着，
 //! 等机场更新把目标带回来自动生效。
 
-use rusqlite::{Connection, Transaction, params};
+use std::collections::HashMap;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::compile::NodeRow;
-use super::model::{CompilerSettings, Rule, RuleInput, RuleType, Target};
+use super::model::{
+    CompilerSettings, Pool, PoolNode, Rule, RuleInput, RuleType, SmartGroup, SmartGroupInput,
+    Target,
+};
 use crate::db;
 use crate::error::{AppError, AppResult};
 
@@ -26,18 +31,24 @@ pub fn save_settings(conn: &Connection, settings: &CompilerSettings) -> AppResul
 
 // ---- 覆盖规则 ----
 
-/// target 的三个列对应 `Target` 的四种形态。direct / reject 没有附加信息，group 只有名称，
-/// node 同时存 id 和名称快照。
-fn target_columns(target: &Target) -> (&'static str, Option<&str>, Option<i64>) {
+/// target 的四个列对应 `Target` 的五种形态。direct / reject 没有附加信息，group 只有名称，
+/// node 和 smart 同时存 id 和名称快照，各用各的 id 列。
+fn target_columns(target: &Target) -> (&'static str, Option<&str>, Option<i64>, Option<i64>) {
     let kind = target.kind();
     match target {
-        Target::Direct | Target::Reject => (kind, None, None),
-        Target::Group { name } => (kind, Some(name), None),
-        Target::Node { id, name } => (kind, Some(name), Some(*id)),
+        Target::Direct | Target::Reject => (kind, None, None, None),
+        Target::Group { name } => (kind, Some(name), None, None),
+        Target::Node { id, name } => (kind, Some(name), Some(*id), None),
+        Target::Smart { id, name } => (kind, Some(name), None, Some(*id)),
     }
 }
 
-fn target_from_row(kind: &str, name: Option<String>, node_id: Option<i64>) -> AppResult<Target> {
+fn target_from_row(
+    kind: &str,
+    name: Option<String>,
+    node_id: Option<i64>,
+    smart_id: Option<i64>,
+) -> AppResult<Target> {
     match kind {
         "direct" => Ok(Target::Direct),
         "reject" => Ok(Target::Reject),
@@ -50,6 +61,12 @@ fn target_from_row(kind: &str, name: Option<String>, node_id: Option<i64>) -> Ap
                 "覆盖规则的节点目标缺少 id 或名称".into(),
             )),
         },
+        "smart" => match (smart_id, name) {
+            (Some(id), Some(name)) => Ok(Target::Smart { id, name }),
+            _ => Err(AppError::Internal(
+                "覆盖规则的智能组目标缺少 id 或名称".into(),
+            )),
+        },
         other => Err(AppError::Internal(format!(
             "未知的覆盖规则目标类型：{other}"
         ))),
@@ -58,7 +75,8 @@ fn target_from_row(kind: &str, name: Option<String>, node_id: Option<i64>) -> Ap
 
 pub fn rules(conn: &Connection) -> AppResult<Vec<Rule>> {
     let mut stmt = conn.prepare(
-        "SELECT id, type, payload, target_kind, target_name, target_node_id, no_resolve, enabled
+        "SELECT id, type, payload, target_kind, target_name, target_node_id, target_smart_id,
+                no_resolve, enabled
          FROM override_rules ORDER BY position, id",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -69,14 +87,24 @@ pub fn rules(conn: &Connection) -> AppResult<Vec<Rule>> {
             row.get::<_, String>(3)?,
             row.get::<_, Option<String>>(4)?,
             row.get::<_, Option<i64>>(5)?,
-            row.get::<_, bool>(6)?,
+            row.get::<_, Option<i64>>(6)?,
             row.get::<_, bool>(7)?,
+            row.get::<_, bool>(8)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, rule_type, payload, target_kind, target_name, target_node_id, no_resolve, enabled) =
-            row?;
+        let (
+            id,
+            rule_type,
+            payload,
+            target_kind,
+            target_name,
+            target_node_id,
+            target_smart_id,
+            no_resolve,
+            enabled,
+        ) = row?;
         let rule_type = RuleType::parse(&rule_type)
             .ok_or_else(|| AppError::Internal(format!("未知的规则类型：{rule_type}")))?;
         out.push(Rule {
@@ -84,7 +112,12 @@ pub fn rules(conn: &Connection) -> AppResult<Vec<Rule>> {
             input: RuleInput {
                 rule_type,
                 payload,
-                target: target_from_row(&target_kind, target_name, target_node_id)?,
+                target: target_from_row(
+                    &target_kind,
+                    target_name,
+                    target_node_id,
+                    target_smart_id,
+                )?,
                 no_resolve,
                 enabled,
             },
@@ -104,11 +137,11 @@ pub fn insert_rule_first(tx: &Transaction<'_>, input: &RuleInput) -> AppResult<i
 }
 
 fn insert_rule_at(tx: &Transaction<'_>, input: &RuleInput, position: &str) -> AppResult<i64> {
-    let (kind, name, node_id) = target_columns(&input.target);
+    let (kind, name, node_id, smart_id) = target_columns(&input.target);
     tx.execute(
         &format!(
-            "INSERT INTO override_rules (position, type, payload, target_kind, target_name, target_node_id, no_resolve, enabled)
-             VALUES ((SELECT {position} FROM override_rules), ?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+            "INSERT INTO override_rules (position, type, payload, target_kind, target_name, target_node_id, target_smart_id, no_resolve, enabled)
+             VALUES ((SELECT {position} FROM override_rules), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
         ),
         params![
             input.rule_type.as_str(),
@@ -116,6 +149,7 @@ fn insert_rule_at(tx: &Transaction<'_>, input: &RuleInput, position: &str) -> Ap
             kind,
             name,
             node_id,
+            smart_id,
             input.no_resolve,
             input.enabled
         ],
@@ -124,11 +158,11 @@ fn insert_rule_at(tx: &Transaction<'_>, input: &RuleInput, position: &str) -> Ap
 }
 
 pub fn update_rule(tx: &Transaction<'_>, id: i64, input: &RuleInput) -> AppResult<()> {
-    let (kind, name, node_id) = target_columns(&input.target);
+    let (kind, name, node_id, smart_id) = target_columns(&input.target);
     let changed = tx.execute(
         "UPDATE override_rules
          SET type = ?2, payload = ?3, target_kind = ?4, target_name = ?5, target_node_id = ?6,
-             no_resolve = ?7, enabled = ?8
+             target_smart_id = ?7, no_resolve = ?8, enabled = ?9
          WHERE id = ?1",
         params![
             id,
@@ -137,6 +171,7 @@ pub fn update_rule(tx: &Transaction<'_>, id: i64, input: &RuleInput) -> AppResul
             kind,
             name,
             node_id,
+            smart_id,
             input.no_resolve,
             input.enabled
         ],
@@ -172,6 +207,173 @@ pub fn move_rule(tx: &Transaction<'_>, id: i64, delta: i64) -> AppResult<()> {
     for (position, id) in ids.iter().enumerate() {
         set.execute(params![id, position as i64])?;
     }
+    Ok(())
+}
+
+// ---- 智能组 ----
+
+/// 全部智能组，按 id 排序；手选节点按选中的先后。
+pub fn smart_groups(conn: &Connection) -> AppResult<Vec<SmartGroup>> {
+    let mut picked: HashMap<i64, Vec<PoolNode>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT group_id, node_id, node_name FROM smart_group_nodes ORDER BY group_id, rowid",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (group_id, id, name) = row?;
+            picked
+                .entry(group_id)
+                .or_default()
+                .push(PoolNode { id, name });
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, name, pool_kind, region, probe_url, failover_only FROM smart_groups ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, bool>(5)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, name, pool_kind, region, probe_url, failover_only) = row?;
+        let pool = match pool_kind.as_str() {
+            "region" => Pool::Region {
+                code: region
+                    .ok_or_else(|| AppError::Internal("按地区的智能组缺少地区代码".into()))?,
+            },
+            "nodes" => Pool::Nodes {
+                nodes: picked.remove(&id).unwrap_or_default(),
+            },
+            other => {
+                return Err(AppError::Internal(format!(
+                    "未知的智能组节点池类型：{other}"
+                )));
+            }
+        };
+        out.push(SmartGroup {
+            id,
+            input: SmartGroupInput {
+                name,
+                pool,
+                probe_url,
+                failover_only,
+            },
+        });
+    }
+    Ok(out)
+}
+
+/// 表上有 UNIQUE 兜底，这里先查一遍是为了给出能看懂的提示，而不是一句「数据库错误」。
+fn ensure_smart_name_free(tx: &Transaction<'_>, name: &str, except: Option<i64>) -> AppResult<()> {
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM smart_groups WHERE name = ?1 AND id IS NOT ?2)",
+        params![name, except],
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Err(invalid(format!("已经有一个叫「{name}」的智能组")));
+    }
+    Ok(())
+}
+
+fn pool_columns(pool: &Pool) -> (&'static str, Option<&str>) {
+    match pool {
+        Pool::Region { code } => ("region", Some(code)),
+        Pool::Nodes { .. } => ("nodes", None),
+    }
+}
+
+fn insert_pool_nodes(tx: &Transaction<'_>, id: i64, pool: &Pool) -> AppResult<()> {
+    let Pool::Nodes { nodes } = pool else {
+        return Ok(());
+    };
+    let mut stmt = tx.prepare(
+        "INSERT INTO smart_group_nodes (group_id, node_id, node_name) VALUES (?1, ?2, ?3)",
+    )?;
+    for node in nodes {
+        stmt.execute(params![id, node.id, node.name])?;
+    }
+    Ok(())
+}
+
+pub fn insert_smart_group(tx: &Transaction<'_>, input: &SmartGroupInput) -> AppResult<i64> {
+    ensure_smart_name_free(tx, &input.name, None)?;
+    let (pool_kind, region) = pool_columns(&input.pool);
+    tx.execute(
+        "INSERT INTO smart_groups (name, pool_kind, region, probe_url, failover_only)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            input.name,
+            pool_kind,
+            region,
+            input.probe_url,
+            input.failover_only
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    insert_pool_nodes(tx, id, &input.pool)?;
+    Ok(id)
+}
+
+/// 整体替换定义。改名时把按组名记的切换记录和规则里的名称快照一起改掉：
+/// 规则本身按 id 引用不会失效，快照只是为了智能组被删后界面还显示得出最后的名字。
+pub fn update_smart_group(tx: &Transaction<'_>, id: i64, input: &SmartGroupInput) -> AppResult<()> {
+    let old_name: Option<String> = tx
+        .query_row("SELECT name FROM smart_groups WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(old_name) = old_name else {
+        return Err(invalid("智能组不存在，可能已被删除"));
+    };
+    ensure_smart_name_free(tx, &input.name, Some(id))?;
+    let (pool_kind, region) = pool_columns(&input.pool);
+    tx.execute(
+        "UPDATE smart_groups
+         SET name = ?2, pool_kind = ?3, region = ?4, probe_url = ?5, failover_only = ?6
+         WHERE id = ?1",
+        params![
+            id,
+            input.name,
+            pool_kind,
+            region,
+            input.probe_url,
+            input.failover_only
+        ],
+    )?;
+    tx.execute("DELETE FROM smart_group_nodes WHERE group_id = ?1", [id])?;
+    insert_pool_nodes(tx, id, &input.pool)?;
+    if old_name != input.name {
+        tx.execute(
+            "UPDATE switch_events SET group_name = ?2 WHERE group_name = ?1",
+            params![old_name, input.name],
+        )?;
+        tx.execute(
+            "UPDATE override_rules SET target_name = ?2
+             WHERE target_kind = 'smart' AND target_smart_id = ?1",
+            params![id, input.name],
+        )?;
+    }
+    Ok(())
+}
+
+/// 指向它的覆盖规则不删：和其他目标一样，等编译期标记「目标不存在」。
+pub fn delete_smart_group(tx: &Transaction<'_>, id: i64) -> AppResult<()> {
+    tx.execute("DELETE FROM smart_groups WHERE id = ?1", [id])?;
     Ok(())
 }
 
@@ -263,6 +465,10 @@ mod tests {
                 id: 12,
                 name: "香港 01".into(),
             },
+            Target::Smart {
+                id: 3,
+                name: "美国稳定".into(),
+            },
         ];
         for target in targets {
             let input = RuleInput {
@@ -292,16 +498,21 @@ mod tests {
     fn unknown_target_kind_is_an_internal_error() {
         // 表上有 CHECK 约束，只有手改库才会出现未知取值；读到它不能 panic
         assert!(matches!(
-            target_from_row("nowhere", None, None),
+            target_from_row("nowhere", None, None, None),
             Err(AppError::Internal(message)) if message.contains("nowhere")
         ));
         assert!(matches!(
-            target_from_row("group", None, None),
+            target_from_row("group", None, None, None),
             Err(AppError::Internal(message)) if message.contains("目标组")
         ));
         assert!(matches!(
-            target_from_row("node", Some("x".into()), None),
+            target_from_row("node", Some("x".into()), None, None),
             Err(AppError::Internal(message)) if message.contains("节点目标")
+        ));
+        // 节点 id 列不能冒充智能组 id
+        assert!(matches!(
+            target_from_row("smart", Some("x".into()), Some(1), None),
+            Err(AppError::Internal(message)) if message.contains("智能组目标")
         ));
     }
 
@@ -401,6 +612,164 @@ mod tests {
         assert!(with_tx(&c, |tx| update_rule(tx, 999, &rule(Target::Direct))).is_err());
         with_tx(&c, |tx| delete_rule(tx, id)).expect("delete");
         assert!(rules(&c).expect("rules").is_empty());
+    }
+
+    fn smart(name: &str, pool: Pool) -> SmartGroupInput {
+        SmartGroupInput {
+            name: name.into(),
+            pool,
+            probe_url: None,
+            failover_only: false,
+        }
+    }
+
+    fn picked(nodes: &[(i64, &str)]) -> Pool {
+        Pool::Nodes {
+            nodes: nodes
+                .iter()
+                .map(|(id, name)| PoolNode {
+                    id: *id,
+                    name: (*name).into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn smart_groups_round_trip_both_pool_kinds() {
+        let c = conn();
+        let region = SmartGroupInput {
+            probe_url: Some("https://example.com/204".into()),
+            failover_only: true,
+            ..smart("美国稳定", Pool::Region { code: "US".into() })
+        };
+        // 手选节点保持选中的先后，不按 id 排
+        let nodes = smart("手选", picked(&[(9, "日本 01"), (4, "香港 01")]));
+        let a = with_tx(&c, |tx| insert_smart_group(tx, &region)).expect("region");
+        let b = with_tx(&c, |tx| insert_smart_group(tx, &nodes)).expect("nodes");
+        assert_eq!(
+            smart_groups(&c).expect("list"),
+            [
+                SmartGroup {
+                    id: a,
+                    input: region
+                },
+                SmartGroup {
+                    id: b,
+                    input: nodes
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn smart_group_names_are_unique_with_a_readable_error() {
+        let c = conn();
+        let region = || Pool::Region { code: "US".into() };
+        let a = with_tx(&c, |tx| insert_smart_group(tx, &smart("甲", region()))).expect("a");
+        let b = with_tx(&c, |tx| insert_smart_group(tx, &smart("乙", region()))).expect("b");
+        let err = with_tx(&c, |tx| insert_smart_group(tx, &smart("甲", region())))
+            .expect_err("duplicate insert");
+        assert!(
+            matches!(&err, AppError::Compiler(m) if m.contains("已经有一个叫「甲」的智能组")),
+            "{err}"
+        );
+        assert!(with_tx(&c, |tx| update_smart_group(tx, b, &smart("甲", region()))).is_err());
+        // 不改名的保存不能被自己的名字挡住
+        with_tx(&c, |tx| update_smart_group(tx, a, &smart("甲", region()))).expect("same name");
+        assert!(with_tx(&c, |tx| update_smart_group(tx, 999, &smart("丙", region()))).is_err());
+    }
+
+    #[test]
+    fn updating_smart_group_replaces_pool_and_rename_follows_history() {
+        let c = conn();
+        let id = with_tx(&c, |tx| {
+            insert_smart_group(
+                tx,
+                &smart("旧名", picked(&[(4, "香港 01"), (9, "日本 01")])),
+            )
+        })
+        .expect("insert");
+        let rule_id = with_tx(&c, |tx| {
+            insert_rule(
+                tx,
+                &rule(Target::Smart {
+                    id,
+                    name: "旧名".into(),
+                }),
+            )
+        })
+        .expect("rule");
+        c.execute_batch(
+            "INSERT INTO switch_events (group_name, switched_at, to_node, reason, snapshot) VALUES
+                 ('旧名', 1, 'a', 'initial', '{}'), ('别的组', 2, 'b', 'initial', '{}');",
+        )
+        .expect("events");
+
+        let next = smart("新名", picked(&[(9, "日本 01")]));
+        with_tx(&c, |tx| update_smart_group(tx, id, &next)).expect("update");
+
+        assert_eq!(
+            smart_groups(&c).expect("list"),
+            [SmartGroup { id, input: next }]
+        );
+        let events: Vec<String> = c
+            .prepare("SELECT group_name FROM switch_events ORDER BY switched_at")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(events, ["新名", "别的组"], "切换记录跟着改名走");
+        let saved = rules(&c).expect("rules");
+        assert_eq!(
+            saved
+                .iter()
+                .find(|r| r.id == rule_id)
+                .expect("rule")
+                .input
+                .target,
+            Target::Smart {
+                id,
+                name: "新名".into()
+            }
+        );
+
+        // 改成按地区后，手选节点要清掉
+        with_tx(&c, |tx| {
+            update_smart_group(tx, id, &smart("新名", Pool::Region { code: "JP".into() }))
+        })
+        .expect("to region");
+        let left: i64 = c
+            .query_row("SELECT count(*) FROM smart_group_nodes", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn deleting_smart_group_keeps_rules_pointing_at_it() {
+        let c = conn();
+        let id = with_tx(&c, |tx| {
+            insert_smart_group(tx, &smart("手选", picked(&[(4, "香港 01")])))
+        })
+        .expect("insert");
+        with_tx(&c, |tx| {
+            insert_rule(
+                tx,
+                &rule(Target::Smart {
+                    id,
+                    name: "手选".into(),
+                }),
+            )
+        })
+        .expect("rule");
+        with_tx(&c, |tx| delete_smart_group(tx, id)).expect("delete");
+        assert!(smart_groups(&c).expect("list").is_empty());
+        let left: i64 = c
+            .query_row("SELECT count(*) FROM smart_group_nodes", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(left, 0, "手选节点随智能组级联删除");
+        assert_eq!(rules(&c).expect("rules").len(), 1);
     }
 
     #[test]

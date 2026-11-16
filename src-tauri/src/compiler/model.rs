@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize};
 
 use super::score;
 
+/// 内核内置出站与全局出口：代理组（包括智能组）不能与它们重名。
+pub const RESERVED_NAMES: &[&str] = &[
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "COMPATIBLE",
+    "GLOBAL",
+];
+
 /// 名称正则编译后的大小上限，防止病态正则吃掉内存。
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
@@ -19,8 +29,19 @@ const REGEX_SIZE_LIMIT: usize = 1 << 20;
 pub enum Target {
     Direct,
     Reject,
-    Group { name: String },
-    Node { id: i64, name: String },
+    Group {
+        name: String,
+    },
+    Node {
+        id: i64,
+        name: String,
+    },
+    /// 智能组按 id 引用：它和底的组共用命名空间，按名字引用的话，智能组因撞名没进配置时
+    /// 规则会静默指向底里那个同名组。`name` 只是快照，智能组被删后界面还能显示原来指向谁。
+    Smart {
+        id: i64,
+        name: String,
+    },
 }
 
 impl Target {
@@ -31,6 +52,7 @@ impl Target {
             Target::Reject => "reject",
             Target::Group { .. } => "group",
             Target::Node { .. } => "node",
+            Target::Smart { .. } => "smart",
         }
     }
 }
@@ -131,6 +153,47 @@ pub struct Rule {
     pub id: i64,
     #[serde(flatten)]
     pub input: RuleInput,
+}
+
+/// 手选池里的一个节点。和覆盖规则的节点目标一样存 id + 名称快照，节点换了 id 还能按名称找回。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolNode {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Pool {
+    /// 全部启用订阅里该地区的节点，每次编译重算
+    Region {
+        code: String,
+    },
+    Nodes {
+        nodes: Vec<PoolNode>,
+    },
+}
+
+/// 智能组：用户圈的一个节点池，由切换引擎在池内选优（本任务 design.md §2、§4）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartGroupInput {
+    pub name: String,
+    pub pool: Pool,
+    /// None = 用全局测速地址
+    #[serde(default)]
+    pub probe_url: Option<String>,
+    /// 只在当前节点故障或不可用时切换，不因为别的节点分数更好而换
+    #[serde(default)]
+    pub failover_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartGroup {
+    pub id: i64,
+    #[serde(flatten)]
+    pub input: SmartGroupInput,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,6 +397,12 @@ fn validate_target(target: &Target) -> Result<(), String> {
             }
             check_target_name(name, "节点")
         }
+        Target::Smart { id, name } => {
+            if *id <= 0 {
+                return Err("智能组目标缺少有效的 id".into());
+            }
+            check_target_name(name, "智能组")
+        }
     }
 }
 
@@ -345,6 +414,53 @@ fn check_target_name(name: &str, what: &str) -> Result<(), String> {
         return Err(format!("{what}目标的名称不能包含逗号或控制字符"));
     }
     Ok(())
+}
+
+/// 智能组的字段级校验，返回规范化后的副本（名称、地区、探测地址去空白，手选节点去重）。
+/// 是否与当前底里的组或节点重名要看底，由调用方另行检查。
+pub fn validate_smart_group(input: &SmartGroupInput) -> Result<SmartGroupInput, String> {
+    let name = input.name.trim().to_owned();
+    check_target_name(&name, "智能组")?;
+    if RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(&name)) {
+        return Err(format!("「{name}」是内核保留的名称，换一个名字"));
+    }
+    let pool = match &input.pool {
+        Pool::Region { code } => {
+            let code = code.trim().to_owned();
+            if code.is_empty() {
+                return Err("请选择一个地区".into());
+            }
+            Pool::Region { code }
+        }
+        Pool::Nodes { nodes } => {
+            let mut picked: Vec<PoolNode> = Vec::with_capacity(nodes.len());
+            for node in nodes {
+                if node.id <= 0 || node.name.trim().is_empty() {
+                    return Err("手选的节点缺少有效的 id 或名称".into());
+                }
+                if !picked.iter().any(|p| p.id == node.id) {
+                    picked.push(node.clone());
+                }
+            }
+            if picked.is_empty() {
+                return Err("至少选择一个节点".into());
+            }
+            Pool::Nodes { nodes: picked }
+        }
+    };
+    let probe_url = match input.probe_url.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(url) => {
+            validate_http_url(url, "探测地址")?;
+            Some(url.to_owned())
+        }
+    };
+    Ok(SmartGroupInput {
+        name,
+        pool,
+        probe_url,
+        failover_only: input.failover_only,
+    })
 }
 
 fn validate_cidr(s: &str, want_v6: Option<bool>) -> Result<(), String> {
@@ -446,6 +562,13 @@ mod tests {
                 "{json}"
             );
         }
+        let smart = Target::Smart {
+            id: 3,
+            name: "美国稳定".into(),
+        };
+        let json = r#"{"kind":"smart","id":3,"name":"美国稳定"}"#;
+        assert_eq!(serde_json::to_string(&smart).expect("ser"), json);
+        assert_eq!(serde_json::from_str::<Target>(json).expect("de"), smart);
         assert!(serde_json::from_str::<Target>(r#"{"kind":"nowhere"}"#).is_err());
     }
 
@@ -466,6 +589,127 @@ mod tests {
             name: "香港 01".into(),
         };
         validate_rule(&r).expect("valid node target");
+        r.target = Target::Smart {
+            id: 0,
+            name: "x".into(),
+        };
+        assert!(validate_rule(&r).is_err());
+        r.target = Target::Smart {
+            id: 2,
+            name: "美国稳定".into(),
+        };
+        validate_rule(&r).expect("valid smart target");
+    }
+
+    fn smart(name: &str, pool: Pool) -> SmartGroupInput {
+        SmartGroupInput {
+            name: name.into(),
+            pool,
+            probe_url: None,
+            failover_only: false,
+        }
+    }
+
+    #[test]
+    fn smart_group_json_shapes() {
+        let group = SmartGroup {
+            id: 2,
+            input: SmartGroupInput {
+                probe_url: Some("https://example.com/204".into()),
+                failover_only: true,
+                ..smart("美国稳定", Pool::Region { code: "US".into() })
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&group).expect("ser"),
+            serde_json::json!({
+                "id": 2,
+                "name": "美国稳定",
+                "pool": { "kind": "region", "code": "US" },
+                "probeUrl": "https://example.com/204",
+                "failoverOnly": true
+            })
+        );
+        // 前端新建时可以不带两个可选参数
+        let input: SmartGroupInput = serde_json::from_str(
+            r#"{"name":"手选","pool":{"kind":"nodes","nodes":[{"id":4,"name":"香港 01"}]}}"#,
+        )
+        .expect("de");
+        assert_eq!(
+            input,
+            smart(
+                "手选",
+                Pool::Nodes {
+                    nodes: vec![PoolNode {
+                        id: 4,
+                        name: "香港 01".into()
+                    }]
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn smart_group_validation_normalizes_and_rejects() {
+        let node = |id: i64, name: &str| PoolNode {
+            id,
+            name: name.into(),
+        };
+        let ok = validate_smart_group(&SmartGroupInput {
+            probe_url: Some("  https://example.com/204 ".into()),
+            ..smart(
+                "  美国稳定 ",
+                Pool::Nodes {
+                    nodes: vec![node(4, "香港 01"), node(4, "香港 01"), node(5, "日本 01")],
+                },
+            )
+        })
+        .expect("ok");
+        assert_eq!(ok.name, "美国稳定");
+        assert_eq!(ok.probe_url.as_deref(), Some("https://example.com/204"));
+        assert_eq!(
+            ok.pool,
+            Pool::Nodes {
+                nodes: vec![node(4, "香港 01"), node(5, "日本 01")]
+            },
+            "重复选中的节点只留一个"
+        );
+        // 空白的探测地址等于没填
+        let ok = validate_smart_group(&SmartGroupInput {
+            probe_url: Some("   ".into()),
+            ..smart(
+                "a",
+                Pool::Region {
+                    code: " US ".into(),
+                },
+            )
+        })
+        .expect("ok");
+        assert_eq!(ok.probe_url, None);
+        assert_eq!(ok.pool, Pool::Region { code: "US".into() });
+
+        let region = || Pool::Region { code: "US".into() };
+        let bad = [
+            smart("  ", region()),
+            smart("a,b", region()),
+            smart("direct", region()),
+            smart("GLOBAL", region()),
+            smart("a", Pool::Region { code: " ".into() }),
+            smart("a", Pool::Nodes { nodes: vec![] }),
+            smart(
+                "a",
+                Pool::Nodes {
+                    nodes: vec![node(0, "x")],
+                },
+            ),
+            SmartGroupInput {
+                probe_url: Some("example.com".into()),
+                ..smart("a", region())
+            },
+        ];
+        for input in bad {
+            assert!(validate_smart_group(&input).is_err(), "{input:?}");
+        }
     }
 
     #[test]

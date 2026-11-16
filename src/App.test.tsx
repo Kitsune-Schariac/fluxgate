@@ -31,6 +31,7 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
     Promise.resolve({
       source: { kind: 'none', subscriptionId: null, subscriptionName: null },
       groups: [],
+      smartGroups: [],
       providers: [],
       baseRules: [],
       overrideRules: [],

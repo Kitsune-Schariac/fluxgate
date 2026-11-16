@@ -153,6 +153,8 @@ pub struct Input<'a> {
     pub select: &'a Select,
     /// 该组上一次切换的时间；None = 从未切换过
     pub last_switch_at: Option<i64>,
+    /// 只在当前节点故障或不可用时切换（智能组的每组参数）
+    pub failover_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +220,9 @@ pub fn decide(input: &Input<'_>) -> Decision {
         NodeStatus::NoData | NodeStatus::ScoreError => Some(Reason::Unavailable),
         NodeStatus::Ok => match (input.last_switch_at, cur.score) {
             (None, _) => Some(Reason::Initial),
+            // 当前节点好好的就不动：换出口本身有代价（AI 一类服务会因为出口 IP 变了触发风控）。
+            // 故障切走后原节点恢复了也不切回去，否则又是一次没必要的换出口
+            (Some(_), Some(_)) if input.failover_only => None,
             (Some(last), Some(cur_score)) => {
                 let cooled = input.now.saturating_sub(last) >= i64::from(input.select.cooldown_sec);
                 // 以 |当前分| 为基准：用户写出负分时，「变差」不会被算成「改善」
@@ -273,6 +278,7 @@ mod tests {
             nodes,
             select,
             last_switch_at,
+            failover_only: false,
         }
     }
 
@@ -483,6 +489,69 @@ mod tests {
     }
 
     #[test]
+    fn failover_only_never_switches_for_a_better_score() {
+        // 冷却 0、改善门槛 0：不开「只在故障时切换」的话一定会换
+        let s = select(0, 0, 3);
+        let nodes = [
+            eval("a", NodeStatus::Ok, Some(100.0)),
+            eval("b", NodeStatus::Ok, Some(10.0)),
+        ];
+        fn failover_only<'a>(
+            current: Option<&'a str>,
+            nodes: &'a [NodeEval],
+            select: &'a Select,
+            last_switch_at: Option<i64>,
+        ) -> Input<'a> {
+            Input {
+                failover_only: true,
+                ..input(current, nodes, select, last_switch_at)
+            }
+        }
+        assert_eq!(
+            decide(&input(Some("a"), &nodes, &s, Some(0))),
+            Decision::Switch {
+                to: 1,
+                reason: Reason::Better
+            }
+        );
+        assert_eq!(
+            decide(&failover_only(Some("a"), &nodes, &s, Some(0))),
+            Decision::Stay(GroupState::Running)
+        );
+        // 首次选择照常选最优：内核默认选的只是排列上的第一个
+        assert_eq!(
+            decide(&failover_only(Some("a"), &nodes, &s, None)),
+            Decision::Switch {
+                to: 1,
+                reason: Reason::Initial
+            }
+        );
+        // 当前节点不在池里、故障、说不清好坏，都照常切
+        assert_eq!(
+            decide(&failover_only(Some("x"), &nodes, &s, Some(0))),
+            Decision::Switch {
+                to: 1,
+                reason: Reason::Unavailable
+            }
+        );
+        for (status, reason) in [
+            (NodeStatus::Down, Reason::Failover),
+            (NodeStatus::NoData, Reason::Unavailable),
+            (NodeStatus::ScoreError, Reason::Unavailable),
+        ] {
+            let nodes = [
+                eval("a", status, Some(1.0)),
+                eval("b", NodeStatus::Ok, Some(50.0)),
+            ];
+            assert_eq!(
+                decide(&failover_only(Some("a"), &nodes, &s, Some(9_999))),
+                Decision::Switch { to: 1, reason },
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
     fn negative_and_zero_scores_use_absolute_baseline() {
         let s = select(0, 20, 3);
         // -100 → -110 只改善了 10%，不切
@@ -546,6 +615,7 @@ mod tests {
         interval: u32,
         current: Option<usize>,
         last_switch: Option<i64>,
+        failover_only: bool,
         switches: Vec<(i64, &'static str, Reason)>,
         states: Vec<GroupState>,
     }
@@ -560,6 +630,7 @@ mod tests {
                 interval,
                 current: None,
                 last_switch: None,
+                failover_only: false,
                 switches: Vec::new(),
                 states: Vec::new(),
             }
@@ -593,6 +664,7 @@ mod tests {
                 nodes: &nodes,
                 select: &self.select,
                 last_switch_at: self.last_switch,
+                failover_only: self.failover_only,
             });
             match decision {
                 Decision::Stay(state) => self.states.push(state),
@@ -662,6 +734,26 @@ mod tests {
             sim.switches,
             [(0, "a", Reason::Initial), (30, "b", Reason::Failover)]
         );
+    }
+
+    #[test]
+    fn sim_failover_only_stays_after_the_old_node_recovers() {
+        // 冷却 0、门槛 0。a 一直比 b 快；10–50 之间 a 故障，之后恢复
+        let mut sim = Sim::new(&["a", "b"], "latency_p50", select(0, 0, 3), 10);
+        sim.failover_only = true;
+        sim.run(0, 600, |t| {
+            if (10..60).contains(&t) {
+                vec![None, Some(100)]
+            } else {
+                vec![Some(50), Some(100)]
+            }
+        });
+        // 只有首次选择和一次故障切换；a 恢复后分数更好也不切回去
+        assert_eq!(
+            sim.switches,
+            [(0, "a", Reason::Initial), (30, "b", Reason::Failover)]
+        );
+        assert_eq!(sim.states.last(), Some(&GroupState::Running));
     }
 
     #[test]

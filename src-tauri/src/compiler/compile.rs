@@ -10,7 +10,10 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::model::{self, CompilerSettings, DnsMode, Rule, RuleType, Select, Target};
+use super::model::{
+    self, CompilerSettings, DnsMode, Pool, RESERVED_NAMES, Rule, RuleType, Select, SmartGroup,
+    Target,
+};
 use crate::core::CoreSettings;
 
 /// TUN 网卡名与 FlClash 等其他客户端区分开，避免两个 TUN 争用同一张网卡。
@@ -107,6 +110,8 @@ pub struct Input<'a> {
     pub main_subscription_id: i64,
     pub rules: &'a [Rule],
     pub nodes: &'a [NodeRow],
+    /// 用户自建的智能组，按 id 排序
+    pub smart: &'a [SmartGroup],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -154,6 +159,22 @@ pub struct SmartPlan {
     pub timeout_ms: u32,
     pub score: String,
     pub select: Select,
+    /// 只在当前节点故障或不可用时切换。只有智能组能开，底里被接管的组恒为 false
+    pub failover_only: bool,
+}
+
+/// 智能组的定义加上本次编译的解析结果，供界面展示和编辑。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartGroupView {
+    #[serde(flatten)]
+    pub group: SmartGroup,
+    /// 本次解析出的池内节点数
+    pub pool_size: usize,
+    /// 是否进了配置。与底里的组或节点重名时不进
+    pub in_config: bool,
+    /// 没生效或池为空的原因
+    pub issue: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -167,6 +188,8 @@ pub struct GroupView {
     /// 成员由内核按 use / include-all* 展开
     pub dynamic: bool,
     pub taken_over: bool,
+    /// 用户自建的智能组的 id；底里的组为 None
+    pub smart_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -210,6 +233,7 @@ pub struct Prepared {
     /// 下发的节点：主订阅的节点在前，其他订阅的节点追加在后
     pub proxies: Vec<Value>,
     pub groups: Vec<GroupView>,
+    pub smart: Vec<SmartGroupView>,
     pub providers: Vec<ProviderView>,
     /// 底规则的原文，供界面只读展示
     pub base_rules: Vec<String>,
@@ -394,6 +418,7 @@ fn takeover(
             timeout_ms: settings.engine.timeout_ms,
             score: settings.engine.score.clone(),
             select: settings.engine.select.clone(),
+            failover_only: false,
         });
 
         obj.insert("type".into(), Value::String("select".into()));
@@ -404,11 +429,160 @@ fn takeover(
     plans
 }
 
+/// 把智能组并进底（design §4.2）：每个智能组变成一个由引擎选节点的 select 组，
+/// 并追加到底里可手动切换的 select 组末尾，让用户像选节点一样选它。
+///
+/// 智能组始终交给引擎，不看接管开关：那个开关的含义是「底里的自动组退回内核原生行为」，
+/// 智能组没有原生行为可退，退成 url-test 的话「只在故障时切换」也兑现不了。
+fn add_smart_groups(
+    groups: &mut Vec<Value>,
+    input: &Input<'_>,
+    nodes: &[&NodeRow],
+    warnings: &mut Vec<Issue>,
+) -> (Vec<SmartPlan>, Vec<SmartGroupView>) {
+    let group_names: HashSet<String> = groups
+        .iter()
+        .filter_map(name_of)
+        .map(str::to_owned)
+        .collect();
+    let settings = input.settings;
+    let mut plans = Vec::new();
+    let mut views = Vec::with_capacity(input.smart.len());
+    let mut added = Vec::new();
+
+    for smart in input.smart {
+        let name = &smart.input.name;
+        // 节点和组在内核里共用命名空间，撞名会让内核拒绝整份配置。保存时查过一遍，
+        // 但机场更新后底里可能新出现同名的组或节点，所以编译时还要再查
+        let clash = if group_names.contains(name) {
+            Some("底里的代理组")
+        } else if nodes.iter().any(|n| &n.name == name) {
+            Some("节点")
+        } else if RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+            Some("内核保留的名称")
+        } else {
+            None
+        };
+        if let Some(what) = clash {
+            let reason = format!("智能组「{name}」与{what}重名，没有加入配置");
+            warnings.push(Issue::new(
+                LocationKind::Group,
+                Some(smart.id),
+                reason.clone(),
+            ));
+            views.push(SmartGroupView {
+                group: smart.clone(),
+                pool_size: 0,
+                in_config: false,
+                issue: Some(reason),
+            });
+            continue;
+        }
+
+        // 池内顺序跟配置里的节点顺序走，只影响打分并列时取谁
+        let pool: Vec<(i64, String)> = match &smart.input.pool {
+            Pool::Region { code } => nodes
+                .iter()
+                .filter(|n| {
+                    n.region
+                        .as_deref()
+                        .is_some_and(|r| r.eq_ignore_ascii_case(code))
+                })
+                .map(|n| (n.id, n.name.clone()))
+                .collect(),
+            Pool::Nodes { nodes: picked } => {
+                // 先按 id 找；节点删掉后重新出现会换 id，再按名称快照找一次（与覆盖规则的节点目标一致）
+                let ids: HashSet<i64> = picked
+                    .iter()
+                    .filter_map(|p| {
+                        nodes
+                            .iter()
+                            .find(|n| n.id == p.id)
+                            .or_else(|| nodes.iter().find(|n| n.name == p.name))
+                            .map(|n| n.id)
+                    })
+                    .collect();
+                nodes
+                    .iter()
+                    .filter(|n| ids.contains(&n.id))
+                    .map(|n| (n.id, n.name.clone()))
+                    .collect()
+            }
+        };
+
+        let issue = pool.is_empty().then(|| {
+            let reason = format!("智能组「{name}」的节点池是空的，走它的流量会被拦截");
+            warnings.push(Issue::new(
+                LocationKind::Group,
+                Some(smart.id),
+                reason.clone(),
+            ));
+            reason
+        });
+        // 池空了也保留这个组，成员换成 REJECT：流量不会悄悄换到别的出口，
+        // 各 select 组里对它的选择也还在，节点回来后自动恢复
+        let members: Vec<&str> = if pool.is_empty() {
+            vec!["REJECT"]
+        } else {
+            pool.iter().map(|(_, n)| n.as_str()).collect()
+        };
+        added.push(json!({ "name": name, "type": "select", "proxies": members }));
+        views.push(SmartGroupView {
+            group: smart.clone(),
+            pool_size: pool.len(),
+            in_config: true,
+            issue,
+        });
+        if !pool.is_empty() {
+            plans.push(SmartPlan {
+                name: name.clone(),
+                nodes: pool,
+                probe_url: smart
+                    .input
+                    .probe_url
+                    .clone()
+                    .unwrap_or_else(|| settings.probe_url.clone()),
+                interval_sec: settings.engine.interval_sec,
+                timeout_ms: settings.engine.timeout_ms,
+                score: settings.engine.score.clone(),
+                select: settings.engine.select.clone(),
+                failover_only: smart.input.failover_only,
+            });
+        }
+    }
+
+    // 挂到末尾：第一个成员是内核的默认选择，插到前面会改变没手动选过的组的默认出口
+    for group in groups.iter_mut() {
+        let Some(obj) = group.as_object_mut() else {
+            continue;
+        };
+        if obj.get("type").and_then(Value::as_str) != Some("select") {
+            continue;
+        }
+        let dynamic = is_dynamic(obj);
+        let Some(Value::Array(members)) = obj.get_mut("proxies") else {
+            continue;
+        };
+        // 成员只有内置出站的组（广告拦截一类）是「放行 / 拦截」开关，不是选出口的地方
+        let picks_outbound = members.iter().any(|m| {
+            m.as_str()
+                .is_some_and(|m| !BUILTIN_OUTBOUNDS.iter().any(|b| b.eq_ignore_ascii_case(m)))
+        });
+        if !dynamic && !picks_outbound {
+            continue;
+        }
+        members.extend(added.iter().filter_map(|g| g.get("name").cloned()));
+    }
+    groups.extend(added);
+    (plans, views)
+}
+
 /// 解析覆盖规则。有效的规则排到底规则之前；目标不存在的跳过并记提示，配置照常下发。
 fn resolve_rules(
     input: &Input<'_>,
     nodes: &[&NodeRow],
     group_names: &HashSet<String>,
+    smart: &[SmartGroupView],
     warnings: &mut Vec<Issue>,
 ) -> (Vec<ResolvedRule>, Vec<Value>) {
     let mut resolved = Vec::with_capacity(input.rules.len());
@@ -468,6 +642,26 @@ fn resolve_rules(
                     None
                 }
             }
+            // 按 id 找，规则行用智能组当前的名字：改名不用回写规则。
+            // 池为空的智能组仍在配置里（成员是 REJECT），规则照常生效，流量被拦截
+            Target::Smart { id, name } => match smart.iter().find(|s| s.group.id == *id) {
+                Some(view) if view.in_config => Some(view.group.input.name.clone()),
+                Some(view) => {
+                    invalid.get_or_insert_with(|| {
+                        format!(
+                            "{label}指向的智能组「{}」没有生效：与底里的组或节点重名",
+                            view.group.input.name
+                        )
+                    });
+                    None
+                }
+                None => {
+                    invalid.get_or_insert_with(|| {
+                        format!("{label}指向的智能组「{name}」不存在，目标可能已被删除")
+                    });
+                    None
+                }
+            },
         };
 
         if let (None, Some(target)) = (&invalid, target) {
@@ -542,6 +736,8 @@ pub fn prepare(input: &Input<'_>) -> Prepared {
         extra_nodes,
         &mut warnings,
     );
+    // 必须在建视图和 group_names 之前：之后的视图、规则解析就不用为智能组写特例
+    let (smart_plans, smart) = add_smart_groups(&mut base.groups, input, &nodes, &mut warnings);
 
     // 接管要可变借 groups，所以这里存 owned 名字；组名不多，开销可以忽略
     let group_names: HashSet<String> = base
@@ -590,10 +786,15 @@ pub fn prepare(input: &Input<'_>) -> Prepared {
             members,
             dynamic: is_dynamic(obj),
             taken_over: false,
+            smart_id: smart
+                .iter()
+                .find(|s| s.in_config && s.group.input.name == name)
+                .map(|s| s.group.id),
         });
     }
 
-    let smart_groups = takeover(&mut base.groups, input.settings, &node_ids);
+    let mut smart_groups = takeover(&mut base.groups, input.settings, &node_ids);
+    smart_groups.extend(smart_plans);
     for view in &mut views {
         view.taken_over = smart_groups.iter().any(|p| p.name == view.name);
     }
@@ -631,12 +832,13 @@ pub fn prepare(input: &Input<'_>) -> Prepared {
         })
         .collect();
 
-    let (rules, rule_lines) = resolve_rules(input, &nodes, &group_names, &mut warnings);
+    let (rules, rule_lines) = resolve_rules(input, &nodes, &group_names, &smart, &mut warnings);
 
     Prepared {
         base,
         proxies,
         groups: views,
+        smart,
         providers,
         base_rules,
         rules,
@@ -935,6 +1137,7 @@ mod tests {
         base: Base,
         rules: Vec<Rule>,
         nodes: Vec<NodeRow>,
+        smart: Vec<SmartGroup>,
     }
 
     impl Fixture {
@@ -950,6 +1153,7 @@ mod tests {
                 base: airport_base(),
                 rules: Vec::new(),
                 nodes: nodes(),
+                smart: Vec::new(),
             }
         }
 
@@ -970,6 +1174,7 @@ mod tests {
                 main_subscription_id: 1,
                 rules: &self.rules,
                 nodes: &self.nodes,
+                smart: &self.smart,
             }
         }
 
@@ -1480,6 +1685,420 @@ mod tests {
         assert!(out.warnings.is_empty());
         let v: Value = serde_json::from_str(&out.yaml).expect("json");
         assert_eq!(rule_texts(&v)[0], "RULE-SET,广告,REJECT");
+    }
+
+    // ---- 智能组 ----
+
+    fn smart_group(id: i64, name: &str, pool: Pool) -> SmartGroup {
+        SmartGroup {
+            id,
+            input: model::SmartGroupInput {
+                name: name.into(),
+                pool,
+                probe_url: None,
+                failover_only: false,
+            },
+        }
+    }
+
+    fn region(code: &str) -> Pool {
+        Pool::Region { code: code.into() }
+    }
+
+    fn picked(nodes: &[(i64, &str)]) -> Pool {
+        Pool::Nodes {
+            nodes: nodes
+                .iter()
+                .map(|(id, name)| model::PoolNode {
+                    id: *id,
+                    name: (*name).into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn region_pool_spans_subscriptions_and_ignores_case() {
+        let mut f = Fixture::new();
+        // 小写的地区代码也认；香港在主订阅和订阅 2 里各有一个节点
+        f.smart = vec![smart_group(1, "香港稳定", region("hk"))];
+        let out = f.ok();
+        let v: Value = serde_json::from_str(&out.yaml).expect("json");
+        let g = group(&v, "香港稳定");
+        assert_eq!(g["type"], "select");
+        assert_eq!(g["proxies"], json!(["香港 01", "香港 01 · 备用"]));
+        for key in AUTO_GROUP_KEYS {
+            assert!(g.get(*key).is_none(), "{key} 不该出现在智能组上");
+        }
+        assert_eq!(
+            out.smart_groups,
+            [SmartPlan {
+                name: "香港稳定".into(),
+                nodes: vec![(4, "香港 01".into()), (5, "香港 01 · 备用".into())],
+                probe_url: model::DEFAULT_PROBE_URL.into(),
+                interval_sec: 60,
+                timeout_ms: 5000,
+                score: model::DEFAULT_SCORE.into(),
+                select: Select::default(),
+                failover_only: false,
+            }]
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+
+        let prepared = prepare(&f.input());
+        let view = prepared.groups.last().expect("smart group view");
+        assert_eq!(
+            (view.name.as_str(), view.smart_id, view.taken_over),
+            ("香港稳定", Some(1), true)
+        );
+        assert!(
+            prepared.groups[..prepared.groups.len() - 1]
+                .iter()
+                .all(|g| g.smart_id.is_none()),
+            "底里的组没有 smart_id"
+        );
+        assert_eq!(prepared.smart.len(), 1);
+        assert_eq!(prepared.smart[0].pool_size, 2);
+        assert!(prepared.smart[0].in_config && prepared.smart[0].issue.is_none());
+    }
+
+    #[test]
+    fn picked_pool_finds_nodes_by_id_then_name_and_drops_missing() {
+        let mut f = Fixture::new();
+        f.smart = vec![smart_group(
+            1,
+            "手选",
+            picked(&[
+                // id 已经变了，靠名称快照找回
+                (999, "香港 01 · 备用"),
+                // id 对得上，名称快照是旧的也没关系
+                (3, "新加坡 旧名"),
+                // 两样都找不到的丢弃
+                (998, "已经不在的节点"),
+                (1, "日本 东京 01"),
+            ]),
+        )];
+        let out = f.ok();
+        // 池内顺序跟配置里的节点顺序走，不跟勾选顺序
+        assert_eq!(
+            out.smart_groups[0].nodes,
+            [
+                (1, "日本 东京 01".to_owned()),
+                (3, "新加坡 01".to_owned()),
+                (5, "香港 01 · 备用".to_owned())
+            ]
+        );
+        let v: Value = serde_json::from_str(&out.yaml).expect("json");
+        assert_eq!(
+            group_proxies(&v, "手选"),
+            ["日本 东京 01", "新加坡 01", "香港 01 · 备用"]
+        );
+    }
+
+    #[test]
+    fn smart_groups_are_appended_to_selectable_groups_only() {
+        let mut f = Fixture::new();
+        f.base.groups = vec![
+            json!({ "name": "AI", "type": "select", "proxies": ["日本 东京 01", "DIRECT"] }),
+            // 只有内置出站：是放行 / 拦截的开关，不挂
+            json!({ "name": "广告拦截", "type": "select", "proxies": ["REJECT", "DIRECT"] }),
+            // 自动组不是手动选的地方，不挂；它照常被引擎接管
+            json!({ "name": "机场自动", "type": "url-test", "proxies": ["香港 01"] }),
+            // 动态 select 组的成员由内核展开，固定成员为空也挂
+            json!({ "name": "动态", "type": "select", "include-all": true, "proxies": [] }),
+            json!({ "name": "嵌套", "type": "select", "proxies": ["AI"] }),
+        ];
+        f.base.rules = vec![json!("MATCH,AI")];
+        f.smart = vec![
+            smart_group(1, "美国稳定", region("JP")),
+            smart_group(2, "手选", picked(&[(4, "香港 01")])),
+        ];
+        let out = f.ok();
+        let v: Value = serde_json::from_str(&out.yaml).expect("json");
+        // 追加在原有成员之后，按智能组 id 顺序；原有成员一个不动
+        assert_eq!(
+            group_proxies(&v, "AI"),
+            ["日本 东京 01", "DIRECT", "美国稳定", "手选"]
+        );
+        assert_eq!(group_proxies(&v, "广告拦截"), ["REJECT", "DIRECT"]);
+        assert_eq!(group_proxies(&v, "机场自动"), ["香港 01"]);
+        assert_eq!(group_proxies(&v, "动态"), ["美国稳定", "手选"]);
+        assert_eq!(group_proxies(&v, "嵌套"), ["AI", "美国稳定", "手选"]);
+        // 智能组自己不互相挂，成员只有节点
+        assert_eq!(
+            group_proxies(&v, "美国稳定"),
+            ["日本 东京 01", "日本 大阪 IPLC"]
+        );
+        assert_eq!(group_proxies(&v, "手选"), ["香港 01"]);
+        // 组的顺序：底的组在前，智能组在后
+        let names: Vec<&str> = v["proxy-groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .map(|g| g["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "AI",
+                "广告拦截",
+                "机场自动",
+                "动态",
+                "嵌套",
+                "美国稳定",
+                "手选"
+            ]
+        );
+        assert_eq!(
+            out.smart_groups
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["机场自动", "美国稳定", "手选"]
+        );
+
+        // 界面上智能组作为成员显示成「组」
+        let prepared = prepare(&f.input());
+        let ai = &prepared.groups[0];
+        assert_eq!(ai.kind, "select");
+        assert!(!ai.taken_over, "挂了智能组的 select 组仍然手动切换");
+        assert_eq!(
+            ai.members.last().map(|m| (m.name.as_str(), m.kind)),
+            Some(("手选", MemberKind::Group))
+        );
+    }
+
+    #[test]
+    fn empty_pool_becomes_reject_with_a_warning_and_no_plan() {
+        let mut f = Fixture::new();
+        f.base.groups =
+            vec![json!({ "name": "AI", "type": "select", "proxies": ["日本 东京 01"] })];
+        f.base.rules = vec![json!("MATCH,AI")];
+        f.smart = vec![
+            smart_group(7, "美国稳定", region("US")),
+            smart_group(8, "手选", picked(&[(998, "已经不在的节点")])),
+        ];
+        f.rules = vec![rule(
+            1,
+            RuleType::Domain,
+            "ai.example",
+            Target::Smart {
+                id: 7,
+                name: "美国稳定".into(),
+            },
+        )];
+        let out = f.ok();
+        let v: Value = serde_json::from_str(&out.yaml).expect("json");
+        assert_eq!(group_proxies(&v, "美国稳定"), ["REJECT"]);
+        assert_eq!(group_proxies(&v, "手选"), ["REJECT"]);
+        // 选择不丢：空池的智能组仍然挂在 select 组里
+        assert_eq!(
+            group_proxies(&v, "AI"),
+            ["日本 东京 01", "美国稳定", "手选"]
+        );
+        assert!(out.smart_groups.is_empty(), "空池不交给引擎");
+        // 规则照常生效，流量被拦截，而不是退回底规则
+        assert_eq!(rule_texts(&v)[0], "DOMAIN,ai.example,美国稳定");
+        assert_eq!(
+            out.warnings
+                .iter()
+                .map(|w| (w.location.kind, w.location.id))
+                .collect::<Vec<_>>(),
+            [
+                (LocationKind::Group, Some(7)),
+                (LocationKind::Group, Some(8))
+            ]
+        );
+        assert!(out.warnings[0].message.contains("节点池是空的"));
+
+        let prepared = prepare(&f.input());
+        let view = prepared
+            .groups
+            .iter()
+            .find(|g| g.name == "美国稳定")
+            .expect("view");
+        assert_eq!((view.smart_id, view.taken_over), (Some(7), false));
+        assert_eq!(view.members[0].kind, MemberKind::Builtin);
+        assert!(prepared.smart[0].in_config);
+        assert_eq!(prepared.smart[0].pool_size, 0);
+        assert!(prepared.smart[0].issue.is_some());
+        assert!(prepared.rules[0].invalid.is_none());
+    }
+
+    #[test]
+    fn smart_group_clashing_with_base_names_is_left_out() {
+        let mut f = Fixture::new();
+        f.smart = vec![
+            smart_group(1, "机场自动", region("HK")),
+            smart_group(2, "香港 01 · 备用", region("HK")),
+            smart_group(3, "Direct", region("HK")),
+            smart_group(4, "香港稳定", region("HK")),
+        ];
+        f.rules = vec![
+            rule(
+                1,
+                RuleType::Domain,
+                "a.example",
+                Target::Smart {
+                    id: 1,
+                    name: "机场自动".into(),
+                },
+            ),
+            rule(
+                2,
+                RuleType::Domain,
+                "b.example",
+                Target::Smart {
+                    id: 4,
+                    name: "香港稳定".into(),
+                },
+            ),
+        ];
+        let out = f.ok();
+        let v: Value = serde_json::from_str(&out.yaml).expect("json");
+        let names: Vec<&str> = v["proxy-groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .map(|g| g["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(
+            names,
+            ["机场自动", "机场直连", "香港稳定"],
+            "撞名的智能组不进配置"
+        );
+        // 没进配置的也不会被挂进 select 组
+        assert_eq!(
+            group_proxies(&v, "机场自动"),
+            ["日本 东京 01", "香港 01", "DIRECT", "香港稳定"]
+        );
+        // 关键：指向撞名智能组的规则不能静默落到底里那个同名组上
+        assert_eq!(rule_texts(&v)[0], "DOMAIN,b.example,香港稳定");
+        assert!(
+            !rule_texts(&v).iter().any(|r| r.contains("a.example")),
+            "{:?}",
+            rule_texts(&v)
+        );
+        let clashes: Vec<(LocationKind, Option<i64>)> = out
+            .warnings
+            .iter()
+            .filter(|w| w.message.contains("重名"))
+            .map(|w| (w.location.kind, w.location.id))
+            .collect();
+        assert_eq!(
+            clashes,
+            [
+                (LocationKind::Group, Some(1)),
+                (LocationKind::Group, Some(2)),
+                (LocationKind::Group, Some(3)),
+                (LocationKind::Rule, Some(1))
+            ]
+        );
+        assert_eq!(out.smart_groups.len(), 1);
+
+        let prepared = prepare(&f.input());
+        assert_eq!(
+            prepared
+                .smart
+                .iter()
+                .map(|s| s.in_config)
+                .collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
+        assert!(prepared.rules[0].invalid.is_some());
+        assert!(
+            prepared
+                .groups
+                .iter()
+                .find(|g| g.name == "机场自动")
+                .expect("base group")
+                .smart_id
+                .is_none(),
+            "底里的同名组不能被当成智能组"
+        );
+    }
+
+    #[test]
+    fn rules_follow_smart_group_by_id_and_fail_when_it_is_gone() {
+        let mut f = Fixture::new();
+        f.smart = vec![smart_group(4, "新名字", region("JP"))];
+        f.rules = vec![
+            // 名称快照还是旧的：按 id 找，规则行用当前名字
+            rule(
+                1,
+                RuleType::Domain,
+                "a.example",
+                Target::Smart {
+                    id: 4,
+                    name: "旧名字".into(),
+                },
+            ),
+            rule(
+                2,
+                RuleType::Domain,
+                "b.example",
+                Target::Smart {
+                    id: 99,
+                    name: "已删除".into(),
+                },
+            ),
+        ];
+        let out = f.ok();
+        let v: Value = serde_json::from_str(&out.yaml).expect("json");
+        assert_eq!(rule_texts(&v)[0], "DOMAIN,a.example,新名字");
+        assert!(!rule_texts(&v).iter().any(|r| r.contains("b.example")));
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert_eq!(
+            (out.warnings[0].location.kind, out.warnings[0].location.id),
+            (LocationKind::Rule, Some(2))
+        );
+        assert!(out.warnings[0].message.contains("已删除"));
+    }
+
+    #[test]
+    fn smart_groups_ignore_the_takeover_switch_and_carry_their_own_params() {
+        let mut base = airport_base();
+        base.groups =
+            vec![json!({ "name": "机场自动", "type": "url-test", "proxies": ["日本 东京 01"] })];
+        base.rules = vec![json!("MATCH,机场自动")];
+        let mut own = smart_group(1, "AI 专用", region("JP"));
+        own.input.probe_url = Some("https://ai.example/probe".into());
+        own.input.failover_only = true;
+        let f = Fixture {
+            settings: CompilerSettings {
+                probe_url: "http://global.example/204".into(),
+                engine: model::EngineSettings {
+                    takeover: false,
+                    interval_sec: 30,
+                    ..model::EngineSettings::default()
+                },
+                ..CompilerSettings::default()
+            },
+            base,
+            smart: vec![own, smart_group(2, "跟全局", region("JP"))],
+            ..Fixture::new()
+        };
+        let out = f.ok();
+        let v: Value = serde_json::from_str(&out.yaml).expect("json");
+        assert_eq!(
+            group(&v, "机场自动")["type"],
+            "url-test",
+            "关了接管，底的自动组退回内核"
+        );
+        // 智能组没有原生行为可退，照常交给引擎
+        assert_eq!(group(&v, "AI 专用")["type"], "select");
+        let plans = out.smart_groups;
+        assert_eq!(
+            plans
+                .iter()
+                .map(|p| (p.name.as_str(), p.probe_url.as_str(), p.failover_only))
+                .collect::<Vec<_>>(),
+            [
+                ("AI 专用", "https://ai.example/probe", true),
+                ("跟全局", "http://global.example/204", false)
+            ]
+        );
+        assert_eq!(plans[0].interval_sec, 30, "其余参数仍取全局");
     }
 
     // ---- 运行时字段 ----

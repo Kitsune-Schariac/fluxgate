@@ -155,6 +155,40 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX switch_events_group_at ON switch_events (group_name, switched_at);
     DELETE FROM settings WHERE key = 'compiler.template_applied';",
+    // v8：智能组（fg-smart-pool-groups）。用户圈一个节点池，引擎在池内选优。
+    // smart_group_nodes.node_id 不加外键：节点被删后重新出现会换 id，要靠名称快照找回，行必须留着。
+    // 覆盖规则多一种目标 smart；target_kind 的 CHECK 改不了，只能重建表，数据原样拷贝
+    "CREATE TABLE smart_groups (
+        id            INTEGER PRIMARY KEY,
+        name          TEXT    NOT NULL UNIQUE,
+        pool_kind     TEXT    NOT NULL CHECK (pool_kind IN ('region', 'nodes')),
+        region        TEXT,
+        probe_url     TEXT,
+        failover_only INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE TABLE smart_group_nodes (
+        group_id  INTEGER NOT NULL REFERENCES smart_groups (id) ON DELETE CASCADE,
+        node_id   INTEGER NOT NULL,
+        node_name TEXT    NOT NULL,
+        PRIMARY KEY (group_id, node_id)
+    ) STRICT;
+    CREATE TABLE override_rules_new (
+        id              INTEGER PRIMARY KEY,
+        position        INTEGER NOT NULL,
+        type            TEXT    NOT NULL,
+        payload         TEXT    NOT NULL,
+        target_kind     TEXT    NOT NULL CHECK (target_kind IN ('direct', 'reject', 'group', 'node', 'smart')),
+        target_name     TEXT,
+        target_node_id  INTEGER,
+        target_smart_id INTEGER,
+        no_resolve      INTEGER NOT NULL DEFAULT 0,
+        enabled         INTEGER NOT NULL DEFAULT 1
+    ) STRICT;
+    INSERT INTO override_rules_new (id, position, type, payload, target_kind, target_name, target_node_id, no_resolve, enabled)
+        SELECT id, position, type, payload, target_kind, target_name, target_node_id, no_resolve, enabled
+        FROM override_rules;
+    DROP TABLE override_rules;
+    ALTER TABLE override_rules_new RENAME TO override_rules;",
 ];
 
 /// 本程序认识的最新 schema 版本。
@@ -262,6 +296,8 @@ mod tests {
         assert!(table_exists(&conn, "subscriptions"));
         assert!(table_exists(&conn, "nodes"));
         assert!(table_exists(&conn, "override_rules"));
+        assert!(table_exists(&conn, "smart_groups"));
+        assert!(table_exists(&conn, "smart_group_nodes"));
         assert!(table_exists(&conn, "probe_samples"));
         // v7 删掉了本地编排的三张表
         assert!(!table_exists(&conn, "groups"));
@@ -476,6 +512,107 @@ mod tests {
             .optional()
             .expect("settings");
         assert_eq!(settings.as_deref(), Some("{}"), "其他设置不受影响");
+    }
+
+    #[test]
+    fn v8_keeps_override_rules_and_accepts_smart_targets() {
+        let mut conn = Connection::open_in_memory().expect("memory db");
+        conn.pragma_update(None, "foreign_keys", "ON").expect("fk");
+        migrate_to(&mut conn, 7);
+        conn.execute_batch(
+            "INSERT INTO override_rules (id, position, type, payload, target_kind, target_name, target_node_id, no_resolve, enabled) VALUES
+                 (2, 0, 'DOMAIN', 'a.example', 'direct', NULL, NULL, 0, 1),
+                 (5, 1, 'IP-CIDR', '10.0.0.0/8', 'reject', NULL, NULL, 1, 0),
+                 (7, 2, 'DOMAIN', 'g.example', 'group', 'AI', NULL, 0, 1),
+                 (9, 3, 'DOMAIN', 'n.example', 'node', '香港 01', 12, 0, 1);",
+        )
+        .expect("seed v7 rules");
+
+        migrate(&mut conn).expect("upgrade");
+        assert_eq!(schema_version(&conn).expect("version"), SCHEMA_VERSION);
+
+        // 重建表后 id、顺序、目标、开关全部原样保留
+        type Row = (i64, String, Option<String>, Option<i64>, bool, bool);
+        let rows: Vec<Row> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, target_kind, target_name, target_node_id, no_resolve, enabled
+                     FROM override_rules ORDER BY position, id",
+                )
+                .expect("prepare");
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+        };
+        assert_eq!(
+            rows,
+            [
+                (2, "direct".to_owned(), None, None, false, true),
+                (5, "reject".to_owned(), None, None, true, false),
+                (
+                    7,
+                    "group".to_owned(),
+                    Some("AI".to_owned()),
+                    None,
+                    false,
+                    true
+                ),
+                (
+                    9,
+                    "node".to_owned(),
+                    Some("香港 01".to_owned()),
+                    Some(12),
+                    false,
+                    true
+                ),
+            ]
+        );
+        assert!(!table_exists(&conn, "override_rules_new"));
+
+        conn.execute_batch(
+            "INSERT INTO smart_groups (id, name, pool_kind, region) VALUES (1, '美国稳定', 'region', 'US');
+             INSERT INTO smart_group_nodes (group_id, node_id, node_name) VALUES (1, 12, '香港 01');
+             INSERT INTO override_rules (position, type, payload, target_kind, target_name, target_smart_id)
+                 VALUES (4, 'DOMAIN', 's.example', 'smart', '美国稳定', 1);",
+        )
+        .expect("smart target is accepted");
+        assert!(
+            conn.execute(
+                "INSERT INTO smart_groups (name, pool_kind) VALUES ('美国稳定', 'nodes')",
+                [],
+            )
+            .is_err(),
+            "smart group names are unique"
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO smart_groups (name, pool_kind) VALUES ('x', 'keyword')",
+                [],
+            )
+            .is_err(),
+            "unknown pool kind must be rejected"
+        );
+        // 手选节点随智能组级联删除；规则不动，等编译期标记失效
+        conn.execute("DELETE FROM smart_groups WHERE id = 1", [])
+            .expect("delete smart group");
+        let (nodes, rules): (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM smart_group_nodes), (SELECT count(*) FROM override_rules)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("counts");
+        assert_eq!((nodes, rules), (0, 5));
     }
 
     #[test]

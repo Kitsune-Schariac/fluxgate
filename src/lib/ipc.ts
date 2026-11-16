@@ -207,7 +207,9 @@ export type Target =
   | { kind: 'direct' }
   | { kind: 'reject' }
   | { kind: 'group'; name: string }
-  | { kind: 'node'; id: number; name: string };
+  | { kind: 'node'; id: number; name: string }
+  /** 智能组按 id 引用，改名后规则自动跟随；name 是快照，智能组被删后还能显示原来指向谁 */
+  | { kind: 'smart'; id: number; name: string };
 
 export type RuleType =
   | 'DOMAIN'
@@ -301,6 +303,36 @@ export interface GroupView {
   /** 用了 use / include-all*，成员由内核展开 */
   dynamic: boolean;
   takenOver: boolean;
+  /** 用户自建的智能组的 id；底里的组为 null */
+  smartId: number | null;
+}
+
+/** 智能组的节点池：某个地区的全部节点（每次编译重算），或手选的节点 */
+export type Pool =
+  | { kind: 'region'; code: string }
+  | { kind: 'nodes'; nodes: { id: number; name: string }[] };
+
+/** 对应 Rust 的 SmartGroupInput（compiler/model.rs） */
+export interface SmartGroupInput {
+  name: string;
+  pool: Pool;
+  /** null = 用全局测速地址 */
+  probeUrl: string | null;
+  /** 只在当前节点故障或不可用时切换 */
+  failoverOnly: boolean;
+}
+
+export interface SmartGroup extends SmartGroupInput {
+  id: number;
+}
+
+/** 智能组的定义加上本次编译的解析结果（compiler/compile.rs 的 SmartGroupView） */
+export interface SmartGroupView extends SmartGroup {
+  poolSize: number;
+  /** 与底里的组或节点重名时不进配置 */
+  inConfig: boolean;
+  /** 没生效或池为空的原因 */
+  issue: string | null;
 }
 
 export interface ProviderView {
@@ -315,7 +347,9 @@ export interface ProviderView {
 /** 代理组页、规则页一次读全的视图；底规则是原文，只读 */
 export interface Routing {
   source: RoutingSource;
+  /** 底的组在前，智能组追加在后 */
   groups: GroupView[];
+  smartGroups: SmartGroupView[];
   providers: ProviderView[];
   baseRules: string[];
   overrideRules: OverrideRule[];
@@ -384,6 +418,19 @@ export interface QuickRuleInput {
 
 export function createQuickRule(input: QuickRuleInput): Promise<Rule> {
   return invoke<Rule>('create_quick_rule', { input });
+}
+
+export function createSmartGroup(input: SmartGroupInput): Promise<SmartGroup> {
+  return invoke<SmartGroup>('create_smart_group', { input });
+}
+
+export function updateSmartGroup(id: number, input: SmartGroupInput): Promise<SmartGroup> {
+  return invoke<SmartGroup>('update_smart_group', { id, input });
+}
+
+/** 指向它的覆盖规则不会被删，之后显示「目标不存在」 */
+export function deleteSmartGroup(id: number): Promise<void> {
+  return invoke('delete_smart_group', { id });
 }
 
 export function updateCompilerSettings(settings: CompilerSettings): Promise<CompilerSettings> {

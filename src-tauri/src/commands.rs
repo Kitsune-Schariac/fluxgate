@@ -8,7 +8,7 @@ use tauri::State;
 use crate::AppState;
 use crate::compiler::{
     self, CompileStatus, CompilerManager, CompilerSettings, QuickRuleInput, Routing, Rule,
-    RuleInput,
+    RuleInput, SmartGroup, SmartGroupInput,
 };
 use crate::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use crate::db;
@@ -174,6 +174,28 @@ pub fn create_quick_rule(
     input: QuickRuleInput,
 ) -> AppResult<Rule> {
     compiler.create_quick_rule(input)
+}
+
+#[tauri::command]
+pub fn create_smart_group(
+    compiler: State<'_, Arc<CompilerManager>>,
+    input: SmartGroupInput,
+) -> AppResult<SmartGroup> {
+    compiler.create_smart_group(input)
+}
+
+#[tauri::command]
+pub fn update_smart_group(
+    compiler: State<'_, Arc<CompilerManager>>,
+    id: i64,
+    input: SmartGroupInput,
+) -> AppResult<SmartGroup> {
+    compiler.update_smart_group(id, input)
+}
+
+#[tauri::command]
+pub fn delete_smart_group(compiler: State<'_, Arc<CompilerManager>>, id: i64) -> AppResult<()> {
+    compiler.delete_smart_group(id)
 }
 
 #[tauri::command]

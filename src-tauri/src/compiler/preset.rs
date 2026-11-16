@@ -8,17 +8,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::compile::{Base, NodeRow};
+use super::model::RESERVED_NAMES;
 use crate::subscription::region_name_zh;
-
-/// 内核内置出站与全局出口，组不能与它们重名。
-const RESERVED_NAMES: &[&str] = &[
-    "DIRECT",
-    "REJECT",
-    "REJECT-DROP",
-    "PASS",
-    "COMPATIBLE",
-    "GLOBAL",
-];
 
 /// 组和节点在内核里共用命名空间，机场完全可能有个节点就叫「日本」；撞名时加后缀，而不是让整套模板失败。
 fn free_name(base: &str, taken: &mut HashSet<String>) -> String {

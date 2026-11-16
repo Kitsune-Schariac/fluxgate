@@ -25,6 +25,16 @@ describe('targets', () => {
     // 失效的组不会在底里出现，仍显示保存时的名称，方便用户认出来
     expect(targetLabel({ kind: 'group', name: '已删掉的组' })).toBe('已删掉的组');
     expect(targetLabel({ kind: 'node', id: 1, name: '东京 01' })).toBe('东京 01');
+    // 智能组被删后规则里只剩名称快照，照样显示出来
+    expect(targetLabel({ kind: 'smart', id: 3, name: '美国稳定' })).toBe('美国稳定');
+  });
+
+  it('keys smart groups by id, apart from base groups and nodes of the same name or id', () => {
+    const smart: Target = { kind: 'smart', id: 1, name: '东京 01' };
+    expect(targetKey(smart)).not.toBe(targetKey({ kind: 'node', id: 1, name: '东京 01' }));
+    expect(targetKey(smart)).not.toBe(targetKey({ kind: 'group', name: '东京 01' }));
+    // 改名不换 id，选择器里仍认得出是同一个
+    expect(targetKey(smart)).toBe(targetKey({ kind: 'smart', id: 1, name: '改过的名字' }));
   });
 
   it('keys node targets by id so same-name nodes do not collapse', () => {

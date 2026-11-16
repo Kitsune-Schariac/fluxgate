@@ -1,4 +1,5 @@
 //! 覆盖规则与配置编译（fg-airport-base-override-rules，本任务 design.md）。
+//! 智能组（fg-smart-pool-groups）是底之外唯一由用户定义的组：只有节点池，交给切换引擎选优。
 //!
 //! 流程：覆盖规则变更（单事务写库）→ `schedule()` → 防抖 300ms → `CoreManager::reapply()`
 //! → 读库、锁外选底编译 → 成功才下发给服务 → 结果记进 `CompileStatus` 并推 `compile-status`。
@@ -19,8 +20,12 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, watch};
 
-pub use compile::{Compiled, GroupView, Issue, LocationKind, ProviderView, SmartPlan, fallback};
-pub use model::{CompilerSettings, Rule, RuleInput, RuleType, Select, Target};
+pub use compile::{
+    Compiled, GroupView, Issue, LocationKind, ProviderView, SmartGroupView, SmartPlan, fallback,
+};
+pub use model::{
+    CompilerSettings, Rule, RuleInput, RuleType, Select, SmartGroup, SmartGroupInput, Target,
+};
 
 use crate::core::{CoreManager, CoreSettings, api, with_db};
 use crate::error::{AppError, AppResult};
@@ -84,7 +89,10 @@ pub struct OverrideRuleView {
 #[serde(rename_all = "camelCase")]
 pub struct Routing {
     pub source: RoutingSource,
+    /// 底的组在前，智能组追加在后
     pub groups: Vec<GroupView>,
+    /// 智能组的定义与本次解析结果，编辑表单读它
+    pub smart_groups: Vec<SmartGroupView>,
     pub providers: Vec<ProviderView>,
     /// 底规则的原文，按原顺序
     pub base_rules: Vec<String>,
@@ -107,6 +115,7 @@ struct Inputs {
     settings: CompilerSettings,
     rules: Vec<Rule>,
     nodes: Vec<compile::NodeRow>,
+    smart: Vec<SmartGroup>,
     main: Option<MainSubscription>,
 }
 
@@ -177,6 +186,7 @@ impl CompilerManager {
             Ok(Inputs {
                 rules: store::rules(conn)?,
                 nodes: store::nodes(conn)?,
+                smart: store::smart_groups(conn)?,
                 settings,
                 main,
             })
@@ -214,6 +224,7 @@ impl CompilerManager {
             main_subscription_id: main.id,
             rules: &inputs.rules,
             nodes: &inputs.nodes,
+            smart: &inputs.smart,
         }))
     }
 
@@ -228,6 +239,17 @@ impl CompilerManager {
                     subscription_name: None,
                 },
                 groups: Vec::new(),
+                // 没有底就没有配置可进，定义照样列出来，用户还能编辑和删除
+                smart_groups: inputs
+                    .smart
+                    .iter()
+                    .map(|group| SmartGroupView {
+                        group: group.clone(),
+                        pool_size: 0,
+                        in_config: false,
+                        issue: None,
+                    })
+                    .collect(),
                 providers: Vec::new(),
                 base_rules: Vec::new(),
                 override_rules: inputs
@@ -261,6 +283,7 @@ impl CompilerManager {
             main_subscription_id: main.id,
             rules: &inputs.rules,
             nodes: &inputs.nodes,
+            smart: &inputs.smart,
         });
         Ok(Routing {
             source: RoutingSource {
@@ -269,6 +292,7 @@ impl CompilerManager {
                 subscription_name: Some(main.name.clone()),
             },
             groups: prepared.groups,
+            smart_groups: prepared.smart,
             providers: prepared.providers,
             base_rules: prepared.base_rules,
             override_rules: prepared
@@ -388,6 +412,58 @@ impl CompilerManager {
         Ok(settings)
     }
 
+    // ---- 智能组 ----
+
+    /// 保存前检查名字有没有和当前底里的组、节点撞上。编译期还会再查一遍（机场更新后才撞名的情况），
+    /// 这里先拦住是为了让用户在保存时就知道，而不是存完才看到「没有加入配置」。
+    fn ensure_smart_name_free(&self, name: &str) -> AppResult<()> {
+        let inputs = self.read_inputs()?;
+        if inputs.nodes.iter().any(|n| n.name == name) {
+            return Err(AppError::Compiler(format!(
+                "已经有一个叫「{name}」的节点，换一个名字"
+            )));
+        }
+        // 没有启用的订阅就没有底，无从撞名
+        let Some(main) = &inputs.main else {
+            return Ok(());
+        };
+        let base = match &main.config {
+            Some(config) => compile::Base::from_source_config(config.clone()),
+            None => preset::template_base(&inputs.nodes, &inputs.settings.probe_url),
+        };
+        let taken = base
+            .groups
+            .iter()
+            .any(|g| g.get("name").and_then(serde_json::Value::as_str) == Some(name));
+        if taken {
+            return Err(AppError::Compiler(format!(
+                "当前配置里已经有一个叫「{name}」的代理组，换一个名字"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn create_smart_group(&self, input: SmartGroupInput) -> AppResult<SmartGroup> {
+        let input = model::validate_smart_group(&input).map_err(AppError::Compiler)?;
+        self.ensure_smart_name_free(&input.name)?;
+        let id = self.mutate(|tx| store::insert_smart_group(tx, &input))?;
+        tracing::info!(id, name = input.name, "智能组已创建");
+        Ok(SmartGroup { id, input })
+    }
+
+    pub fn update_smart_group(&self, id: i64, input: SmartGroupInput) -> AppResult<SmartGroup> {
+        let input = model::validate_smart_group(&input).map_err(AppError::Compiler)?;
+        self.ensure_smart_name_free(&input.name)?;
+        self.mutate(|tx| store::update_smart_group(tx, id, &input))?;
+        Ok(SmartGroup { id, input })
+    }
+
+    pub fn delete_smart_group(&self, id: i64) -> AppResult<()> {
+        self.mutate(|tx| store::delete_smart_group(tx, id))?;
+        tracing::info!(id, "智能组已删除");
+        Ok(())
+    }
+
     // ---- 手动选择（内核运行时） ----
 
     pub async fn selections(&self) -> AppResult<std::collections::HashMap<String, String>> {
@@ -417,6 +493,7 @@ impl CompilerManager {
             main_subscription_id: main.id,
             rules: &inputs.rules,
             nodes: &inputs.nodes,
+            smart: &inputs.smart,
         });
         let group = prepared
             .groups
@@ -425,7 +502,8 @@ impl CompilerManager {
             .ok_or_else(|| {
                 AppError::Compiler("这个代理组不在当前配置里，可能已被机场更新删除".into())
             })?;
-        if group.taken_over {
+        // 池为空的智能组不在引擎计划里（taken_over 为 false），但它的成员同样不该手动改
+        if group.taken_over || group.smart_id.is_some() {
             return Err(AppError::Compiler(
                 "这个组由 FluxGate 引擎自动选择，不能手动切换".into(),
             ));

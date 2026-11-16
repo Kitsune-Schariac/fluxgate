@@ -23,15 +23,22 @@ const OUTBOUND_OPTIONS: readonly TargetOption[] = [
   { key: 'reject', label: '拒绝（REJECT）', target: { kind: 'reject' } },
 ];
 
-/** 覆盖规则的目标选择器：出站、底的代理组、配置里的节点，节点多时靠搜索缩小范围 */
+/** 覆盖规则的目标选择器：出站、智能组、底的代理组、配置里的节点，节点多时靠搜索缩小范围 */
 export function TargetPicker({ groups, nodes, value, disabled = false, onChange }: TargetPickerProps) {
   const [query, setQuery] = useState('');
   const selectedKey = targetKey(value);
   const needle = query.trim().toLowerCase();
 
+  // groups 里底的组和智能组混在一起：智能组按 id 引用，要单独成区、给出不同形状的目标
   const groupOptions = useMemo(() => {
     const matches = (label: string) => needle === '' || label.toLowerCase().includes(needle);
-    return groups.filter((g) => matches(g.name));
+    return groups.filter((g) => g.smartId === null && matches(g.name));
+  }, [groups, needle]);
+  const smartOptions = useMemo(() => {
+    const matches = (label: string) => needle === '' || label.toLowerCase().includes(needle);
+    return groups.flatMap((g) =>
+      g.smartId !== null && matches(g.name) ? [{ id: g.smartId, name: g.name }] : [],
+    );
   }, [groups, needle]);
   const nodeSections = useMemo(() => {
     const matches = (label: string) => needle === '' || label.toLowerCase().includes(needle);
@@ -45,11 +52,13 @@ export function TargetPicker({ groups, nodes, value, disabled = false, onChange 
 
   // 保存时目标存在，机场更新后可能消失；这里只提示，改不改由用户决定
   const missing =
-    value.kind === 'group' && !groups.some((g) => g.name === value.name)
+    value.kind === 'group' && !groups.some((g) => g.smartId === null && g.name === value.name)
       ? '当前底里没有这个代理组'
       : value.kind === 'node' && !nodes.some((n) => n.id === value.id || n.name === value.name)
         ? '这个节点已不在订阅里'
-        : null;
+        : value.kind === 'smart' && !groups.some((g) => g.smartId === value.id)
+          ? '这个智能组已被删除，或因重名没有生效'
+          : null;
 
   const renderOption = (option: TargetOption) => {
     const selected = option.key === selectedKey;
@@ -100,6 +109,14 @@ export function TargetPicker({ groups, nodes, value, disabled = false, onChange 
         <div role="group" aria-label="出站">
           {OUTBOUND_OPTIONS.map(renderOption)}
         </div>
+        {smartOptions.length > 0 && (
+          <div role="group" aria-label="智能组">
+            {smartOptions.map((s) => {
+              const target: Target = { kind: 'smart', id: s.id, name: s.name };
+              return renderOption({ key: targetKey(target), label: s.name, target });
+            })}
+          </div>
+        )}
         {groupOptions.length > 0 && (
           <div role="group" aria-label="代理组">
             {groupOptions.map((g) => {
@@ -116,7 +133,7 @@ export function TargetPicker({ groups, nodes, value, disabled = false, onChange 
             })}
           </div>
         ))}
-        {groupOptions.length === 0 && nodeSections.length === 0 && (
+        {smartOptions.length === 0 && groupOptions.length === 0 && nodeSections.length === 0 && (
           <p className="px-2 py-1.5 text-sm text-fg-muted">没有匹配的代理组或节点。</p>
         )}
       </div>

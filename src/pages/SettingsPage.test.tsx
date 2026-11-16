@@ -44,6 +44,7 @@ const compilerSettings: CompilerSettings = {
 const routing: Routing = {
   source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A' },
   groups: [],
+  smartGroups: [],
   providers: [],
   baseRules: [],
   overrideRules: [],
