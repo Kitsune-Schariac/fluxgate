@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +14,7 @@ import {
   type Routing,
   type Subscription,
 } from '../lib/ipc';
+import { ToastProvider } from '../components/Toast';
 import { SubscriptionsPage } from './SubscriptionsPage';
 
 const airport: Subscription = {
@@ -102,7 +103,7 @@ describe('SubscriptionsPage', () => {
   it('shows subscription status, usage and last error', async () => {
     render(<SubscriptionsPage />);
 
-    expect(await screen.findByText('机场A', { selector: 'span' })).toBeDefined();
+    expect(await screen.findByRole('heading', { name: '机场A' })).toBeDefined();
     // 只显示主机名，不铺开带 token 的完整链接
     expect(screen.getByText('sub.example.com')).toBeDefined();
     expect(screen.queryByText(/SECRET/)).toBeNull();
@@ -118,7 +119,7 @@ describe('SubscriptionsPage', () => {
       .mockRejectedValueOnce('订阅里没有可用节点（跳过 4 条，过滤 0 条）')
       .mockResolvedValueOnce(airport);
     render(<SubscriptionsPage />);
-    await screen.findByText('机场A', { selector: 'span' });
+    await screen.findByRole('heading', { name: '机场A' });
 
     await user.click(screen.getByRole('button', { name: '添加订阅' }));
     const dialog = screen.getByRole('dialog', { name: '添加订阅' });
@@ -141,7 +142,7 @@ describe('SubscriptionsPage', () => {
   it('confirms before deleting', async () => {
     const user = userEvent.setup();
     render(<SubscriptionsPage />);
-    await screen.findByText('机场A', { selector: 'span' });
+    await screen.findByRole('heading', { name: '机场A' });
 
     await user.click(screen.getByRole('button', { name: '删除 机场A' }));
     const dialog = screen.getByRole('dialog', { name: '删除订阅' });
@@ -152,7 +153,7 @@ describe('SubscriptionsPage', () => {
     expect(deleteSubscription).toHaveBeenCalledWith(1);
   });
 
-  it('marks the effective main subscription only when there are several', async () => {
+  it('puts the effective main subscription on top and the rest below', async () => {
     vi.mocked(listSubscriptions).mockResolvedValue([airport, second]);
     vi.mocked(getRouting).mockResolvedValue({
       ...routing,
@@ -160,34 +161,84 @@ describe('SubscriptionsPage', () => {
     });
     render(<SubscriptionsPage />);
 
-    const rows = await screen.findAllByRole('listitem');
-    const subscriptions = screen.getByRole('list');
-    await within(subscriptions).findByText('主订阅');
-    expect(within(rows[0] as HTMLElement).queryByText('主订阅')).toBeNull();
-    expect(within(rows[1] as HTMLElement).getByText('主订阅')).toBeTruthy();
-    expect(within(rows[0] as HTMLElement).getByRole('button', { name: '设为主订阅' })).toBeTruthy();
-    expect(within(rows[1] as HTMLElement).queryByRole('button', { name: '设为主订阅' })).toBeNull();
+    const main = await screen.findByRole('region', { name: '订阅 机场B' });
+    expect(within(main).getByText('主订阅')).toBeTruthy();
+    expect(within(main).getByText('机场完整配置托管', { exact: false })).toBeTruthy();
+    expect(within(main).queryByRole('button', { name: '设为主订阅' })).toBeNull();
+
+    const others = screen.getByRole('list', { name: '其他订阅' });
+    expect(within(others).getByText('机场A')).toBeTruthy();
+    expect(within(others).getByRole('button', { name: '设为主订阅' })).toBeTruthy();
   });
 
-  it('sets another subscription as the main one', async () => {
+  it('sets another subscription as the main one and can undo it', async () => {
     const user = userEvent.setup();
     vi.mocked(listSubscriptions).mockResolvedValue([airport, second]);
-    render(<SubscriptionsPage />);
+    render(
+      <ToastProvider>
+        <SubscriptionsPage />
+      </ToastProvider>,
+    );
 
-    const subscriptions = await screen.findByRole('list');
-    await within(subscriptions).findByText('主订阅');
-    await user.click(screen.getByRole('button', { name: '设为主订阅' }));
-
+    const others = await screen.findByRole('list', { name: '其他订阅' });
+    await user.click(await within(others).findByRole('button', { name: '设为主订阅' }));
     expect(vi.mocked(updateCompilerSettings)).toHaveBeenCalledWith({
       ...compilerSettings,
       mainSubscriptionId: 2,
+    });
+
+    await user.click(await screen.findByRole('button', { name: '撤销' }));
+    expect(vi.mocked(updateCompilerSettings)).toHaveBeenLastCalledWith({
+      ...compilerSettings,
+      mainSubscriptionId: 1,
     });
   });
 
   it('does not mention the main subscription when there is only one', async () => {
     render(<SubscriptionsPage />);
-    await screen.findByText('机场A', { selector: 'span' });
+    await screen.findByRole('heading', { name: '机场A' });
     expect(screen.queryByText('主订阅')).toBeNull();
     expect(screen.queryByRole('button', { name: '设为主订阅' })).toBeNull();
+  });
+
+  describe('pasting a link', () => {
+    function paste(target: EventTarget, text: string) {
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: { getData: () => text } });
+      target.dispatchEvent(event);
+    }
+
+    it('opens the add dialog with the pasted link filled in', async () => {
+      render(<SubscriptionsPage />);
+      await screen.findByRole('heading', { name: '机场A' });
+
+      act(() => {
+        paste(document.body, '  https://new.example.com/sub?token=abc  ');
+      });
+
+      const dialog = await screen.findByRole('dialog', { name: '添加订阅' });
+      expect(
+        within(dialog).getByRole<HTMLInputElement>('textbox', { name: '订阅链接' }).value,
+      ).toBe('https://new.example.com/sub?token=abc');
+    });
+
+    it('ignores text that is not a link and pastes into inputs as usual', async () => {
+      const user = userEvent.setup();
+      render(<SubscriptionsPage />);
+      await screen.findByRole('heading', { name: '机场A' });
+
+      act(() => {
+        paste(document.body, 'just some text');
+      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      await user.click(screen.getByRole('button', { name: '添加订阅' }));
+      const input = screen.getByRole('textbox', { name: '订阅链接' });
+      act(() => {
+        paste(input, 'https://other.example.com/s');
+      });
+      // 已经有对话框开着：不会再开第二个，也不会把内容塞进去
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    });
   });
 });
