@@ -19,7 +19,7 @@ import { NAV_ITEMS, type NavItem, type PageId } from './navigation';
 import { ConnectionsPage } from './pages/ConnectionsPage';
 import { HomePage } from './pages/HomePage';
 import { LogsPage } from './pages/LogsPage';
-import { OrchestrationPage } from './pages/OrchestrationPage';
+import { ProxyPage } from './pages/ProxyPage';
 import { RulesPage } from './pages/RulesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StatsPage } from './pages/StatsPage';
@@ -179,7 +179,15 @@ function renderPage(item: NavItem, shared: Shared) {
     case 'subs':
       return <SubscriptionsPage />;
     case 'proxy':
-      return <OrchestrationPage focus={shared.focus} openGroup={shared.openGroup} />;
+      return (
+        <ProxyPage
+          focus={shared.focus}
+          openGroup={shared.openGroup}
+          mode={shared.core.status?.settings.mode ?? 'rule'}
+          delays={shared.delays}
+          main={shared.main}
+        />
+      );
     case 'rules':
       return <RulesPage focus={shared.focus} />;
     case 'conn':

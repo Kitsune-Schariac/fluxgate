@@ -12,14 +12,25 @@ import {
   listNodes,
   listSubscriptions,
   selectGroupMember,
+  testDelays,
   updateSmartGroup,
   type CompileStatus,
+  type Issue,
   type Node,
   type Routing,
   type SmartGroupView,
   type Subscription,
 } from '../lib/ipc';
-import { OrchestrationPage } from './OrchestrationPage';
+import { useDelays } from '../hooks/useDelays';
+import { useMainExit } from '../hooks/useMainExit';
+import { ProxyPage } from './ProxyPage';
+
+// 延迟和当前选择由 App 顶层传入；测试里用真实的 hook 接上被 mock 的 ipc
+function Harness({ focus = null }: { focus?: Issue['location'] | null }) {
+  const delays = useDelays(true);
+  const main = useMainExit({ routing: null, mode: 'rule', coreRunning: true, appliedAt: 1 });
+  return <ProxyPage focus={focus} mode="rule" delays={delays} main={main} />;
+}
 
 const nodes: Node[] = [
   { id: 1, name: '日本 东京 01', type: 'vmess', region: 'JP', subscriptionId: 1, subscriptionName: '机场A' },
@@ -169,10 +180,13 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
     Promise.resolve({ state: 'inactive', current: null, lastDecisionAt: null, error: null, nodes: [] }),
   ),
   listSwitchEvents: vi.fn(() => Promise.resolve([])),
+  getDelays: vi.fn(() => Promise.resolve({ '日本 东京 01': 180, '新加坡 01': 45 })),
+  onDelayResult: vi.fn(() => Promise.resolve(() => undefined)),
+  testDelays: vi.fn(() => Promise.resolve()),
   onEngineGroupUpdated: vi.fn(() => Promise.resolve(() => undefined)),
 }));
 
-describe('OrchestrationPage', () => {
+describe('ProxyPage', () => {
   beforeEach(() => {
     vi.mocked(getRouting).mockResolvedValue(routing);
     vi.mocked(listNodes).mockResolvedValue(nodes);
@@ -192,7 +206,7 @@ describe('OrchestrationPage', () => {
   });
 
   it('shows where the base comes from and marks taken-over groups', async () => {
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
 
     expect(await screen.findByText(/底来自机场「机场A」/)).toBeTruthy();
     const list = screen.getByRole('list', { name: '代理组列表' });
@@ -202,7 +216,7 @@ describe('OrchestrationPage', () => {
 
   it('switches the member of a select group', async () => {
     const user = userEvent.setup();
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
 
     await user.click(await screen.findByRole('button', { name: /节点选择/ }));
     const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
@@ -217,7 +231,7 @@ describe('OrchestrationPage', () => {
   it('shows why switching failed instead of changing the selection', async () => {
     const user = userEvent.setup();
     vi.mocked(selectGroupMember).mockRejectedValue('内核未运行，无法切换');
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
 
     await user.click(await screen.findByRole('button', { name: /节点选择/ }));
     const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
@@ -228,7 +242,7 @@ describe('OrchestrationPage', () => {
 
   it('shows members read-only for groups the engine does not manage', async () => {
     const user = userEvent.setup();
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
 
     await user.click(await screen.findByRole('button', { name: /落地/ }));
     const members = await screen.findByRole('list', { name: '落地 的成员' });
@@ -239,7 +253,7 @@ describe('OrchestrationPage', () => {
 
   it('reuses the smart runtime panel for taken-over groups', async () => {
     const user = userEvent.setup();
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
 
     await user.click(await screen.findByRole('button', { name: /自动选择/ }));
     expect(screen.getByText('由 FluxGate 引擎接管')).toBeTruthy();
@@ -249,7 +263,7 @@ describe('OrchestrationPage', () => {
 
   it('explains groups whose members are expanded by the kernel', async () => {
     const user = userEvent.setup();
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
 
     await user.click(await screen.findByRole('button', { name: /动态组/ }));
     expect(screen.getByText(/成员由内核按 use \/ include-all\* 动态展开/)).toBeTruthy();
@@ -259,11 +273,11 @@ describe('OrchestrationPage', () => {
   it('does not offer switching before the config reached the kernel', async () => {
     const user = userEvent.setup();
     vi.mocked(getGroupSelections).mockResolvedValue({});
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
 
     await user.click(await screen.findByRole('button', { name: /节点选择/ }));
     expect(await screen.findByText('内核未运行，或配置还没有下发，暂时不能切换。')).toBeTruthy();
-    expect(screen.queryByRole('radiogroup')).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
   });
 
   it('describes a template base', async () => {
@@ -271,7 +285,7 @@ describe('OrchestrationPage', () => {
       ...routing,
       source: { kind: 'template', subscriptionId: 1, subscriptionName: '机场A', providesDns: false },
     });
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
     expect(await screen.findByText(/底由默认模板生成/)).toBeTruthy();
   });
 
@@ -282,7 +296,7 @@ describe('OrchestrationPage', () => {
       groups: [],
       baseRules: [],
     });
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
     expect(await screen.findByText(/还没有启用任何订阅/)).toBeTruthy();
     expect(screen.getByText('当前配置里没有代理组。')).toBeTruthy();
   });
@@ -291,7 +305,7 @@ describe('OrchestrationPage', () => {
     it('creates a region pool and rereads the routing', async () => {
       const user = userEvent.setup();
       vi.mocked(createSmartGroup).mockResolvedValue({ ...usPool });
-      render(<OrchestrationPage focus={null} />);
+      render(<Harness />);
 
       await user.click(await screen.findByRole('button', { name: '新建智能组' }));
       const dialog = screen.getByRole('dialog', { name: '新建智能组' });
@@ -316,7 +330,7 @@ describe('OrchestrationPage', () => {
     it('creates a hand-picked pool and keeps the dialog open on a backend error', async () => {
       const user = userEvent.setup();
       vi.mocked(createSmartGroup).mockRejectedValue('已经有一个叫「手选」的智能组');
-      render(<OrchestrationPage focus={null} />);
+      render(<Harness />);
 
       await user.click(await screen.findByRole('button', { name: '新建智能组' }));
       const dialog = screen.getByRole('dialog', { name: '新建智能组' });
@@ -343,18 +357,18 @@ describe('OrchestrationPage', () => {
       const user = userEvent.setup();
       vi.mocked(getRouting).mockResolvedValue(withSmart);
       vi.mocked(getGroupSelections).mockResolvedValue({ 美国稳定: '日本 东京 01' });
-      render(<OrchestrationPage focus={null} />);
+      render(<Harness />);
 
       const list = await screen.findByRole('list', { name: '代理组列表' });
-      expect(within(list).getByText('智能组 · 1 个节点')).toBeTruthy();
-      await user.click(within(list).getByRole('button', { name: /美国稳定/ }));
+      // 组列表直接显示当前选中的节点
+      await user.click(await within(list).findByRole('button', { name: /美国稳定.*日本 东京 01/ }));
 
       expect(screen.getByRole('heading', { name: '智能组「美国稳定」' })).toBeTruthy();
       expect(screen.getByText('日本的全部节点，当前可用 1 个')).toBeTruthy();
       expect(screen.getByText('https://ai.example/probe')).toBeTruthy();
       expect(screen.getByText('只在当前节点故障时切换')).toBeTruthy();
       expect(screen.getByText('由 FluxGate 引擎选节点')).toBeTruthy();
-      expect(screen.queryByRole('radiogroup')).toBeNull();
+      expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
       expect(await screen.findByRole('heading', { name: '运行状态' })).toBeTruthy();
       expect(vi.mocked(getSmartGroupStatus)).toHaveBeenCalledWith('美国稳定');
     });
@@ -363,7 +377,7 @@ describe('OrchestrationPage', () => {
       const user = userEvent.setup();
       vi.mocked(getRouting).mockResolvedValue(withSmart);
       vi.mocked(updateSmartGroup).mockResolvedValue({ ...usPool, name: '日本稳定' });
-      render(<OrchestrationPage focus={null} />);
+      render(<Harness />);
 
       await user.click(await screen.findByRole('button', { name: /美国稳定/ }));
       await user.click(screen.getByRole('button', { name: '编辑' }));
@@ -387,21 +401,21 @@ describe('OrchestrationPage', () => {
       const user = userEvent.setup();
       vi.mocked(getRouting).mockResolvedValue(withSmart);
       vi.mocked(getGroupSelections).mockResolvedValue({ 手选: 'REJECT' });
-      render(<OrchestrationPage focus={null} />);
+      render(<Harness />);
 
       const list = await screen.findByRole('list', { name: '代理组列表' });
       expect(within(list).getByText('智能组 · 节点池为空')).toBeTruthy();
       await user.click(within(list).getByRole('button', { name: /手选/ }));
 
       expect(screen.getByRole('alert').textContent).toContain('节点池是空的，走它的流量会被拦截');
-      expect(screen.queryByRole('radiogroup')).toBeNull();
+      expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
       expect(screen.queryByRole('heading', { name: '运行状态' })).toBeNull();
     });
 
     it('lists a smart group that clashes with a base group separately and lets it be fixed', async () => {
       const user = userEvent.setup();
       vi.mocked(getRouting).mockResolvedValue(withSmart);
-      render(<OrchestrationPage focus={null} />);
+      render(<Harness />);
 
       const list = await screen.findByRole('list', { name: '代理组列表' });
       // 底里那个「落地」和撞名的智能组各占一行，互不顶替
@@ -415,16 +429,14 @@ describe('OrchestrationPage', () => {
 
     it('selects the smart group an issue points at', async () => {
       vi.mocked(getRouting).mockResolvedValue(withSmart);
-      render(
-        <OrchestrationPage focus={{ kind: 'group', id: 8 }} />,
-      );
+      render(<Harness focus={{ kind: 'group', id: 8 }} />);
       expect(await screen.findByRole('heading', { name: '智能组「手选」' })).toBeTruthy();
     });
 
     it('confirms deletion and says how many rules will break', async () => {
       const user = userEvent.setup();
       vi.mocked(getRouting).mockResolvedValue(withSmart);
-      render(<OrchestrationPage focus={null} />);
+      render(<Harness />);
 
       await user.click(await screen.findByRole('button', { name: /美国稳定/ }));
       await user.click(screen.getByRole('button', { name: '删除' }));
@@ -445,7 +457,7 @@ describe('OrchestrationPage', () => {
         baseRules: [],
         smartGroups: [{ ...usPool, inConfig: false }],
       });
-      render(<OrchestrationPage focus={null} />);
+      render(<Harness />);
 
       const list = await screen.findByRole('list', { name: '代理组列表' });
       expect(within(list).getByRole('button', { name: /美国稳定.*未生效/ })).toBeTruthy();
@@ -454,7 +466,61 @@ describe('OrchestrationPage', () => {
 
   it('shows a read error', async () => {
     vi.mocked(getRouting).mockRejectedValue('数据库损坏');
-    render(<OrchestrationPage focus={null} />);
+    render(<Harness />);
     expect((await screen.findByRole('alert')).textContent).toContain('数据库损坏');
+  });
+
+  describe('members', () => {
+    it('shows latency, filters by region name and sorts by latency', async () => {
+      const user = userEvent.setup();
+      render(<Harness />);
+
+      await user.click(await screen.findByRole('button', { name: /节点选择/ }));
+      const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
+      const radios = within(choices).getAllByRole('radio');
+      // 节点按延迟从低到高，组和内置出站排在后面
+      expect(radios.map((r) => r.textContent).slice(0, 2)).toEqual([
+        expect.stringContaining('新加坡 01'),
+        expect.stringContaining('日本 东京 01'),
+      ]);
+      expect(radios).toHaveLength(4);
+      expect(within(choices).getByText('45 ms')).toBeTruthy();
+
+      await user.type(screen.getByRole('searchbox', { name: '搜索节点' }), '日本');
+      expect(within(choices).getAllByRole('radio')).toHaveLength(1);
+    });
+
+    it('tests the visible nodes of a group', async () => {
+      const user = userEvent.setup();
+      render(<Harness />);
+
+      await user.click(await screen.findByRole('button', { name: /节点选择/ }));
+      await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
+      await user.click(screen.getByRole('button', { name: '测速' }));
+
+      expect(vi.mocked(testDelays)).toHaveBeenCalledWith(['新加坡 01', '日本 东京 01']);
+    });
+
+    it('lists every node of the enabled subscriptions as a read-only library', async () => {
+      const user = userEvent.setup();
+      render(<Harness />);
+
+      await user.click(await screen.findByRole('button', { name: /全部节点/ }));
+      const all = screen.getByRole('list', { name: '全部节点' });
+      expect(within(all).getAllByRole('listitem')).toHaveLength(2);
+      expect(within(all).getAllByText('机场A')).toHaveLength(2);
+      expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
+    });
+
+    it('pins a select group as the main exit', async () => {
+      const user = userEvent.setup();
+      render(<Harness />);
+
+      await user.click(await screen.findByRole('button', { name: /节点选择/ }));
+      await user.click(screen.getByRole('button', { name: '钉为主出口' }));
+
+      expect(localStorage.getItem('fluxgate.mainGroup')).toBe('节点选择');
+      expect(screen.getByRole('button', { name: '取消钉选' })).toBeTruthy();
+    });
   });
 });

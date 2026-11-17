@@ -99,7 +99,7 @@ describe('SubscriptionsPage', () => {
     vi.mocked(updateCompilerSettings).mockImplementation((next) => Promise.resolve(next));
   });
 
-  it('shows subscription status, usage, last error and nodes', async () => {
+  it('shows subscription status, usage and last error', async () => {
     render(<SubscriptionsPage />);
 
     expect(await screen.findByText('机场A', { selector: 'span' })).toBeDefined();
@@ -110,24 +110,6 @@ describe('SubscriptionsPage', () => {
     expect(screen.getByText('已用 10 GB / 100 GB')).toBeDefined();
     expect(screen.getByRole('meter', { name: '已用流量' }).getAttribute('aria-valuenow')).toBe('10');
     expect(screen.getByRole('alert').textContent).toContain('服务器返回 HTTP 403');
-
-    const table = screen.getByRole('table');
-    expect(within(table).getByText('日本')).toBeDefined();
-    expect(within(table).getByText('新加坡')).toBeDefined();
-  });
-
-  it('filters nodes by region and name', async () => {
-    const user = userEvent.setup();
-    render(<SubscriptionsPage />);
-    await screen.findByRole('table');
-
-    await user.selectOptions(screen.getByRole('combobox', { name: '按地区筛选' }), 'SG');
-    expect(within(screen.getByRole('table')).queryByText('🇯🇵 日本 01')).toBeNull();
-    expect(screen.getByText('1 / 2 个')).toBeDefined();
-
-    await user.selectOptions(screen.getByRole('combobox', { name: '按地区筛选' }), 'all');
-    await user.type(screen.getByRole('searchbox', { name: '搜索节点名称' }), '日本');
-    expect(within(screen.getByRole('table')).queryByText('新加坡 IPLC')).toBeNull();
   });
 
   it('adds a remote subscription and keeps the dialog open on failure', async () => {
@@ -136,7 +118,7 @@ describe('SubscriptionsPage', () => {
       .mockRejectedValueOnce('订阅里没有可用节点（跳过 4 条，过滤 0 条）')
       .mockResolvedValueOnce(airport);
     render(<SubscriptionsPage />);
-    await screen.findByRole('table');
+    await screen.findByText('机场A', { selector: 'span' });
 
     await user.click(screen.getByRole('button', { name: '添加订阅' }));
     const dialog = screen.getByRole('dialog', { name: '添加订阅' });
@@ -159,7 +141,7 @@ describe('SubscriptionsPage', () => {
   it('confirms before deleting', async () => {
     const user = userEvent.setup();
     render(<SubscriptionsPage />);
-    await screen.findByRole('table');
+    await screen.findByText('机场A', { selector: 'span' });
 
     await user.click(screen.getByRole('button', { name: '删除 机场A' }));
     const dialog = screen.getByRole('dialog', { name: '删除订阅' });
@@ -204,7 +186,7 @@ describe('SubscriptionsPage', () => {
 
   it('does not mention the main subscription when there is only one', async () => {
     render(<SubscriptionsPage />);
-    await screen.findByRole('table');
+    await screen.findByText('机场A', { selector: 'span' });
     expect(screen.queryByText('主订阅')).toBeNull();
     expect(screen.queryByRole('button', { name: '设为主订阅' })).toBeNull();
   });

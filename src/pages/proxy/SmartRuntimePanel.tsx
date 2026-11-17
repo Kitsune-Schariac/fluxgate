@@ -55,7 +55,18 @@ export function SmartRuntimePanel({ groupName }: SmartRuntimePanelProps) {
             {group.error}
           </p>
         )}
-        {group.nodes.length > 0 && <NodeTable nodes={group.nodes} current={group.current} />}
+        {group.nodes.length > 0 && (
+          // 十列指标平时用不上，默认收起，只在排查切换原因时展开
+          <details className="group">
+            <summary className="flex w-fit cursor-pointer items-center gap-1 rounded-md text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-accent">
+              <ChevronRight aria-hidden size={14} className="text-fg-muted group-open:rotate-90 motion-safe:transition-transform" />
+              每个节点的指标与分数
+            </summary>
+            <div className="mt-2">
+              <NodeTable nodes={group.nodes} current={group.current} />
+            </div>
+          </details>
+        )}
         <History events={events} />
       </div>
     );

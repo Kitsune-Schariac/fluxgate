@@ -1,9 +1,8 @@
-import { Pencil, Plus, RotateCw, Search, Star, Trash2, type LucideIcon } from 'lucide-react';
+import { Pencil, Plus, RotateCw, Star, Trash2, type LucideIcon } from 'lucide-react';
 import {
   useCallback,
   useEffect,
   useId,
-  useMemo,
   useState,
   type SyntheticEvent,
   type ReactNode,
@@ -26,7 +25,6 @@ import {
   refreshSubscription,
   replaceLocalContent,
   updateCompilerSettings,
-  type Node,
   type Routing,
   type Subscription,
   type SubscriptionPatch,
@@ -38,7 +36,6 @@ import {
   hostOf,
   INTERVAL_OPTIONS,
   intervalText,
-  regionName,
   relativeTime,
   usageOf,
 } from '../lib/subscription';
@@ -190,10 +187,6 @@ export function SubscriptionsPage() {
             </p>
           )}
         </Panel>
-
-        {state.status === 'ready' && state.subscriptions.length > 0 && (
-          <NodesPanel subscriptions={state.subscriptions} nodes={state.nodes} />
-        )}
       </div>
 
       {dialog?.kind === 'add' && <AddDialog onClose={closeDialog} onDone={finishDialog} />}
@@ -388,128 +381,6 @@ function IconButton({
     </button>
   );
 }
-
-function NodesPanel({ subscriptions, nodes }: { subscriptions: Subscription[]; nodes: Node[] }) {
-  const [subFilter, setSubFilter] = useState('all');
-  const [regionFilter, setRegionFilter] = useState('all');
-  const [query, setQuery] = useState('');
-
-  // 地区下拉只列出实际出现过的地区，按节点数从多到少
-  const regions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const node of nodes) {
-      const key = node.region ?? 'none';
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  }, [nodes]);
-
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return nodes.filter(
-      (node) =>
-        (subFilter === 'all' || String(node.subscriptionId) === subFilter) &&
-        (regionFilter === 'all' || (node.region ?? 'none') === regionFilter) &&
-        (q === '' || node.name.toLowerCase().includes(q)),
-    );
-  }, [nodes, subFilter, regionFilter, query]);
-
-  return (
-    <Panel title="节点">
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <select
-          aria-label="按订阅筛选"
-          className={CONTROL}
-          value={subFilter}
-          onChange={(e) => {
-            setSubFilter(e.target.value);
-          }}
-        >
-          <option value="all">全部订阅</option>
-          {subscriptions.map((sub) => (
-            <option key={sub.id} value={String(sub.id)}>
-              {sub.name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="按地区筛选"
-          className={CONTROL}
-          value={regionFilter}
-          onChange={(e) => {
-            setRegionFilter(e.target.value);
-          }}
-        >
-          <option value="all">全部地区</option>
-          {regions.map(([code, count]) => (
-            <option key={code} value={code}>
-              {regionName(code === 'none' ? null : code)}（{count}）
-            </option>
-          ))}
-        </select>
-        <label className="relative min-w-40 flex-1">
-          <Search
-            aria-hidden
-            size={15}
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-muted"
-          />
-          <input
-            type="search"
-            aria-label="搜索节点名称"
-            placeholder="搜索节点名称"
-            className={[INPUT, 'pl-8'].join(' ')}
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-            }}
-          />
-        </label>
-        <span className="text-xs text-fg-muted">
-          {visible.length === nodes.length
-            ? `共 ${nodes.length} 个`
-            : `${visible.length} / ${nodes.length} 个`}
-        </span>
-      </div>
-
-      {visible.length === 0 ? (
-        <p className="text-sm text-fg-muted">没有符合条件的节点。</p>
-      ) : (
-        <div className="max-h-[480px] overflow-auto">
-          <table className="w-full text-sm">
-            <thead className="sticky top-0 bg-surface text-left text-xs text-fg-muted">
-              <tr>
-                <th className="py-1.5 pr-3 font-normal">名称</th>
-                <th className="py-1.5 pr-3 font-normal">类型</th>
-                <th className="py-1.5 pr-3 font-normal">地区</th>
-                <th className="py-1.5 font-normal">订阅</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((node) => (
-                <tr key={node.id} className="border-t border-line">
-                  <td className="max-w-72 truncate py-1.5 pr-3 select-text">{node.name}</td>
-                  <td className="py-1.5 pr-3 font-mono text-xs text-fg-muted">{node.type}</td>
-                  <td
-                    className={[
-                      'py-1.5 pr-3 whitespace-nowrap',
-                      node.region === null ? 'text-fg-muted' : '',
-                    ].join(' ')}
-                  >
-                    {regionName(node.region)}
-                  </td>
-                  <td className="max-w-40 truncate py-1.5 text-fg-muted">{node.subscriptionName}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Panel>
-  );
-}
-
-
-
 
 interface RemoteFormValue {
   url: string;
