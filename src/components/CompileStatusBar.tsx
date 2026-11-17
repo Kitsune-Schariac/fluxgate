@@ -27,7 +27,7 @@ export function CompileStatusBar({ status, onLocate }: CompileStatusBarProps) {
       <div className="mb-4 flex flex-col gap-2" role="status">
         {status.appliedAt !== null && (
           <p className="flex items-center gap-2 text-xs text-fg-muted">
-            <CircleCheck aria-hidden size={14} className="text-accent" />
+            <CircleCheck aria-hidden size={14} className="text-accent-text" />
             配置已生效（{new Date(status.appliedAt * 1000).toLocaleTimeString('zh-CN')}）
           </p>
         )}
@@ -80,7 +80,7 @@ function IssueList({
               onLocate(issue.location);
             }}
             className={[
-              'flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-accent outline-none',
+              'flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-accent-text outline-none',
               'hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-accent',
             ].join(' ')}
           >

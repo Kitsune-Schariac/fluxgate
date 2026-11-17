@@ -148,7 +148,7 @@ function NodeTable({
                 ].join(' ')}
               >
                 <td className="max-w-56 truncate px-2 py-1.5 select-text">
-                  {isCurrent && <span className="mr-1.5 font-medium text-accent">当前</span>}
+                  {isCurrent && <span className="mr-1.5 font-medium text-accent-text">当前</span>}
                   {n.name}
                 </td>
                 <td

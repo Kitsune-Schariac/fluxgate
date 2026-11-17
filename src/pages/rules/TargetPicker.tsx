@@ -75,7 +75,7 @@ export function TargetPicker({ groups, nodes, value, disabled = false, onChange 
         className={[
           'flex h-7 w-full min-w-0 items-center rounded px-2 text-left text-sm outline-none',
           'focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 motion-safe:transition-colors',
-          selected ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-surface-2',
+          selected ? 'bg-accent-soft font-medium text-accent-text' : 'hover:bg-surface-2',
         ].join(' ')}
       >
         <span className="truncate">{option.label}</span>

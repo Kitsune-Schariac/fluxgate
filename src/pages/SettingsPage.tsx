@@ -1,4 +1,4 @@
-import { Monitor, Moon, RotateCw, Save, Sun } from 'lucide-react';
+import { Check, Monitor, Moon, Pipette, RotateCw, Save, Sun } from 'lucide-react';
 import { useState, type SyntheticEvent } from 'react';
 
 import { CompileStatusBar } from '../components/CompileStatusBar';
@@ -21,6 +21,7 @@ import {
   type DnsMode,
   type Issue,
 } from '../lib/ipc';
+import { ACCENT_PRESETS, accentColor, readableOn } from '../lib/accent';
 import { SCORE_VARIABLES } from '../lib/routing';
 import { CONTROL, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
@@ -72,6 +73,7 @@ export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPagePr
               onChange={theme.setPreference}
             />
           </div>
+          <AccentPicker theme={theme} />
         </Panel>
         <Panel title="启动">
           <div className="flex items-center justify-between gap-4">
@@ -148,6 +150,103 @@ export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPagePr
         </Panel>
       </div>
     </>
+  );
+}
+
+const SWATCH = [
+  // 描边：石墨这类深色色块放在深色卡片上会和底色糊在一起
+  'relative flex size-7 shrink-0 items-center justify-center rounded-full border border-line outline-none',
+  'focus-visible:ring-2 focus-visible:ring-accent-text focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+].join(' ');
+const SWATCH_SELECTED = 'ring-2 ring-accent-text ring-offset-2 ring-offset-surface';
+
+/** 强调色：8 个预设 + 自定义取色，下面一行预览各类控件在当前颜色下的实际效果 */
+function AccentPicker({ theme }: { theme: ThemeController }) {
+  const current = theme.accent;
+  // 还没选过自定义色时，取色器从一个和预设都不同的橙红开始
+  const customHex = current.kind === 'custom' ? current.color : '#e8590c';
+  const customSelected = current.kind === 'custom';
+
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p id="accent-label" className="text-sm">
+            强调色
+          </p>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            按钮、开关、进度条、图表和关键数字使用这个颜色
+          </p>
+        </div>
+        <div role="group" aria-labelledby="accent-label" className="flex flex-wrap items-center gap-2">
+          {ACCENT_PRESETS.map((preset) => {
+            const selected = current.kind === 'preset' && current.id === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                aria-label={preset.label}
+                aria-pressed={selected}
+                title={preset.label}
+                onClick={() => {
+                  theme.setAccent({ kind: 'preset', id: preset.id });
+                }}
+                className={[SWATCH, selected ? SWATCH_SELECTED : ''].join(' ')}
+                // 色块本身就是要展示的内容，只能直接用预设的色值
+                style={{ backgroundColor: preset.color }}
+              >
+                {selected && <Check aria-hidden size={14} style={{ color: readableOn(preset.color) }} />}
+              </button>
+            );
+          })}
+          <label
+            title="自定义颜色"
+            className={[
+              SWATCH,
+              'cursor-pointer overflow-hidden focus-within:ring-2',
+              'focus-within:ring-accent-text focus-within:ring-offset-2 focus-within:ring-offset-surface',
+              customSelected ? SWATCH_SELECTED : '',
+            ].join(' ')}
+            style={{ backgroundColor: customHex }}
+          >
+            {customSelected ? (
+              <Check aria-hidden size={14} style={{ color: readableOn(customHex) }} />
+            ) : (
+              <Pipette aria-hidden size={14} style={{ color: readableOn(customHex) }} />
+            )}
+            <input
+              type="color"
+              aria-label="自定义强调色"
+              value={customHex}
+              onChange={(e) => {
+                theme.setAccent({ kind: 'custom', color: e.target.value.toLowerCase() });
+              }}
+              className="absolute inset-0 size-full cursor-pointer opacity-0"
+            />
+          </label>
+        </div>
+      </div>
+      {/* 预览只是示意，不可交互，读屏跳过 */}
+      <div
+        aria-hidden
+        className="mt-3 flex flex-wrap items-center gap-4 rounded-md bg-surface-2 px-3 py-2.5"
+      >
+        <span className="text-xs text-fg-muted">预览</span>
+        <span className="inline-flex h-7 items-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg">
+          主按钮
+        </span>
+        <span className="relative inline-flex h-5 w-9 items-center rounded-full bg-accent">
+          <span className="inline-block size-4 translate-x-4.5 rounded-full bg-white shadow-sm" />
+        </span>
+        <span className="h-1.5 min-w-24 flex-1 overflow-hidden rounded-full bg-line">
+          <span className="block h-full w-3/5 rounded-full bg-accent" />
+        </span>
+        <span className="text-sm font-semibold text-accent-text tabular-nums">3.4 MB/s</span>
+        <span className="font-mono text-xs text-fg-muted select-text">
+          {accentColor(current).toUpperCase()}
+        </span>
+      </div>
+    </div>
   );
 }
 

@@ -28,7 +28,7 @@ export function Sidebar({ items, current, onSelect }: SidebarProps) {
                 'flex h-9 items-center gap-3 rounded-md px-3 text-left text-sm',
                 'outline-none focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
                 active
-                  ? 'bg-accent-soft font-medium text-accent'
+                  ? 'bg-accent-soft font-medium text-accent-text'
                   : 'text-fg-muted hover:bg-surface-2 hover:text-fg',
               ].join(' ')}
             >

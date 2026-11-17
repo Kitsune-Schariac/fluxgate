@@ -23,7 +23,13 @@ const status: CoreStatus = {
   error: null,
 };
 
-const theme: ThemeController = { preference: 'system', resolved: 'light', setPreference: vi.fn() };
+const theme: ThemeController = {
+  preference: 'system',
+  resolved: 'light',
+  setPreference: vi.fn(),
+  accent: { kind: 'preset', id: 'blue' },
+  setAccent: vi.fn(),
+};
 
 const compilerSettings: CompilerSettings = {
   mainSubscriptionId: 1,
@@ -264,5 +270,26 @@ describe('SettingsPage engine', () => {
     await user.click(save);
 
     expect((await screen.findByRole('alert')).textContent).toContain('必须在 10 到 3600 之间');
+  });
+});
+
+describe('SettingsPage accent color', () => {
+  beforeEach(() => {
+    vi.mocked(getCoreStatus).mockResolvedValue(status);
+    vi.mocked(getRouting).mockResolvedValue(routing);
+    vi.mocked(theme.setAccent).mockReset();
+  });
+
+  it('marks the current preset and switches to another one', async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+
+    const group = screen.getByRole('group', { name: '强调色' });
+    expect(within(group).getByRole('button', { name: '蓝色' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    await user.click(within(group).getByRole('button', { name: '粉色' }));
+
+    expect(theme.setAccent).toHaveBeenCalledWith({ kind: 'preset', id: 'pink' });
   });
 });

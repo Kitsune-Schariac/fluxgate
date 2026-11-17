@@ -159,7 +159,7 @@ export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPag
                       className={[
                         'flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left',
                         'outline-none focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
-                        active ? 'bg-accent-soft text-accent' : 'hover:bg-surface-2',
+                        active ? 'bg-accent-soft text-accent-text' : 'hover:bg-surface-2',
                       ].join(' ')}
                     >
                       <span className="flex w-full min-w-0 items-center gap-2">
@@ -196,7 +196,7 @@ export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPag
                       className={[
                         'flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left',
                         'outline-none focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
-                        active ? 'bg-accent-soft text-accent' : 'hover:bg-surface-2',
+                        active ? 'bg-accent-soft text-accent-text' : 'hover:bg-surface-2',
                       ].join(' ')}
                     >
                       <span className="flex w-full min-w-0 items-center gap-2">
@@ -482,7 +482,7 @@ function GroupDetail({
                       className={[
                         'flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none',
                         'focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 motion-safe:transition-colors',
-                        checked ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-surface-2',
+                        checked ? 'bg-accent-soft font-medium text-accent-text' : 'hover:bg-surface-2',
                       ].join(' ')}
                     >
                       <span
@@ -517,7 +517,7 @@ function GroupDetail({
                   ].join(' ')}
                 />
                 <span className="min-w-0 flex-1 truncate select-text">{member.name}</span>
-                {member.name === current && <span className="shrink-0 text-xs text-accent">当前</span>}
+                {member.name === current && <span className="shrink-0 text-xs text-accent-text">当前</span>}
                 <span className="shrink-0 text-xs text-fg-muted">
                   {MEMBER_KIND_TEXT[member.kind]}
                 </span>

@@ -4,57 +4,73 @@
    dark: 变体绑定到 data-theme 而不是媒体查询，这样「浅色 / 深色 / 跟随系统」三种偏好都能生效 */
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
-/* 颜色令牌：一个主色（青绿）+ 中性色。组件里只用这些语义色，不直接写色值 */
+/* 颜色令牌：中性色打底 + 一个用户可选的强调色。组件里只用这些语义色，不直接写色值。
+   --accent* 四个令牌由 src/lib/accent.ts 按用户选的颜色派生后写到 <html style> 上，
+   这里的值只是 JS 运行前的首帧兜底（默认蓝色的派生结果） */
 :root {
-  --canvas: #f6f7f7;
+  --canvas: #f5f5f7;
+  --sidebar: #ececef;
   --surface: #ffffff;
-  --surface-2: #eef1f0;
-  --line: #dfe4e3;
-  --fg: #17201f;
-  --fg-muted: #56625f;
-  --accent: #0f766e;
+  --surface-2: #efeff2;
+  --line: #e3e3e8;
+  --fg: #1d1d1f;
+  --fg-muted: #6e6e73;
+  --accent: #0071e3;
   --accent-fg: #ffffff;
-  --accent-soft: #e3f2ef;
-  --danger: #b42318;
-  --scrim: rgb(23 32 31 / 0.35);
+  --accent-text: #0068d1;
+  --accent-soft: rgb(0 104 209 / 0.12);
+  /* 状态色独立于强调色：延迟分档、警告、错误不随调色盘变 */
+  --ok: #248a3d;
+  --warn: #b25000;
+  --danger: #d70015;
+  --scrim: rgb(0 0 0 / 0.18);
   color-scheme: light;
 }
 
 /* 首帧兜底：JS 写入 data-theme 之前按系统偏好着色，避免深色系统下闪白 */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
-    --canvas: #0f1413;
-    --surface: #161c1b;
-    --surface-2: #1e2625;
-    --line: #2b3534;
-    --fg: #e5ebe9;
-    --fg-muted: #98a6a3;
-    --accent: #2dd4bf;
-    --accent-fg: #042f2e;
-    --accent-soft: #123330;
-    --danger: #f97066;
-    --scrim: rgb(0 0 0 / 0.55);
+    --canvas: #1c1c1e;
+    --sidebar: #161618;
+    --surface: #2c2c2e;
+    --surface-2: #3a3a3c;
+    --line: #38383a;
+    --fg: #f5f5f7;
+    --fg-muted: #a1a1a6;
+    --accent: #2786e7;
+    --accent-fg: #1d1d1f;
+    --accent-text: #4899eb;
+    --accent-soft: rgb(72 153 235 / 0.22);
+    --ok: #30d158;
+    --warn: #ff9f0a;
+    --danger: #ff453a;
+    --scrim: rgb(0 0 0 / 0.5);
     color-scheme: dark;
   }
 }
 
 :root[data-theme='dark'] {
-  --canvas: #0f1413;
-  --surface: #161c1b;
-  --surface-2: #1e2625;
-  --line: #2b3534;
-  --fg: #e5ebe9;
-  --fg-muted: #98a6a3;
-  --accent: #2dd4bf;
-  --accent-fg: #042f2e;
-  --accent-soft: #123330;
-  --danger: #f97066;
-  --scrim: rgb(0 0 0 / 0.55);
+  --canvas: #1c1c1e;
+  --sidebar: #161618;
+  --surface: #2c2c2e;
+  --surface-2: #3a3a3c;
+  --line: #38383a;
+  --fg: #f5f5f7;
+  --fg-muted: #a1a1a6;
+  --accent: #2786e7;
+  --accent-fg: #1d1d1f;
+  --accent-text: #4899eb;
+  --accent-soft: rgb(72 153 235 / 0.22);
+  --ok: #30d158;
+  --warn: #ff9f0a;
+  --danger: #ff453a;
+  --scrim: rgb(0 0 0 / 0.5);
   color-scheme: dark;
 }
 
 @theme inline {
   --color-canvas: var(--canvas);
+  --color-sidebar: var(--sidebar);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
   --color-line: var(--line);
@@ -62,13 +78,16 @@
   --color-fg-muted: var(--fg-muted);
   --color-accent: var(--accent);
   --color-accent-fg: var(--accent-fg);
+  --color-accent-text: var(--accent-text);
   --color-accent-soft: var(--accent-soft);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
   --color-danger: var(--danger);
   /* 模态对话框背后的遮罩：两种主题都压暗背景，而不是用前景色把深色页面刷灰 */
   --color-scrim: var(--scrim);
   --font-sans:
-    'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC',
-    sans-serif;
+    -apple-system, 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    'PingFang SC', sans-serif;
   --font-mono: 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace;
 }
 

@@ -32,4 +32,6 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   delete document.documentElement.dataset.theme;
+  delete document.documentElement.dataset.accent;
+  document.documentElement.removeAttribute('style');
 });
