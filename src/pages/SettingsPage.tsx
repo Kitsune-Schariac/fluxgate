@@ -51,6 +51,9 @@ export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPagePr
   const routing = useRouting();
   const status = useCompileStatus();
   const settings = routing.state.status === 'ready' ? routing.state.routing.settings : null;
+  const source = routing.state.status === 'ready' ? routing.state.routing.source : null;
+  const dnsProvider =
+    source?.providesDns === true ? (source.subscriptionName ?? '未命名订阅') : null;
 
   return (
     <>
@@ -115,6 +118,7 @@ export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPagePr
               // 保存后回读到的设置变了就重建表单：覆写草稿以后端为准
               key={JSON.stringify(settings)}
               settings={settings}
+              dnsProvider={dnsProvider}
               highlighted={focus?.kind === 'override'}
               onSaved={routing.reload}
             />
@@ -199,10 +203,13 @@ function PortForm({
 
 function CompilerSettingsForm({
   settings,
+  dnsProvider,
   highlighted,
   onSaved,
 }: {
   settings: CompilerSettings;
+  /** 自带 DNS 的主订阅名；为 null 时 TUN 模式用 FluxGate 的默认 DNS */
+  dnsProvider: string | null;
   highlighted: boolean;
   onSaved: () => void;
 }) {
@@ -262,13 +269,18 @@ function CompilerSettingsForm({
           <p id="dns-mode-label" className="text-sm">
             DNS 模式
           </p>
-          <p className="mt-0.5 text-xs text-fg-muted">只在 TUN 模式下生效</p>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            {dnsProvider === null
+              ? '只在 TUN 模式下生效'
+              : `主订阅「${dnsProvider}」自带 DNS 配置，TUN 模式下沿用机场的设置，此项不生效`}
+          </p>
         </div>
         <SegmentedControl
           labelledBy="dns-mode-label"
           options={DNS_OPTIONS}
           value={settings.dnsMode}
-          disabled={busy}
+          // 机场 DNS 整段沿用，这里改了也不会进配置；保留已存的值，换回不带 DNS 的订阅时照常生效
+          disabled={busy || dnsProvider !== null}
           onChange={(dnsMode) => {
             save({ ...settings, dnsMode });
           }}

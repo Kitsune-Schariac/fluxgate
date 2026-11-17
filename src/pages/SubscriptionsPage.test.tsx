@@ -70,7 +70,7 @@ const compilerSettings: CompilerSettings = {
 };
 
 const routing: Routing = {
-  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A' },
+  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A', providesDns: false },
   groups: [],
   smartGroups: [],
   providers: [],
@@ -174,7 +174,7 @@ describe('SubscriptionsPage', () => {
     vi.mocked(listSubscriptions).mockResolvedValue([airport, second]);
     vi.mocked(getRouting).mockResolvedValue({
       ...routing,
-      source: { kind: 'airport', subscriptionId: 2, subscriptionName: '机场B' },
+      source: { kind: 'airport', subscriptionId: 2, subscriptionName: '机场B', providesDns: false },
     });
     render(<SubscriptionsPage summary="s" />);
 

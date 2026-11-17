@@ -42,7 +42,7 @@ const compilerSettings: CompilerSettings = {
 };
 
 const routing: Routing = {
-  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A' },
+  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A', providesDns: false },
   groups: [],
   smartGroups: [],
   providers: [],
@@ -147,6 +147,41 @@ describe('SettingsPage mixed port', () => {
     await user.click(save);
 
     expect(vi.mocked(updateCoreSettings)).not.toHaveBeenCalled();
+  });
+});
+
+describe('SettingsPage DNS mode', () => {
+  beforeEach(() => {
+    vi.mocked(getCoreStatus).mockResolvedValue(status);
+    vi.mocked(updateCompilerSettings).mockReset();
+    vi.mocked(updateCompilerSettings).mockImplementation((next) => Promise.resolve(next));
+  });
+
+  it('can be changed when the base has no DNS of its own', async () => {
+    const user = userEvent.setup();
+    vi.mocked(getRouting).mockResolvedValue(routing);
+    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+
+    const option = await screen.findByRole('radio', { name: 'redir-host' });
+    expect(screen.getByText('只在 TUN 模式下生效')).toBeTruthy();
+    await user.click(option);
+
+    expect(vi.mocked(updateCompilerSettings)).toHaveBeenCalledWith({
+      ...compilerSettings,
+      dnsMode: 'redir-host',
+    });
+  });
+
+  it('is disabled and says why when the airport provides DNS', async () => {
+    vi.mocked(getRouting).mockResolvedValue({
+      ...routing,
+      source: { ...routing.source, providesDns: true },
+    });
+    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+
+    const option = await screen.findByRole('radio', { name: 'redir-host' });
+    expect(option).toHaveProperty('disabled', true);
+    expect(screen.getByText(/主订阅「机场A」自带 DNS 配置/)).toBeTruthy();
   });
 });
 

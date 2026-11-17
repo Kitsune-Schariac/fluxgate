@@ -61,7 +61,7 @@ const overrideRules: OverrideRule[] = [
 ];
 
 const routing: Routing = {
-  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A' },
+  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A', providesDns: false },
   groups: [
     {
       name: '代理',
@@ -325,7 +325,7 @@ describe('RulesPage', () => {
   it('labels the base by its source and explains an empty base', async () => {
     vi.mocked(getRouting).mockResolvedValue({
       ...routing,
-      source: { kind: 'template', subscriptionId: 1, subscriptionName: '机场A' },
+      source: { kind: 'template', subscriptionId: 1, subscriptionName: '机场A', providesDns: false },
       baseRules: [],
       providers: [],
     });
@@ -338,7 +338,7 @@ describe('RulesPage', () => {
   it('says when no subscription is enabled', async () => {
     vi.mocked(getRouting).mockResolvedValue({
       ...routing,
-      source: { kind: 'none', subscriptionId: null, subscriptionName: null },
+      source: { kind: 'none', subscriptionId: null, subscriptionName: null, providesDns: false },
       groups: [],
       providers: [],
       baseRules: [],

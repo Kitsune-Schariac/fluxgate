@@ -27,7 +27,7 @@ const nodes: Node[] = [
 ];
 
 const routing: Routing = {
-  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A' },
+  source: { kind: 'airport', subscriptionId: 1, subscriptionName: '机场A', providesDns: false },
   groups: [
     {
       name: '节点选择',
@@ -269,7 +269,7 @@ describe('OrchestrationPage', () => {
   it('describes a template base', async () => {
     vi.mocked(getRouting).mockResolvedValue({
       ...routing,
-      source: { kind: 'template', subscriptionId: 1, subscriptionName: '机场A' },
+      source: { kind: 'template', subscriptionId: 1, subscriptionName: '机场A', providesDns: false },
     });
     render(<OrchestrationPage summary="s" focus={null} onLocate={vi.fn()} />);
     expect(await screen.findByText(/底由默认模板生成/)).toBeTruthy();
@@ -278,7 +278,7 @@ describe('OrchestrationPage', () => {
   it('explains an empty base when no subscription is enabled', async () => {
     vi.mocked(getRouting).mockResolvedValue({
       ...routing,
-      source: { kind: 'none', subscriptionId: null, subscriptionName: null },
+      source: { kind: 'none', subscriptionId: null, subscriptionName: null, providesDns: false },
       groups: [],
       baseRules: [],
     });
@@ -440,7 +440,7 @@ describe('OrchestrationPage', () => {
     it('still lists smart groups for editing when no subscription is enabled', async () => {
       vi.mocked(getRouting).mockResolvedValue({
         ...routing,
-        source: { kind: 'none', subscriptionId: null, subscriptionName: null },
+        source: { kind: 'none', subscriptionId: null, subscriptionName: null, providesDns: false },
         groups: [],
         baseRules: [],
         smartGroups: [{ ...usPool, inConfig: false }],

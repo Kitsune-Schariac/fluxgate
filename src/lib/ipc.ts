@@ -286,6 +286,8 @@ export interface RoutingSource {
   kind: RoutingSourceKind;
   subscriptionId: number | null;
   subscriptionName: string | null;
+  /** 底自带 DNS：编译时整段沿用，DNS 模式设置不生效 */
+  providesDns: boolean;
 }
 
 export type MemberKind = 'node' | 'group' | 'builtin';

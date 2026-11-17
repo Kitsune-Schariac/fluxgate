@@ -73,6 +73,8 @@ pub struct RoutingSource {
     pub kind: SourceKind,
     pub subscription_id: Option<i64>,
     pub subscription_name: Option<String>,
+    /// 底自带 dns 段：编译时整段沿用，FluxGate 的 DNS 模式设置不生效（界面据此提示）
+    pub provides_dns: bool,
 }
 
 /// 覆盖规则的视图：`invalid` 是编译期解析失败的原因，规则本身仍保留在库里。
@@ -237,6 +239,7 @@ impl CompilerManager {
                     kind: SourceKind::None,
                     subscription_id: None,
                     subscription_name: None,
+                    provides_dns: false,
                 },
                 groups: Vec::new(),
                 // 没有底就没有配置可进，定义照样列出来，用户还能编辑和删除
@@ -290,6 +293,8 @@ impl CompilerManager {
                 kind,
                 subscription_id: Some(main.id),
                 subscription_name: Some(main.name.clone()),
+                // 与 compile::render 的判断一致：有 dns 键就整段沿用，不看内容
+                provides_dns: base.fields.contains_key("dns"),
             },
             groups: prepared.groups,
             smart_groups: prepared.smart,

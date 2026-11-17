@@ -29,7 +29,7 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
   onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
   getRouting: vi.fn(() =>
     Promise.resolve({
-      source: { kind: 'none', subscriptionId: null, subscriptionName: null },
+      source: { kind: 'none', subscriptionId: null, subscriptionName: null, providesDns: false },
       groups: [],
       smartGroups: [],
       providers: [],
