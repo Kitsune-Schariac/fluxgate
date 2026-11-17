@@ -1,7 +1,6 @@
 import { Pause, Play, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import { PageHeader } from '../components/PageHeader';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import {
   errorMessage,
@@ -12,10 +11,6 @@ import {
   type LogLevel,
 } from '../lib/ipc';
 import { appendCapped, atLeast, formatTime, MAX_LOG_ENTRIES } from '../lib/logs';
-
-interface LogsPageProps {
-  summary: string;
-}
 
 const LEVEL_OPTIONS: readonly SegmentOption<LogLevel>[] = [
   { value: 'debug', label: '调试' },
@@ -28,7 +23,7 @@ interface Row extends LogEntry {
   id: number;
 }
 
-export function LogsPage({ summary }: LogsPageProps) {
+export function LogsPage() {
   const [level, setLevel] = useState<LogLevel>('info');
   const [rows, setRows] = useState<Row[]>([]);
   const [paused, setPaused] = useState(false);
@@ -76,7 +71,6 @@ export function LogsPage({ summary }: LogsPageProps) {
 
   return (
     <div className="flex h-[calc(100vh-3rem)] flex-col">
-      <PageHeader title="日志" summary={summary} />
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <span id="log-level-label" className="text-sm text-fg-muted">
           级别

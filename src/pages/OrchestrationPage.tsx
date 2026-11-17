@@ -1,9 +1,7 @@
 import { CircleAlert, Gauge, ListChecks, Pencil, Plus, RotateCw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { CompileStatusBar } from '../components/CompileStatusBar';
 import { DialogActions, Modal } from '../components/Modal';
-import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { useCompileStatus } from '../hooks/useCompileStatus';
 import { useRouting } from '../hooks/useRouting';
@@ -24,10 +22,8 @@ import { SmartGroupDialog } from './orchestration/SmartGroupDialog';
 import { SmartRuntimePanel } from './orchestration/SmartRuntimePanel';
 
 interface OrchestrationPageProps {
-  summary: string;
   /** 从状态条定位过来的问题。底的组没有本地 id，只有智能组的问题能定位到具体的组 */
   focus: Issue['location'] | null;
-  onLocate: (location: Issue['location']) => void;
 }
 
 type DialogState =
@@ -55,7 +51,7 @@ type SelectionsState =
   | { status: 'ready'; map: Record<string, string> }
   | { status: 'error'; message: string };
 
-export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPageProps) {
+export function OrchestrationPage({ focus }: OrchestrationPageProps) {
   const { state, reload } = useRouting();
   const status = useCompileStatus();
   const focusKey = focus?.kind === 'group' && focus.id !== null ? smartKey(focus.id) : null;
@@ -92,7 +88,6 @@ export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPag
   if (state.status === 'loading') {
     return (
       <>
-        <PageHeader title="代理组" summary={summary} />
         <p className="text-sm text-fg-muted">正在读取…</p>
       </>
     );
@@ -100,7 +95,6 @@ export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPag
   if (state.status === 'error') {
     return (
       <>
-        <PageHeader title="代理组" summary={summary} />
         <p role="alert" className="text-sm text-danger">
           读取代理组失败：{state.message}
         </p>
@@ -121,8 +115,6 @@ export function OrchestrationPage({ summary, focus, onLocate }: OrchestrationPag
 
   return (
     <>
-      <PageHeader title="代理组" summary={summary} />
-      <CompileStatusBar status={status} onLocate={onLocate} />
       <SourceNotice source={routing.source} />
       <div className="grid gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
         <Panel

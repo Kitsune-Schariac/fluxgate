@@ -61,7 +61,7 @@ beforeEach(() => {
 
 describe('StatsPage', () => {
   it('shows totals, ranking with the unattributed row and subscription usage', async () => {
-    render(<StatsPage summary="s" />);
+    render(<StatsPage />);
 
     expect(await screen.findByText('mirrors.aliyun.com')).toBeDefined();
     expect(screen.getByText('未归属（短连接）')).toBeDefined();
@@ -76,7 +76,7 @@ describe('StatsPage', () => {
 
   it('queries minute data for today and hourly data for longer ranges', async () => {
     const user = userEvent.setup();
-    render(<StatsPage summary="s" />);
+    render(<StatsPage />);
     await screen.findByText('mirrors.aliyun.com');
     expect(vi.mocked(getTrafficTrend).mock.lastCall?.[2]).toBe('minute');
 
@@ -90,7 +90,7 @@ describe('StatsPage', () => {
 
   it('switches the ranking dimension', async () => {
     const user = userEvent.setup();
-    render(<StatsPage summary="s" />);
+    render(<StatsPage />);
     await screen.findByText('mirrors.aliyun.com');
 
     await user.click(screen.getByRole('radio', { name: '进程' }));
@@ -105,7 +105,7 @@ describe('StatsPage', () => {
       total: { upload: 0, download: 0 },
       unattributed: { upload: 0, download: 0 },
     });
-    render(<StatsPage summary="s" />);
+    render(<StatsPage />);
     expect(await screen.findByText('这段时间还没有流量')).toBeDefined();
   });
 });

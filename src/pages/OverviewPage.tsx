@@ -1,20 +1,14 @@
 import { RotateCw } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 
-import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
-import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
 import { TimeSeriesChart, type ChartLine } from '../components/TimeSeriesChart';
-import { useCoreStatus } from '../hooks/useCoreStatus';
-import { useRealtimeTraffic } from '../hooks/useRealtimeTraffic';
-import { errorMessage, getAppInfo, type AppInfo, type CoreMode, type CoreStatus } from '../lib/ipc';
+import type { CoreStatusController } from '../hooks/useCoreStatus';
+import type { RealtimeTraffic } from '../hooks/useRealtimeTraffic';
+import { errorMessage, getAppInfo, type AppInfo, type CoreStatus } from '../lib/ipc';
 import { formatSpeed } from '../lib/stats';
 import { formatBytes } from '../lib/subscription';
-
-interface OverviewPageProps {
-  summary: string;
-}
 
 type InfoState =
   | { status: 'loading' }
@@ -27,15 +21,14 @@ const RATE_LINES: readonly ChartLine[] = [
   { label: '上传', tone: 'muted' },
 ];
 
-const MODE_OPTIONS: readonly SegmentOption<CoreMode>[] = [
-  { value: 'rule', label: '规则' },
-  { value: 'global', label: '全局' },
-  { value: 'direct', label: '直连' },
-];
+interface OverviewPageProps {
+  /** App 顶层的唯一实例：后端的实时订阅不做引用计数，页面里再开一份会互相掐断 */
+  core: CoreStatusController;
+  traffic: RealtimeTraffic;
+}
 
-export function OverviewPage({ summary }: OverviewPageProps) {
+export function OverviewPage({ core, traffic }: OverviewPageProps) {
   const [info, setInfo] = useState<InfoState>({ status: 'loading' });
-  const core = useCoreStatus();
 
   useEffect(() => {
     let cancelled = false;
@@ -57,7 +50,6 @@ export function OverviewPage({ summary }: OverviewPageProps) {
 
   return (
     <>
-      <PageHeader title="概览" summary={summary} />
       <div className="flex flex-col gap-4">
         <Panel title="内核">
           {status === null ? (
@@ -100,71 +92,24 @@ export function OverviewPage({ summary }: OverviewPageProps) {
 
         <Panel title="实时">
           {status?.core.state === 'running' ? (
-            <RealtimeTraffic />
+            <RealtimeTrafficPanel traffic={traffic} />
           ) : (
             <p className="text-sm text-fg-muted">内核未运行</p>
           )}
         </Panel>
 
-        <Panel title="代理">
-          <div className="flex flex-col divide-y divide-line">
-            <Row
-              title="系统代理"
-              description={`将 Windows 系统代理指向 127.0.0.1:${String(settings?.mixedPort ?? '')}，退出 FluxGate 时恢复原设置`}
-            >
-              <Switch
-                label="系统代理"
-                checked={settings?.systemProxy ?? false}
-                disabled={controlsDisabled}
-                onChange={(next) => {
-                  core.update({ systemProxy: next });
-                }}
-              />
-            </Row>
-            <Row
-              title="TUN 模式"
-              description={
-                status === null || status.tunAvailable
-                  ? '通过虚拟网卡接管所有程序的流量，包括不支持系统代理的程序'
-                  : '未安装 FluxGate 服务，TUN 模式不可用'
-              }
-            >
-              <Switch
-                label="TUN 模式"
-                checked={settings?.tun ?? false}
-                disabled={controlsDisabled || !status.tunAvailable}
-                onChange={(next) => {
-                  core.update({ tun: next });
-                }}
-              />
-            </Row>
-            <Row title="局域网共享" description="允许同一局域网的设备通过本机的混合端口上网">
-              <Switch
-                label="局域网共享"
-                checked={settings?.allowLan ?? false}
-                disabled={controlsDisabled}
-                onChange={(next) => {
-                  core.update({ allowLan: next });
-                }}
-              />
-            </Row>
-            <Row title={<span id="mode-label">出站模式</span>} description="规则：按规则分流；全局：全部走代理；直连：全部不走代理">
-              <SegmentedControl
-                labelledBy="mode-label"
-                options={MODE_OPTIONS}
-                value={settings?.mode ?? 'rule'}
-                disabled={controlsDisabled}
-                onChange={(mode) => {
-                  core.update({ mode });
-                }}
-              />
-            </Row>
-          </div>
-          {core.actionError !== null && (
-            <p role="alert" className="mt-2 text-xs text-danger">
-              {core.actionError}
-            </p>
-          )}
+        {/* 系统代理、TUN、出站模式在底部状态栏；局域网共享不常用，留在这里 */}
+        <Panel title="局域网">
+          <Row title="局域网共享" description="允许同一局域网的设备通过本机的混合端口上网">
+            <Switch
+              label="局域网共享"
+              checked={settings?.allowLan ?? false}
+              disabled={controlsDisabled}
+              onChange={(next) => {
+                core.update({ allowLan: next });
+              }}
+            />
+          </Row>
         </Panel>
 
         <Panel title="应用信息">
@@ -192,9 +137,9 @@ export function OverviewPage({ summary }: OverviewPageProps) {
   );
 }
 
-/** 单独成组件：只在内核运行、面板显示时挂载，挂载期间后端才订阅 /traffic 与 /memory */
-function RealtimeTraffic() {
-  const { xs, up, down, memory, error } = useRealtimeTraffic();
+/** 实时速率面板：数据来自 App 顶层的订阅 */
+function RealtimeTrafficPanel({ traffic }: { traffic: RealtimeTraffic }) {
+  const { xs, up, down, memory, error } = traffic;
   const lastUp = up.at(-1) ?? 0;
   const lastDown = down.at(-1) ?? 0;
   return (

@@ -1,13 +1,10 @@
 import { ChevronDown, ChevronUp, CircleAlert, Pencil, Plus, Search, Trash2, Zap } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 
-import { CompileStatusBar } from '../components/CompileStatusBar';
 import { Field } from '../components/Field';
 import { DialogActions, Modal } from '../components/Modal';
-import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { Switch } from '../components/Switch';
-import { useCompileStatus } from '../hooks/useCompileStatus';
 import { useRouting } from '../hooks/useRouting';
 import {
   createRule,
@@ -36,9 +33,7 @@ import { QuickRuleDialog } from './rules/QuickRuleDialog';
 import { TargetPicker } from './rules/TargetPicker';
 
 interface RulesPageProps {
-  summary: string;
   focus: Issue['location'] | null;
-  onLocate: (location: Issue['location']) => void;
 }
 
 type DialogState =
@@ -47,9 +42,8 @@ type DialogState =
   | { kind: 'delete'; rule: OverrideRule }
   | null;
 
-export function RulesPage({ summary, focus, onLocate }: RulesPageProps) {
+export function RulesPage({ focus }: RulesPageProps) {
   const { state, reload } = useRouting();
-  const status = useCompileStatus();
   const [dialog, setDialog] = useState<DialogState>(null);
   const [error, setError] = useState<string | null>(null);
   const focusKey = focus?.kind === 'rule' && focus.id !== null ? `rule-${String(focus.id)}` : null;
@@ -63,7 +57,6 @@ export function RulesPage({ summary, focus, onLocate }: RulesPageProps) {
   if (state.status !== 'ready') {
     return (
       <>
-        <PageHeader title="规则" summary={summary} />
         {state.status === 'loading' ? (
           <p className="text-sm text-fg-muted">正在读取…</p>
         ) : (
@@ -89,8 +82,6 @@ export function RulesPage({ summary, focus, onLocate }: RulesPageProps) {
 
   return (
     <>
-      <PageHeader title="规则" summary={summary} />
-      <CompileStatusBar status={status} onLocate={onLocate} />
       {error !== null && (
         <p role="alert" className="mb-4 text-xs text-danger">
           {error}

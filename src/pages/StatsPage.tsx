@@ -1,7 +1,6 @@
 import { RotateCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { TimeSeriesChart, type ChartLine } from '../components/TimeSeriesChart';
@@ -25,10 +24,6 @@ import {
 } from '../lib/stats';
 import { BUTTON } from '../lib/styles';
 import { expireText, formatBytes, usageOf } from '../lib/subscription';
-
-interface StatsPageProps {
-  summary: string;
-}
 
 const RANGE_OPTIONS: readonly SegmentOption<RangeId>[] = [
   { value: 'today', label: '今天' },
@@ -57,7 +52,7 @@ type Loadable<T> =
   | { status: 'ready'; data: T }
   | { status: 'error'; message: string };
 
-export function StatsPage({ summary }: StatsPageProps) {
+export function StatsPage() {
   const [range, setRange] = useState<RangeId>('today');
   const [dimension, setDimension] = useState<Dimension>('host');
   // 自增触发重新查询（刷新按钮）
@@ -100,7 +95,6 @@ export function StatsPage({ summary }: StatsPageProps) {
 
   return (
     <>
-      <PageHeader title="统计" summary={summary} />
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <span id="range-label" className="text-sm text-fg-muted">
           时间范围

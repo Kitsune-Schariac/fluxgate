@@ -158,7 +158,7 @@ describe('RulesPage', () => {
   });
 
   it('lists override rules with resolved targets and invalidation reasons', async () => {
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
     const list = await screen.findByRole('list', { name: '覆盖规则列表' });
     const rows = within(list).getAllByRole('listitem');
     expect(rows[0]?.textContent).toContain('广告');
@@ -171,14 +171,14 @@ describe('RulesPage', () => {
 
   it('moves a rule down', async () => {
     const user = userEvent.setup();
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
     await user.click(await screen.findByRole('button', { name: '下移第 1 条规则' }));
     expect(vi.mocked(moveRule)).toHaveBeenCalledWith(1, 1);
   });
 
   it('toggles a rule through updateRule with the same fields', async () => {
     const user = userEvent.setup();
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
     await user.click(await screen.findByRole('switch', { name: '启用第 2 条规则' }));
     expect(vi.mocked(updateRule)).toHaveBeenCalledWith(2, {
       ruleType: 'DOMAIN-SUFFIX',
@@ -191,7 +191,7 @@ describe('RulesPage', () => {
 
   it('adds a rule that targets a specific node', async () => {
     const user = userEvent.setup();
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
 
     await user.click(await screen.findByRole('button', { name: '新增规则' }));
     const dialog = screen.getByRole('dialog', { name: '新增规则' });
@@ -225,7 +225,7 @@ describe('RulesPage', () => {
         },
       ],
     });
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
 
     await user.click(await screen.findByRole('button', { name: '新增规则' }));
     const dialog = screen.getByRole('dialog', { name: '新增规则' });
@@ -247,7 +247,7 @@ describe('RulesPage', () => {
 
   it('edits a rule without losing its group target', async () => {
     const user = userEvent.setup();
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
 
     await user.click(await screen.findByRole('button', { name: '编辑第 2 条规则' }));
     const dialog = screen.getByRole('dialog', { name: '编辑规则' });
@@ -267,7 +267,7 @@ describe('RulesPage', () => {
 
   it('confirms before deleting a rule', async () => {
     const user = userEvent.setup();
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
 
     await user.click(await screen.findByRole('button', { name: '删除第 1 条规则' }));
     const dialog = screen.getByRole('dialog', { name: '删除规则' });
@@ -278,7 +278,7 @@ describe('RulesPage', () => {
 
   it('shows the airport rules read-only, with search and whole composite lines', async () => {
     const user = userEvent.setup();
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
 
     expect(await screen.findByRole('heading', { name: '机场规则' })).toBeTruthy();
     const list = screen.getByRole('list', { name: '机场规则' });
@@ -303,7 +303,7 @@ describe('RulesPage', () => {
         (_, i) => `DOMAIN-SUFFIX,site${String(i)}.example.com,DIRECT`,
       ),
     });
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
 
     const list = await screen.findByRole('list', { name: '机场规则' });
     const rows = within(list).getAllByRole('listitem');
@@ -314,7 +314,7 @@ describe('RulesPage', () => {
   });
 
   it('lists rule sets read-only', async () => {
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
     const list = await screen.findByRole('list', { name: '规则集列表' });
     expect(within(list).getByText('广告')).toBeTruthy();
     expect(within(list).getByText('http · domain · yaml')).toBeTruthy();
@@ -329,7 +329,7 @@ describe('RulesPage', () => {
       baseRules: [],
       providers: [],
     });
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
     expect(await screen.findByRole('heading', { name: '默认规则' })).toBeTruthy();
     expect(screen.getByText('底里没有规则。')).toBeTruthy();
     expect(screen.getByText('底里没有规则集。覆盖规则只能引用底自带的规则集。')).toBeTruthy();
@@ -344,7 +344,7 @@ describe('RulesPage', () => {
       baseRules: [],
       overrideRules: [],
     });
-    render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+    render(<RulesPage focus={null} />);
     expect(await screen.findByText(/还没有启用任何订阅，当前配置全部直连/)).toBeTruthy();
     expect(screen.getByText('还没有启用任何订阅，暂时没有规则集。')).toBeTruthy();
   });
@@ -352,7 +352,7 @@ describe('RulesPage', () => {
   describe('quick rule', () => {
     it('targets the first group by default and can point at a node', async () => {
       const user = userEvent.setup();
-      render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+      render(<RulesPage focus={null} />);
 
       await user.click(await screen.findByRole('button', { name: '快速规则' }));
       const dialog = screen.getByRole('dialog', { name: '快速规则' });
@@ -374,7 +374,7 @@ describe('RulesPage', () => {
 
     it('adds a service as a geosite rule for a group', async () => {
       const user = userEvent.setup();
-      render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+      render(<RulesPage focus={null} />);
 
       await user.click(await screen.findByRole('button', { name: '快速规则' }));
       const dialog = screen.getByRole('dialog', { name: '快速规则' });
@@ -393,7 +393,7 @@ describe('RulesPage', () => {
     it('explains unreadable input without calling the backend', async () => {
       const user = userEvent.setup();
       vi.mocked(createQuickRule).mockClear();
-      render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+      render(<RulesPage focus={null} />);
 
       await user.click(await screen.findByRole('button', { name: '快速规则' }));
       const dialog = screen.getByRole('dialog', { name: '快速规则' });
@@ -407,7 +407,7 @@ describe('RulesPage', () => {
     it('falls back to direct when the base has no group', async () => {
       const user = userEvent.setup();
       vi.mocked(getRouting).mockResolvedValue({ ...routing, groups: [] });
-      render(<RulesPage summary="s" focus={null} onLocate={vi.fn()} />);
+      render(<RulesPage focus={null} />);
 
       await user.click(await screen.findByRole('button', { name: '快速规则' }));
       const dialog = screen.getByRole('dialog', { name: '快速规则' });

@@ -1,67 +1,56 @@
 import {
-  Cable,
+  Activity,
   ChartColumn,
-  LayoutDashboard,
+  House,
   ListFilter,
+  Route,
   Rss,
   ScrollText,
-  Settings,
-  Workflow,
+  SlidersHorizontal,
   type LucideIcon,
 } from 'lucide-react';
 
 export type PageId =
-  | 'overview'
-  | 'subscriptions'
-  | 'orchestration'
+  | 'home'
+  | 'proxy'
+  | 'conn'
   | 'rules'
-  | 'connections'
+  | 'subs'
   | 'stats'
   | 'logs'
   | 'settings';
+
+/** 侧边栏分组：日常使用、配置、观察；设置单独压在最底下 */
+export type NavSection = 'use' | 'config' | 'observe' | 'bottom';
 
 export interface NavItem {
   id: PageId;
   label: string;
   icon: LucideIcon;
-  /** 页面一句话说明，占位页直接展示它 */
-  summary: string;
+  section: NavSection;
+  /** 标题旁的一句短提示；没有就不显示 */
+  hint?: string;
 }
 
-// 顺序即侧边栏顺序。代理组、规则由 fg-compiler 实现（接管组的指标与切换记录归 fg-switch-engine）；
-// 连接、统计与概览的实时面板归 fg-stats
+export const NAV_SECTION_LABEL: Record<NavSection, string | null> = {
+  use: null,
+  config: '配置',
+  observe: '观察',
+  bottom: null,
+};
+
+// 顺序即侧边栏顺序，也是 Ctrl+1…8 的顺序
 export const NAV_ITEMS: readonly NavItem[] = [
-  { id: 'overview', label: '概览', icon: LayoutDashboard, summary: '运行状态、实时速率与应用信息。' },
-  {
-    id: 'subscriptions',
-    label: '订阅',
-    icon: Rss,
-    summary: '导入 Clash/mihomo YAML 与分享链接订阅，定时更新并识别节点地区。',
-  },
-  {
-    id: 'orchestration',
-    label: '代理组',
-    icon: Workflow,
-    summary: '机场配置或默认模板提供的代理组，只能查看；自动选择组由 FluxGate 引擎接管。',
-  },
-  {
-    id: 'rules',
-    label: '规则',
-    icon: ListFilter,
-    summary: '在底规则之前插入自定义覆盖规则，目标可以是代理组或具体节点。',
-  },
-  {
-    id: 'connections',
-    label: '连接',
-    icon: Cable,
-    summary: '实时连接列表，可断开单条或全部连接。',
-  },
-  {
-    id: 'stats',
-    label: '统计',
-    icon: ChartColumn,
-    summary: '按小时聚合的流量统计，可按域名、进程、节点、规则查看最近 90 天。',
-  },
-  { id: 'logs', label: '日志', icon: ScrollText, summary: '内核日志实时查看与级别筛选。' },
-  { id: 'settings', label: '设置', icon: Settings, summary: '外观与启动选项。' },
+  { id: 'home', label: '首页', icon: House, section: 'use' },
+  { id: 'proxy', label: '代理', icon: Route, section: 'use', hint: '选组，挑节点，看延迟' },
+  { id: 'conn', label: '连接', icon: Activity, section: 'use' },
+  { id: 'rules', label: '规则', icon: ListFilter, section: 'config', hint: '覆盖规则排在机场规则之前' },
+  { id: 'subs', label: '订阅', icon: Rss, section: 'config' },
+  { id: 'stats', label: '统计', icon: ChartColumn, section: 'observe', hint: '按小时聚合，保留 90 天' },
+  { id: 'logs', label: '日志', icon: ScrollText, section: 'observe' },
+  { id: 'settings', label: '设置', icon: SlidersHorizontal, section: 'bottom' },
 ];
+
+export function isPageId(value: string): value is PageId {
+  return NAV_ITEMS.some((item) => item.id === value);
+}

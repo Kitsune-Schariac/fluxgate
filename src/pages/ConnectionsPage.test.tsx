@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 async function renderWith(list: ConnectionView[]) {
-  render(<ConnectionsPage summary="s" />);
+  render(<ConnectionsPage />);
   await vi.waitFor(() => {
     expect(startConnectionsFeed).toHaveBeenCalled();
   });
@@ -57,7 +57,7 @@ async function renderWith(list: ConnectionView[]) {
 
 describe('ConnectionsPage', () => {
   it('starts the feed on mount and stops it on unmount', async () => {
-    const { unmount } = render(<ConnectionsPage summary="s" />);
+    const { unmount } = render(<ConnectionsPage />);
     await vi.waitFor(() => {
       expect(startConnectionsFeed).toHaveBeenCalled();
     });

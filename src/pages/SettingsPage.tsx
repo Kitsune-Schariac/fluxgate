@@ -1,14 +1,11 @@
 import { Check, Monitor, Moon, Pipette, RotateCw, Save, Sun } from 'lucide-react';
 import { useState, type SyntheticEvent } from 'react';
 
-import { CompileStatusBar } from '../components/CompileStatusBar';
 import { Field } from '../components/Field';
-import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
 import { useAutostart } from '../hooks/useAutostart';
-import { useCompileStatus } from '../hooks/useCompileStatus';
 import { useCoreStatus } from '../hooks/useCoreStatus';
 import { useRouting } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
@@ -27,10 +24,8 @@ import { CONTROL, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
 
 interface SettingsPageProps {
-  summary: string;
   theme: ThemeController;
   focus: Issue['location'] | null;
-  onLocate: (location: Issue['location']) => void;
 }
 
 const THEME_OPTIONS: readonly SegmentOption<ThemePreference>[] = [
@@ -46,11 +41,10 @@ const DNS_OPTIONS: readonly SegmentOption<DnsMode>[] = [
 
 const OVERRIDE_PLACEHOLDER = 'log-level: debug\nsniffer:\n  enable: true';
 
-export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPageProps) {
+export function SettingsPage({ theme, focus }: SettingsPageProps) {
   const autostart = useAutostart();
   const core = useCoreStatus();
   const routing = useRouting();
-  const status = useCompileStatus();
   const settings = routing.state.status === 'ready' ? routing.state.routing.settings : null;
   const source = routing.state.status === 'ready' ? routing.state.routing.source : null;
   const dnsProvider =
@@ -58,8 +52,6 @@ export function SettingsPage({ summary, theme, focus, onLocate }: SettingsPagePr
 
   return (
     <>
-      <PageHeader title="设置" summary={summary} />
-      <CompileStatusBar status={status} onLocate={onLocate} />
       <div className="flex flex-col gap-4">
         <Panel title="外观">
           <div className="flex items-center justify-between gap-4">

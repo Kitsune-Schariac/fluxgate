@@ -109,7 +109,7 @@ describe('SettingsPage mixed port', () => {
       ...status,
       settings: { ...status.settings, mixedPort: 17891 },
     });
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     const { input, save } = await portForm();
     expect(input).toHaveProperty('value', '17890');
@@ -130,7 +130,7 @@ describe('SettingsPage mixed port', () => {
   it('shows why a port was rejected', async () => {
     const user = userEvent.setup();
     vi.mocked(updateCoreSettings).mockRejectedValue('端口 17892 已被其他程序占用，请换一个');
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     const { input, save } = await portForm();
     await user.clear(input);
@@ -145,7 +145,7 @@ describe('SettingsPage mixed port', () => {
 
   it('does not submit a port outside the allowed range', async () => {
     const user = userEvent.setup();
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     const { input, save } = await portForm();
     await user.clear(input);
@@ -166,7 +166,7 @@ describe('SettingsPage DNS mode', () => {
   it('can be changed when the base has no DNS of its own', async () => {
     const user = userEvent.setup();
     vi.mocked(getRouting).mockResolvedValue(routing);
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     const option = await screen.findByRole('radio', { name: 'redir-host' });
     expect(screen.getByText('只在 TUN 模式下生效')).toBeTruthy();
@@ -183,7 +183,7 @@ describe('SettingsPage DNS mode', () => {
       ...routing,
       source: { ...routing.source, providesDns: true },
     });
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     const option = await screen.findByRole('radio', { name: 'redir-host' });
     expect(option).toHaveProperty('disabled', true);
@@ -203,7 +203,7 @@ describe('SettingsPage engine', () => {
 
   it('shows the current engine settings and saves a changed interval', async () => {
     const user = userEvent.setup();
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     const { interval, save } = await engineForm();
     expect(interval).toHaveProperty('value', '60');
@@ -226,7 +226,7 @@ describe('SettingsPage engine', () => {
 
   it('saves the takeover switch and failover options', async () => {
     const user = userEvent.setup();
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     await screen.findByRole('spinbutton', { name: /探测间隔/ });
     await user.click(screen.getByRole('switch', { name: '接管自动选择组' }));
@@ -247,7 +247,7 @@ describe('SettingsPage engine', () => {
   it('validates the score expression on blur and keeps the form open', async () => {
     const user = userEvent.setup();
     vi.mocked(validateScore).mockRejectedValue('未知变量：latency_p99');
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     const score = await screen.findByRole('textbox', { name: /打分表达式/ });
     await user.clear(score);
@@ -262,7 +262,7 @@ describe('SettingsPage engine', () => {
   it('shows why the backend rejected the engine settings', async () => {
     const user = userEvent.setup();
     vi.mocked(updateCompilerSettings).mockRejectedValue('探测间隔（秒）必须在 10 到 3600 之间');
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     const { interval, save } = await engineForm();
     await user.clear(interval);
@@ -282,7 +282,7 @@ describe('SettingsPage accent color', () => {
 
   it('marks the current preset and switches to another one', async () => {
     const user = userEvent.setup();
-    render(<SettingsPage summary="s" theme={theme} focus={null} onLocate={vi.fn()} />);
+    render(<SettingsPage theme={theme} focus={null} />);
 
     const group = screen.getByRole('group', { name: '强调色' });
     expect(within(group).getByRole('button', { name: '蓝色' }).getAttribute('aria-pressed')).toBe(

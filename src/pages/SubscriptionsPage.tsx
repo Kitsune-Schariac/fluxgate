@@ -11,7 +11,6 @@ import {
 
 import { Field } from '../components/Field';
 import { DialogActions, Modal } from '../components/Modal';
-import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
@@ -44,10 +43,6 @@ import {
   usageOf,
 } from '../lib/subscription';
 
-interface SubscriptionsPageProps {
-  summary: string;
-}
-
 type DialogState =
   | { kind: 'add' }
   | { kind: 'edit'; sub: Subscription }
@@ -56,7 +51,7 @@ type DialogState =
 
 const DEFAULT_INTERVAL_MIN = 1440;
 
-export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
+export function SubscriptionsPage() {
   const { state, reload } = useSubscriptions();
   const [dialog, setDialog] = useState<DialogState>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -116,7 +111,6 @@ export function SubscriptionsPage({ summary }: SubscriptionsPageProps) {
 
   return (
     <>
-      <PageHeader title="订阅" summary={summary} />
       <div className="flex flex-col gap-4">
         <Panel
           title="订阅"

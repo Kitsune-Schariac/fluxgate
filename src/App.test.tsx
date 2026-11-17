@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
-import { updateCoreSettings, type CoreStatus } from './lib/ipc';
+import { getCompileStatus, updateCoreSettings, type CoreStatus } from './lib/ipc';
 
 // 降级模式：服务未安装，TUN 不可用
 const userModeStatus: CoreStatus = {
@@ -99,25 +99,49 @@ vi.mock('@tauri-apps/plugin-autostart', () => ({
 }));
 
 describe('App shell', () => {
-  it('starts on the overview page and shows info from the backend', async () => {
+  it('starts on the home page and shows info from the backend', async () => {
     render(<App />);
 
-    expect(screen.getByRole('heading', { level: 1, name: '概览' })).toBeDefined();
+    expect(screen.getByRole('heading', { level: 1, name: '首页' })).toBeDefined();
     expect(await screen.findByText('v0.1.0')).toBeDefined();
     expect(screen.getByText('v1')).toBeDefined();
   });
 
-  it('navigates between pages from the sidebar', async () => {
+  it('navigates between pages from the grouped sidebar', async () => {
     const user = userEvent.setup();
     render(<App />);
     const nav = screen.getByRole('navigation', { name: '主导航' });
+    expect(within(nav).getByText('配置')).toBeDefined();
+    expect(within(nav).getByText('观察')).toBeDefined();
 
-    for (const label of ['订阅', '代理组', '规则', '连接', '统计', '日志', '设置']) {
+    for (const label of ['代理', '连接', '规则', '订阅', '统计', '日志', '设置']) {
       const button = within(nav).getByRole('button', { name: label });
       await user.click(button);
       expect(screen.getByRole('heading', { level: 1, name: label })).toBeDefined();
       expect(button.getAttribute('aria-current')).toBe('page');
     }
+  });
+
+  it('reopens on the page it was last on', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await user.click(screen.getByRole('button', { name: '规则' }));
+    unmount();
+
+    render(<App />);
+    expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
+  });
+
+  it('switches pages with Ctrl+number but not while typing', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.keyboard('{Control>}3{/Control}');
+    expect(screen.getByRole('heading', { level: 1, name: '连接' })).toBeDefined();
+
+    await user.click(screen.getByRole('searchbox', { name: '搜索连接' }));
+    await user.keyboard('{Control>}7{/Control}');
+    expect(screen.getByRole('heading', { level: 1, name: '连接' })).toBeDefined();
   });
 
   it('switches theme from settings and persists the choice', async () => {
@@ -132,26 +156,53 @@ describe('App shell', () => {
     expect(document.documentElement.dataset.theme).toBe('dark');
     expect(screen.getByRole('radio', { name: '深色' }).getAttribute('aria-checked')).toBe('true');
     expect(localStorage.getItem('fluxgate.theme')).toBe('dark');
+
+    await user.click(screen.getByRole('button', { name: '切换到浅色' }));
+    expect(document.documentElement.dataset.theme).toBe('light');
   });
 
-  it('shows degraded mode and disables TUN with a reason', async () => {
+  it('shows degraded mode and disables TUN in the status bar with a reason', async () => {
     render(<App />);
 
     expect(await screen.findByText('降级模式（未安装服务，以当前用户权限运行）')).toBeDefined();
-    expect(screen.getByText('PID 4242')).toBeDefined();
-    const tun = screen.getByRole('switch', { name: 'TUN 模式' });
+    const bar = screen.getByRole('contentinfo', { name: '状态栏' });
+    expect(within(bar).getByText('内核运行中')).toBeDefined();
+    const tun = within(bar).getByRole('switch', { name: 'TUN 模式' });
     expect((tun as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText('未安装 FluxGate 服务，TUN 模式不可用')).toBeDefined();
+    expect(within(bar).getByText('未安装服务')).toBeDefined();
   });
 
-  it('sends only the changed setting and reflects the backend result', async () => {
+  it('changes settings from the status bar and reflects the backend result', async () => {
     const user = userEvent.setup();
     render(<App />);
-    const proxy = await screen.findByRole('switch', { name: '系统代理' });
+    const bar = screen.getByRole('contentinfo', { name: '状态栏' });
+    const proxy = await within(bar).findByRole('switch', { name: '系统代理' });
 
     await user.click(proxy);
-
     expect(vi.mocked(updateCoreSettings)).toHaveBeenCalledWith({ systemProxy: true });
-    expect(screen.getByRole('switch', { name: '系统代理' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(bar).getByRole('switch', { name: '系统代理' }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
+
+    await user.click(within(bar).getByRole('radio', { name: '全局' }));
+    expect(vi.mocked(updateCoreSettings)).toHaveBeenCalledWith({ mode: 'global' });
+  });
+
+  it('locates a compile warning from the status bar on another page', async () => {
+    const user = userEvent.setup();
+    vi.mocked(getCompileStatus).mockResolvedValueOnce({
+      state: 'ok',
+      issues: [],
+      warnings: [{ message: '第 3 条覆盖规则指向的节点不存在', location: { kind: 'rule', id: 3 } }],
+      appliedAt: 1_700_000_000,
+      pending: false,
+    });
+    render(<App />);
+    const bar = screen.getByRole('contentinfo', { name: '状态栏' });
+
+    await user.click(await within(bar).findByRole('button', { name: '配置已生效 · 1 条提醒' }));
+    await user.click(screen.getByRole('button', { name: '定位' }));
+
+    expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
   });
 });

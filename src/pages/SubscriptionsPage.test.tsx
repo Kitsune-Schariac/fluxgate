@@ -100,7 +100,7 @@ describe('SubscriptionsPage', () => {
   });
 
   it('shows subscription status, usage, last error and nodes', async () => {
-    render(<SubscriptionsPage summary="s" />);
+    render(<SubscriptionsPage />);
 
     expect(await screen.findByText('机场A', { selector: 'span' })).toBeDefined();
     // 只显示主机名，不铺开带 token 的完整链接
@@ -118,7 +118,7 @@ describe('SubscriptionsPage', () => {
 
   it('filters nodes by region and name', async () => {
     const user = userEvent.setup();
-    render(<SubscriptionsPage summary="s" />);
+    render(<SubscriptionsPage />);
     await screen.findByRole('table');
 
     await user.selectOptions(screen.getByRole('combobox', { name: '按地区筛选' }), 'SG');
@@ -135,7 +135,7 @@ describe('SubscriptionsPage', () => {
     vi.mocked(addRemoteSubscription)
       .mockRejectedValueOnce('订阅里没有可用节点（跳过 4 条，过滤 0 条）')
       .mockResolvedValueOnce(airport);
-    render(<SubscriptionsPage summary="s" />);
+    render(<SubscriptionsPage />);
     await screen.findByRole('table');
 
     await user.click(screen.getByRole('button', { name: '添加订阅' }));
@@ -158,7 +158,7 @@ describe('SubscriptionsPage', () => {
 
   it('confirms before deleting', async () => {
     const user = userEvent.setup();
-    render(<SubscriptionsPage summary="s" />);
+    render(<SubscriptionsPage />);
     await screen.findByRole('table');
 
     await user.click(screen.getByRole('button', { name: '删除 机场A' }));
@@ -176,7 +176,7 @@ describe('SubscriptionsPage', () => {
       ...routing,
       source: { kind: 'airport', subscriptionId: 2, subscriptionName: '机场B', providesDns: false },
     });
-    render(<SubscriptionsPage summary="s" />);
+    render(<SubscriptionsPage />);
 
     const rows = await screen.findAllByRole('listitem');
     const subscriptions = screen.getByRole('list');
@@ -190,7 +190,7 @@ describe('SubscriptionsPage', () => {
   it('sets another subscription as the main one', async () => {
     const user = userEvent.setup();
     vi.mocked(listSubscriptions).mockResolvedValue([airport, second]);
-    render(<SubscriptionsPage summary="s" />);
+    render(<SubscriptionsPage />);
 
     const subscriptions = await screen.findByRole('list');
     await within(subscriptions).findByText('主订阅');
@@ -203,7 +203,7 @@ describe('SubscriptionsPage', () => {
   });
 
   it('does not mention the main subscription when there is only one', async () => {
-    render(<SubscriptionsPage summary="s" />);
+    render(<SubscriptionsPage />);
     await screen.findByRole('table');
     expect(screen.queryByText('主订阅')).toBeNull();
     expect(screen.queryByRole('button', { name: '设为主订阅' })).toBeNull();

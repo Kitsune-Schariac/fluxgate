@@ -13,6 +13,8 @@ interface SegmentedControlProps<T extends string> {
   /** 关联可见标签的 id（aria-labelledby） */
   labelledBy: string;
   disabled?: boolean;
+  /** 状态栏、工具栏里用的矮一号尺寸 */
+  compact?: boolean;
 }
 
 /** 分段单选：radiogroup + radio，选中项浮起。 */
@@ -22,12 +24,13 @@ export function SegmentedControl<T extends string>({
   onChange,
   labelledBy,
   disabled = false,
+  compact = false,
 }: SegmentedControlProps<T>) {
   return (
     <div
       role="radiogroup"
       aria-labelledby={labelledBy}
-      className="inline-flex rounded-md border border-line bg-surface-2 p-0.5"
+      className="inline-flex shrink-0 rounded-lg bg-surface-2 p-0.5"
     >
       {options.map(({ value: optionValue, label, icon: Icon }) => {
         const selected = value === optionValue;
@@ -42,7 +45,9 @@ export function SegmentedControl<T extends string>({
               if (!selected) onChange(optionValue);
             }}
             className={[
-              'flex h-7 items-center gap-1.5 rounded px-3 text-sm outline-none',
+              compact
+                ? 'flex h-6 items-center gap-1 rounded-md px-2.5 text-xs outline-none'
+                : 'flex h-7 items-center gap-1.5 rounded-md px-3 text-sm outline-none',
               'focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
               'disabled:cursor-not-allowed disabled:opacity-50',
               selected ? 'bg-surface font-medium text-fg shadow-sm' : 'text-fg-muted hover:text-fg',

@@ -2,7 +2,6 @@ import { Search, Unplug, X } from 'lucide-react';
 import { useState, type SyntheticEvent } from 'react';
 
 import { DialogActions, Modal } from '../components/Modal';
-import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { useConnections } from '../hooks/useConnections';
 import { closeAllConnections, closeConnection, errorMessage } from '../lib/ipc';
@@ -10,11 +9,7 @@ import { chainText, filterConnections, formatDuration, formatSpeed, keyText } fr
 import { BUTTON, ICON_BUTTON, INPUT } from '../lib/styles';
 import { formatBytes } from '../lib/subscription';
 
-interface ConnectionsPageProps {
-  summary: string;
-}
-
-export function ConnectionsPage({ summary }: ConnectionsPageProps) {
+export function ConnectionsPage() {
   const { connections, receivedAt, error } = useConnections();
   const [query, setQuery] = useState('');
   const [confirmAll, setConfirmAll] = useState(false);
@@ -32,7 +27,6 @@ export function ConnectionsPage({ summary }: ConnectionsPageProps) {
 
   return (
     <>
-      <PageHeader title="连接" summary={summary} />
       <Panel
         title={
           connections === null
