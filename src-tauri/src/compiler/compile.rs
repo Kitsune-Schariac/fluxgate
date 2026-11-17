@@ -871,6 +871,11 @@ pub fn render(
             cfg.insert(key.into(), value.clone());
         }
     }
+    // FluxGate 只对外提供 mixed-port，启动前的占用检查也只查它。机场常带 port: 7890 这类端口，
+    // 和 mixed-port 撞号时内核的混合端口起不来；不撞号也会多占几个没人检查的端口
+    for key in ["port", "socks-port", "redir-port", "tproxy-port"] {
+        cfg.shift_remove(key);
+    }
     if core.tun && tun_allowed {
         if let Some(tun) = runtime.get("tun") {
             cfg.insert("tun".into(), tun.clone());
@@ -2110,6 +2115,14 @@ mod tests {
             .insert("tun".into(), json!({ "enable": true, "device": "airport" }));
         base.fields.insert("ipv6".into(), json!(true));
         base.fields.insert("find-process-mode".into(), json!("off"));
+        for (key, port) in [
+            ("port", 17891),
+            ("socks-port", 7891),
+            ("redir-port", 7892),
+            ("tproxy-port", 7893),
+        ] {
+            base.fields.insert(key.into(), json!(port));
+        }
         let f = Fixture {
             core: CoreSettings {
                 mixed_port: 17891,
@@ -2123,6 +2136,12 @@ mod tests {
         };
         let v = f.value();
         assert_eq!(v["mixed-port"], 17891);
+        for key in ["port", "socks-port", "redir-port", "tproxy-port"] {
+            assert!(
+                v.get(key).is_none(),
+                "机场的 {key} 必须去掉，只留 mixed-port"
+            );
+        }
         assert_eq!(v["allow-lan"], true);
         assert_eq!(v["mode"], "global");
         assert_eq!(v["ipv6"], false);
