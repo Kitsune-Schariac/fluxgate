@@ -13,7 +13,7 @@ import { useRouting } from './hooks/useRouting';
 import { useTheme, type ThemeController } from './hooks/useTheme';
 import type { Issue, Routing } from './lib/ipc';
 import { readLastPage, writeLastPage } from './lib/prefs';
-import { pageOfIssue } from './lib/routing';
+import { pageOfIssue, type RulePrefill } from './lib/routing';
 import { ICON_BUTTON } from './lib/styles';
 import { NAV_ITEMS, type NavItem, type PageId } from './navigation';
 import { ConnectionsPage } from './pages/ConnectionsPage';
@@ -37,6 +37,9 @@ interface Shared {
   /** 从首页等处「打开某个组」：代理页按组名选中 */
   openGroup: string | null;
   onOpenGroup: (name: string) => void;
+  /** 从连接页「为它加规则」：规则页预填 */
+  rulePrefill: RulePrefill | null;
+  onAddRule: (prefill: RulePrefill) => void;
 }
 
 export function App() {
@@ -63,6 +66,7 @@ function Shell() {
   const [page, setPage] = useState<PageId>(readLastPage);
   const [focus, setFocus] = useState<Issue['location'] | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [rulePrefill, setRulePrefill] = useState<RulePrefill | null>(null);
   const reloadRouting = routingState.reload;
 
   // 每次配置下发都重读：规则、智能组在各页改完后，首页和主出口判定要跟上
@@ -75,8 +79,17 @@ function Shell() {
     setPage(next);
     setFocus(null);
     setOpenGroup(null);
+    setRulePrefill(null);
     writeLastPage(next);
   }, []);
+
+  const onAddRule = useCallback(
+    (prefill: RulePrefill) => {
+      go('rules');
+      setRulePrefill(prefill);
+    },
+    [go],
+  );
 
   const onOpenGroup = useCallback(
     (name: string) => {
@@ -150,6 +163,8 @@ function Shell() {
               focus,
               openGroup,
               onOpenGroup,
+              rulePrefill,
+              onAddRule,
             })}
           </div>
         </main>
@@ -189,9 +204,9 @@ function renderPage(item: NavItem, shared: Shared) {
         />
       );
     case 'rules':
-      return <RulesPage focus={shared.focus} />;
+      return <RulesPage focus={shared.focus} prefill={shared.rulePrefill} />;
     case 'conn':
-      return <ConnectionsPage />;
+      return <ConnectionsPage onAddRule={shared.onAddRule} onOpenGroup={shared.onOpenGroup} />;
     case 'stats':
       return <StatsPage />;
   }

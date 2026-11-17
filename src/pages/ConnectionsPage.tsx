@@ -1,4 +1,4 @@
-import { Search, Unplug, X } from 'lucide-react';
+import { ListPlus, Search, Unplug, X } from 'lucide-react';
 import { useState, type SyntheticEvent } from 'react';
 
 import { DialogActions, Modal } from '../components/Modal';
@@ -8,8 +8,19 @@ import { closeAllConnections, closeConnection, errorMessage } from '../lib/ipc';
 import { chainText, filterConnections, formatDuration, formatSpeed, keyText } from '../lib/stats';
 import { BUTTON, ICON_BUTTON, INPUT } from '../lib/styles';
 import { formatBytes } from '../lib/subscription';
+import type { RulePrefill } from '../lib/routing';
 
-export function ConnectionsPage() {
+interface ConnectionsPageProps {
+  /** 「为它加规则」：跳到规则页并预填域名和出口 */
+  onAddRule?: (prefill: RulePrefill) => void;
+  /** 点链路里的组名：跳到代理页并选中它 */
+  onOpenGroup?: (name: string) => void;
+}
+
+// 内置出站不是代理组，链路里遇到它们不给跳转
+const BUILTIN = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL']);
+
+export function ConnectionsPage({ onAddRule, onOpenGroup }: ConnectionsPageProps) {
   const { connections, receivedAt, error } = useConnections();
   const [query, setQuery] = useState('');
   const [confirmAll, setConfirmAll] = useState(false);
@@ -100,7 +111,7 @@ export function ConnectionsPage() {
                   <th scope="col" className="py-1.5 pr-3 text-right font-normal">
                     时长
                   </th>
-                  <th scope="col" className="w-10 py-1.5 pr-4">
+                  <th scope="col" className="w-20 py-1.5 pr-4">
                     <span className="sr-only">操作</span>
                   </th>
                 </tr>
@@ -124,9 +135,7 @@ export function ConnectionsPage() {
                       <p className="truncate" title={c.rule}>
                         {c.rule}
                       </p>
-                      <p className="truncate text-xs text-fg-muted" title={chainText(c.chains)}>
-                        {chainText(c.chains)}
-                      </p>
+                      <ChainText chains={c.chains} onOpenGroup={onOpenGroup} />
                     </td>
                     <td className="py-1.5 pr-3 text-right whitespace-nowrap tabular-nums">
                       <p>
@@ -139,12 +148,30 @@ export function ConnectionsPage() {
                     <td className="py-1.5 pr-3 text-right whitespace-nowrap tabular-nums text-fg-muted">
                       {formatDuration(c.start, receivedAt)}
                     </td>
-                    <td className="py-1.5 pr-4">
+                    <td className="py-1.5 pr-4 whitespace-nowrap">
+                      {onAddRule !== undefined && c.host !== '' && (
+                        <button
+                          type="button"
+                          aria-label={`为 ${c.host} 加规则`}
+                          title="为它加规则"
+                          className={[ICON_BUTTON, 'inline-flex'].join(' ')}
+                          onClick={() => {
+                            // 链路从最终节点到最外层的组：规则要指向的是最外层那个组
+                            const outer = c.chains.at(-1) ?? null;
+                            onAddRule({
+                              host: c.host,
+                              group: outer !== null && !BUILTIN.has(outer) && c.chains.length > 1 ? outer : null,
+                            });
+                          }}
+                        >
+                          <ListPlus aria-hidden size={15} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`断开 ${keyText(c.host)}`}
                         title="断开"
-                        className={ICON_BUTTON}
+                        className={[ICON_BUTTON, 'inline-flex'].join(' ')}
                         onClick={() => {
                           close(c.id);
                         }}
@@ -168,6 +195,42 @@ export function ConnectionsPage() {
         />
       )}
     </>
+  );
+}
+
+/** 出站链：外层的组可以点，跳到代理页；最终节点和内置出站只是文字 */
+function ChainText({
+  chains,
+  onOpenGroup,
+}: {
+  chains: readonly string[];
+  onOpenGroup: ((name: string) => void) | undefined;
+}) {
+  const outerFirst = [...chains].reverse();
+  return (
+    <p className="truncate text-xs text-fg-muted" title={chainText(chains)}>
+      {outerFirst.map((name, i) => {
+        const isGroup = i < outerFirst.length - 1 && !BUILTIN.has(name);
+        return (
+          <span key={`${name}-${String(i)}`}>
+            {i > 0 && ' → '}
+            {isGroup && onOpenGroup !== undefined ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenGroup(name);
+                }}
+                className="rounded text-accent-text outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {name}
+              </button>
+            ) : (
+              name
+            )}
+          </span>
+        );
+      })}
+    </p>
   );
 }
 

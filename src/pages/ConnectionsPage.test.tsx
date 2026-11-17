@@ -73,7 +73,7 @@ describe('ConnectionsPage', () => {
     ]);
 
     expect(screen.getByText('活动连接（2）')).toBeDefined();
-    expect(screen.getByText('智能组 → 香港 01')).toBeDefined();
+    expect(screen.getByTitle('智能组 → 香港 01')).toBeDefined();
 
     await user.type(screen.getByRole('searchbox', { name: '搜索连接' }), 'chrome');
     expect(screen.getByText('活动连接（1 / 2）')).toBeDefined();
@@ -106,5 +106,29 @@ describe('ConnectionsPage', () => {
     await renderWith([]);
     expect(screen.getByText('当前没有活动连接')).toBeDefined();
     expect(screen.getByRole('button', { name: '断开全部' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('starts a rule for a connection and opens its group', async () => {
+    const user = userEvent.setup();
+    const onAddRule = vi.fn();
+    const onOpenGroup = vi.fn();
+    render(<ConnectionsPage onAddRule={onAddRule} onOpenGroup={onOpenGroup} />);
+    await vi.waitFor(() => {
+      expect(startConnectionsFeed).toHaveBeenCalled();
+    });
+    act(() => {
+      push([
+        conn('2', 'b.test', { chains: ['香港 01', '智能组'] }),
+        conn('3', 'c.test', { chains: ['DIRECT'] }),
+      ]);
+    });
+
+    await user.click(screen.getByRole('button', { name: '为 b.test 加规则' }));
+    expect(onAddRule).toHaveBeenCalledWith({ host: 'b.test', group: '智能组' });
+    await user.click(screen.getByRole('button', { name: '为 c.test 加规则' }));
+    expect(onAddRule).toHaveBeenLastCalledWith({ host: 'c.test', group: null });
+
+    await user.click(screen.getByRole('button', { name: '智能组' }));
+    expect(onOpenGroup).toHaveBeenCalledWith('智能组');
   });
 });

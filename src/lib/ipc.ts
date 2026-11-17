@@ -410,6 +410,11 @@ export function moveRule(id: number, delta: -1 | 1): Promise<void> {
   return invoke('move_rule', { id, delta });
 }
 
+/** 一次移到 index（0 起，超出范围夹到两端），拖拽排序用：一次编译 */
+export function moveRuleTo(id: number, index: number): Promise<void> {
+  return invoke('move_rule_to', { id, index });
+}
+
 /** 对应 Rust 的 QuickRuleInput（compiler.rs）：目标直接指定组或节点，规则插到最前面 */
 export interface QuickRuleInput {
   ruleType: RuleType;

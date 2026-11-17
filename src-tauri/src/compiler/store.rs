@@ -210,6 +210,26 @@ pub fn move_rule(tx: &Transaction<'_>, id: i64, delta: i64) -> AppResult<()> {
     Ok(())
 }
 
+/// 把规则移到 `index`（0 起；超出范围就夹到两端），其余规则保持相对顺序。拖拽排序一次跨好几格时用它，
+/// 一个事务、一次编译；逐格调用 `move_rule` 会触发好几次编译。
+pub fn move_rule_to(tx: &Transaction<'_>, id: i64, index: usize) -> AppResult<()> {
+    let mut ids: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT id FROM override_rules ORDER BY position, id")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let Some(from) = ids.iter().position(|x| *x == id) else {
+        return Err(invalid("要移动的规则不存在，可能已被删除"));
+    };
+    let moved = ids.remove(from);
+    ids.insert(index.min(ids.len()), moved);
+    let mut set = tx.prepare("UPDATE override_rules SET position = ?2 WHERE id = ?1")?;
+    for (position, id) in ids.iter().enumerate() {
+        set.execute(params![id, position as i64])?;
+    }
+    Ok(())
+}
+
 // ---- 智能组 ----
 
 /// 全部智能组，按 id 排序；手选节点按选中的先后。
@@ -514,6 +534,39 @@ mod tests {
             target_from_row("smart", Some("x".into()), Some(1), None),
             Err(AppError::Internal(message)) if message.contains("智能组目标")
         ));
+    }
+
+    #[test]
+    fn move_to_jumps_several_places_and_clamps() {
+        let c = conn();
+        let ids: Vec<i64> = (0..4)
+            .map(|i| {
+                with_tx(&c, |tx| {
+                    insert_rule(
+                        tx,
+                        &RuleInput {
+                            payload: format!("{i}.com"),
+                            ..rule(Target::Direct)
+                        },
+                    )
+                })
+                .expect("rule")
+            })
+            .collect();
+        let order = |c: &Connection| {
+            rules(c)
+                .expect("rules")
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
+        with_tx(&c, |tx| move_rule_to(tx, ids[3], 0)).expect("to top");
+        assert_eq!(order(&c), [ids[3], ids[0], ids[1], ids[2]]);
+        with_tx(&c, |tx| move_rule_to(tx, ids[3], 2)).expect("down two");
+        assert_eq!(order(&c), [ids[0], ids[1], ids[3], ids[2]]);
+        with_tx(&c, |tx| move_rule_to(tx, ids[0], 99)).expect("clamped to bottom");
+        assert_eq!(order(&c), [ids[1], ids[3], ids[2], ids[0]]);
+        assert!(with_tx(&c, |tx| move_rule_to(tx, 999, 0)).is_err());
     }
 
     #[test]

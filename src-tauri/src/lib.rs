@@ -126,6 +126,7 @@ pub fn run() {
             commands::update_rule,
             commands::delete_rule,
             commands::move_rule,
+            commands::move_rule_to,
             commands::create_quick_rule,
             commands::create_smart_group,
             commands::update_smart_group,

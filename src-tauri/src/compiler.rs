@@ -410,6 +410,10 @@ impl CompilerManager {
         self.mutate(|tx| store::move_rule(tx, id, delta.signum()))
     }
 
+    pub fn move_rule_to(&self, id: i64, index: usize) -> AppResult<()> {
+        self.mutate(|tx| store::move_rule_to(tx, id, index))
+    }
+
     /// 快速规则：直接指定组或节点，插到最前面（用户点名要的分流不能被通用规则抢先命中）。
     pub fn create_quick_rule(&self, input: QuickRuleInput) -> AppResult<Rule> {
         let input = model::validate_rule(&RuleInput {

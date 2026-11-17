@@ -147,3 +147,9 @@ export function nodesBySubscription(nodes: readonly Node[]): { name: string; nod
   }
   return [...groups.values()];
 }
+
+/** 从连接页「为它加规则」带到规则页的预填：域名和这条连接走的最外层组（直连时为 null） */
+export interface RulePrefill {
+  host: string;
+  group: string | null;
+}

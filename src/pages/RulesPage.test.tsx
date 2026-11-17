@@ -11,12 +11,14 @@ import {
   listNodes,
   listSubscriptions,
   moveRule,
+  moveRuleTo,
   updateRule,
   type Node,
   type OverrideRule,
   type Routing,
   type Subscription,
 } from '../lib/ipc';
+import { ToastProvider } from '../components/Toast';
 import { RulesPage } from './RulesPage';
 
 const providers: Routing['providers'] = [
@@ -114,6 +116,7 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   updateRule: vi.fn(),
   deleteRule: vi.fn(() => Promise.resolve()),
   moveRule: vi.fn(() => Promise.resolve()),
+  moveRuleTo: vi.fn(() => Promise.resolve()),
   createQuickRule: vi.fn(),
 }));
 
@@ -169,11 +172,18 @@ describe('RulesPage', () => {
     expect(rows[2]?.textContent).toContain('指向的节点「已删除节点」不存在');
   });
 
-  it('moves a rule down', async () => {
+  it('moves a rule with Alt+arrow keys on its handle', async () => {
     const user = userEvent.setup();
     render(<RulesPage focus={null} />);
-    await user.click(await screen.findByRole('button', { name: '下移第 1 条规则' }));
+    const handle = await screen.findByRole('button', { name: '调整第 1 条规则的顺序' });
+    handle.focus();
+    await user.keyboard('{Alt>}{ArrowDown}{/Alt}');
     expect(vi.mocked(moveRule)).toHaveBeenCalledWith(1, 1);
+
+    // 已经在最上面：Alt+↑ 不发请求
+    vi.mocked(moveRule).mockClear();
+    await user.keyboard('{Alt>}{ArrowUp}{/Alt}');
+    expect(vi.mocked(moveRule)).not.toHaveBeenCalled();
   });
 
   it('toggles a rule through updateRule with the same fields', async () => {
@@ -193,7 +203,7 @@ describe('RulesPage', () => {
     const user = userEvent.setup();
     render(<RulesPage focus={null} />);
 
-    await user.click(await screen.findByRole('button', { name: '新增规则' }));
+    await user.click(await screen.findByRole('button', { name: '完整规则' }));
     const dialog = screen.getByRole('dialog', { name: '新增规则' });
     await user.type(within(dialog).getByLabelText('匹配内容'), 'example.com');
     await user.type(within(dialog).getByRole('searchbox', { name: '搜索目标' }), '日本');
@@ -227,7 +237,7 @@ describe('RulesPage', () => {
     });
     render(<RulesPage focus={null} />);
 
-    await user.click(await screen.findByRole('button', { name: '新增规则' }));
+    await user.click(await screen.findByRole('button', { name: '完整规则' }));
     const dialog = screen.getByRole('dialog', { name: '新增规则' });
     await user.type(within(dialog).getByLabelText('匹配内容'), 'openai.com');
     // 智能组单独成区，不混在底的代理组里
@@ -265,15 +275,29 @@ describe('RulesPage', () => {
     });
   });
 
-  it('confirms before deleting a rule', async () => {
+  it('deletes a rule right away and puts it back in place on undo', async () => {
     const user = userEvent.setup();
-    render(<RulesPage focus={null} />);
+    vi.mocked(createRule).mockResolvedValue({ ...overrideRules[1], id: 42 } as OverrideRule);
+    render(
+      <ToastProvider>
+        <RulesPage focus={null} />
+      </ToastProvider>,
+    );
 
-    await user.click(await screen.findByRole('button', { name: '删除第 1 条规则' }));
-    const dialog = screen.getByRole('dialog', { name: '删除规则' });
-    expect(deleteRule).not.toHaveBeenCalled();
-    await user.click(within(dialog).getByRole('button', { name: '删除' }));
-    expect(vi.mocked(deleteRule)).toHaveBeenCalledWith(1);
+    await user.click(await screen.findByRole('button', { name: '删除第 2 条规则' }));
+    expect(vi.mocked(deleteRule)).toHaveBeenCalledWith(2);
+    await user.click(await screen.findByRole('button', { name: '撤销' }));
+
+    expect(vi.mocked(createRule)).toHaveBeenCalledWith({
+      ruleType: 'DOMAIN-SUFFIX',
+      payload: 'google.com',
+      target: { kind: 'group', name: '代理' },
+      noResolve: false,
+      enabled: true,
+    });
+    await vi.waitFor(() => {
+      expect(vi.mocked(moveRuleTo)).toHaveBeenCalledWith(42, 1);
+    });
   });
 
   it('shows the airport rules read-only, with search and whole composite lines', async () => {
@@ -281,6 +305,8 @@ describe('RulesPage', () => {
     render(<RulesPage focus={null} />);
 
     expect(await screen.findByRole('heading', { name: '机场规则' })).toBeTruthy();
+    expect(screen.queryByRole('list', { name: '机场规则' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '机场规则' }));
     const list = screen.getByRole('list', { name: '机场规则' });
     expect(within(list).getByText('AND,((DOMAIN,a.com),(NETWORK,tcp)),代理')).toBeTruthy();
     expect(within(list).getAllByText('DOMAIN-SUFFIX')).toHaveLength(2);
@@ -303,9 +329,11 @@ describe('RulesPage', () => {
         (_, i) => `DOMAIN-SUFFIX,site${String(i)}.example.com,DIRECT`,
       ),
     });
+    const user = userEvent.setup();
     render(<RulesPage focus={null} />);
 
-    const list = await screen.findByRole('list', { name: '机场规则' });
+    await user.click(await screen.findByRole('button', { name: '机场规则' }));
+    const list = screen.getByRole('list', { name: '机场规则' });
     const rows = within(list).getAllByRole('listitem');
     // 只渲染可视范围附近的行，不会把 2000 条全塞进 DOM
     expect(rows.length).toBeGreaterThan(0);
@@ -314,8 +342,10 @@ describe('RulesPage', () => {
   });
 
   it('lists rule sets read-only', async () => {
+    const user = userEvent.setup();
     render(<RulesPage focus={null} />);
-    const list = await screen.findByRole('list', { name: '规则集列表' });
+    await user.click(await screen.findByRole('button', { name: '规则集' }));
+    const list = screen.getByRole('list', { name: '规则集列表' });
     expect(within(list).getByText('广告')).toBeTruthy();
     expect(within(list).getByText('http · domain · yaml')).toBeTruthy();
     expect(within(list).getByText('https://example.com/ads.yaml')).toBeTruthy();
@@ -329,8 +359,11 @@ describe('RulesPage', () => {
       baseRules: [],
       providers: [],
     });
+    const user = userEvent.setup();
     render(<RulesPage focus={null} />);
     expect(await screen.findByRole('heading', { name: '默认规则' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '默认规则' }));
+    await user.click(screen.getByRole('button', { name: '规则集' }));
     expect(screen.getByText('底里没有规则。')).toBeTruthy();
     expect(screen.getByText('底里没有规则集。覆盖规则只能引用底自带的规则集。')).toBeTruthy();
   });
@@ -344,17 +377,20 @@ describe('RulesPage', () => {
       baseRules: [],
       overrideRules: [],
     });
+    const user = userEvent.setup();
     render(<RulesPage focus={null} />);
-    expect(await screen.findByText(/还没有启用任何订阅，当前配置全部直连/)).toBeTruthy();
+    await user.click(await screen.findByRole('button', { name: '底规则' }));
+    await user.click(screen.getByRole('button', { name: '规则集' }));
+    expect(screen.getByText(/还没有启用任何订阅，当前配置全部直连/)).toBeTruthy();
     expect(screen.getByText('还没有启用任何订阅，暂时没有规则集。')).toBeTruthy();
   });
 
-  describe('quick rule', () => {
+  describe('quick rule dialog', () => {
     it('targets the first group by default and can point at a node', async () => {
       const user = userEvent.setup();
       render(<RulesPage focus={null} />);
 
-      await user.click(await screen.findByRole('button', { name: '快速规则' }));
+      await user.click(await screen.findByRole('button', { name: /按服务添加/ }));
       const dialog = screen.getByRole('dialog', { name: '快速规则' });
       expect(within(dialog).getByText(/当前：/).textContent).toContain('代理');
 
@@ -376,7 +412,7 @@ describe('RulesPage', () => {
       const user = userEvent.setup();
       render(<RulesPage focus={null} />);
 
-      await user.click(await screen.findByRole('button', { name: '快速规则' }));
+      await user.click(await screen.findByRole('button', { name: /按服务添加/ }));
       const dialog = screen.getByRole('dialog', { name: '快速规则' });
       await user.click(within(dialog).getByRole('radio', { name: '服务' }));
       await user.selectOptions(within(dialog).getByLabelText('服务'), 'netflix');
@@ -395,7 +431,7 @@ describe('RulesPage', () => {
       vi.mocked(createQuickRule).mockClear();
       render(<RulesPage focus={null} />);
 
-      await user.click(await screen.findByRole('button', { name: '快速规则' }));
+      await user.click(await screen.findByRole('button', { name: /按服务添加/ }));
       const dialog = screen.getByRole('dialog', { name: '快速规则' });
       await user.type(within(dialog).getByLabelText(/域名或网址/), 'google');
       await user.click(within(dialog).getByRole('button', { name: '添加' }));
@@ -409,9 +445,66 @@ describe('RulesPage', () => {
       vi.mocked(getRouting).mockResolvedValue({ ...routing, groups: [] });
       render(<RulesPage focus={null} />);
 
-      await user.click(await screen.findByRole('button', { name: '快速规则' }));
+      await user.click(await screen.findByRole('button', { name: /按服务添加/ }));
       const dialog = screen.getByRole('dialog', { name: '快速规则' });
       expect(within(dialog).getByText(/当前：/).textContent).toContain('直连');
+    });
+  });
+
+  describe('inline quick add', () => {
+    it('adds a domain to the first group from one line', async () => {
+      const user = userEvent.setup();
+      vi.mocked(createQuickRule).mockClear();
+      render(<RulesPage focus={null} />);
+
+      const input = await screen.findByRole('textbox', { name: '匹配内容' });
+      await user.type(input, 'https://www.example.com/path');
+      expect(screen.getByText('将添加为：域名后缀 example.com，排在第一条')).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: '添加' }));
+
+      expect(vi.mocked(createQuickRule)).toHaveBeenCalledWith({
+        ruleType: 'DOMAIN-SUFFIX',
+        payload: 'example.com',
+        noResolve: false,
+        target: { kind: 'group', name: '代理' },
+      });
+    });
+
+    it('can send it straight to direct', async () => {
+      const user = userEvent.setup();
+      vi.mocked(createQuickRule).mockClear();
+      render(<RulesPage focus={null} />);
+
+      await user.type(await screen.findByRole('textbox', { name: '匹配内容' }), '10.0.0.1');
+      await user.selectOptions(screen.getByRole('combobox', { name: '走' }), 'direct');
+      await user.click(screen.getByRole('button', { name: '添加' }));
+
+      expect(vi.mocked(createQuickRule)).toHaveBeenCalledWith({
+        ruleType: 'IP-CIDR',
+        payload: '10.0.0.1/32',
+        noResolve: true,
+        target: { kind: 'direct' },
+      });
+    });
+
+    it('explains unreadable input without calling the backend', async () => {
+      const user = userEvent.setup();
+      vi.mocked(createQuickRule).mockClear();
+      render(<RulesPage focus={null} />);
+
+      await user.type(await screen.findByRole('textbox', { name: '匹配内容' }), 'google');
+      await user.click(screen.getByRole('button', { name: '添加' }));
+
+      expect(screen.getByRole('alert').textContent).toContain('认不出域名');
+      expect(vi.mocked(createQuickRule)).not.toHaveBeenCalled();
+    });
+
+    it('starts from what the connections page passed over', async () => {
+      render(<RulesPage focus={null} prefill={{ host: 'chatgpt.com', group: '代理' }} />);
+
+      const input = await screen.findByRole<HTMLInputElement>('textbox', { name: '匹配内容' });
+      expect(input.value).toBe('chatgpt.com');
+      expect(screen.getByRole<HTMLSelectElement>('combobox', { name: '走' }).value).toBe('g:代理');
     });
   });
 });

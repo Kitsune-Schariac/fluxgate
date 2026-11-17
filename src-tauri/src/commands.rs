@@ -167,6 +167,16 @@ pub fn move_rule(compiler: State<'_, Arc<CompilerManager>>, id: i64, delta: i64)
     compiler.move_rule(id, delta)
 }
 
+/// 把规则一次移到 `index`（0 起），拖拽排序用。
+#[tauri::command]
+pub fn move_rule_to(
+    compiler: State<'_, Arc<CompilerManager>>,
+    id: i64,
+    index: usize,
+) -> AppResult<()> {
+    compiler.move_rule_to(id, index)
+}
+
 /// 快速规则：目标直接指定组或节点，规则插到最前面。
 #[tauri::command]
 pub fn create_quick_rule(
