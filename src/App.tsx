@@ -1,6 +1,7 @@
-import { Moon, Sun } from 'lucide-react';
+import { Moon, Search, Sun } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
+import { CommandPalette } from './components/CommandPalette';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { ToastProvider } from './components/Toast';
@@ -67,6 +68,7 @@ function Shell() {
   const [focus, setFocus] = useState<Issue['location'] | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [rulePrefill, setRulePrefill] = useState<RulePrefill | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const reloadRouting = routingState.reload;
 
   // 每次配置下发都重读：规则、智能组在各页改完后，首页和主出口判定要跟上
@@ -108,15 +110,22 @@ function Shell() {
     setFocus({ ...location });
   };
 
-  // Ctrl+1…8 按侧边栏顺序切页
+  // Ctrl+K 打开命令面板（输入框里也生效），Ctrl+1…8 按侧边栏顺序切页
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.isComposing) return;
+      // 对话框开着时不在它背后做任何事（命令面板自己也是 <dialog>）
+      const dialogOpen = document.querySelector('dialog[open]') !== null;
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (!dialogOpen) setPaletteOpen(true);
+        return;
+      }
       const index = Number(e.key) - 1;
       const item = Number.isInteger(index) ? NAV_ITEMS[index] : undefined;
       if (item === undefined) return;
-      // 输入框里留给编辑；对话框开着时不在它背后换页
-      if (isEditable(e.target) || document.querySelector('dialog[open]') !== null) return;
+      // 输入框里留给编辑
+      if (isEditable(e.target) || dialogOpen) return;
       e.preventDefault();
       go(item.id);
     };
@@ -139,6 +148,22 @@ function Shell() {
               <span className="text-xs text-fg-muted">{current.hint}</span>
             )}
             <span className="flex-1" />
+            <button
+              type="button"
+              aria-label="打开命令面板"
+              aria-keyshortcuts="Control+K"
+              onClick={() => {
+                setPaletteOpen(true);
+              }}
+              className={[
+                'flex h-8 min-w-0 items-center gap-2 rounded-lg bg-surface px-2.5 text-sm text-fg-muted shadow-sm',
+                'outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
+              ].join(' ')}
+            >
+              <Search aria-hidden size={14} />
+              <span className="hidden truncate sm:inline">搜索节点、代理组、页面</span>
+              <kbd className="rounded-md bg-surface-2 px-1.5 font-mono text-xs">Ctrl K</kbd>
+            </button>
             <button
               type="button"
               className={ICON_BUTTON}
@@ -170,6 +195,19 @@ function Shell() {
         </main>
       </div>
       <StatusBar core={core} traffic={traffic} compile={compile} onLocate={onLocate} />
+      {paletteOpen && (
+        <CommandPalette
+          routing={routing}
+          nodes={routingState.state.status === 'ready' ? routingState.state.nodes : []}
+          delays={delays}
+          main={main}
+          onClose={() => {
+            setPaletteOpen(false);
+          }}
+          onGo={go}
+          onOpenGroup={onOpenGroup}
+        />
+      )}
     </div>
   );
 }

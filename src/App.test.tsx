@@ -220,4 +220,19 @@ describe('App shell', () => {
 
     expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
   });
+
+  it('opens the command palette with Ctrl+K, even from a text field', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: '连接' }));
+    await user.click(screen.getByRole('searchbox', { name: '搜索连接' }));
+
+    await user.keyboard('{Control>}k{/Control}');
+    const palette = screen.getByRole('dialog', { name: '命令面板' });
+    await user.type(within(palette).getByRole('combobox'), '规则');
+    await user.keyboard('{Enter}');
+
+    expect(screen.queryByRole('dialog', { name: '命令面板' })).toBeNull();
+    expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
+  });
 });
