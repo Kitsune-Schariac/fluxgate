@@ -70,7 +70,8 @@ export function LogsPage() {
   }, [rows, paused]);
 
   return (
-    <div className="flex h-[calc(100vh-3rem)] flex-col">
+    // 撑满内容区：减去外壳的标题行（约 4rem）、底部状态栏（2.5rem）和内容区下边距（1.75rem）
+    <div className="flex h-[calc(100vh-8.5rem)] min-h-64 flex-col">
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <span id="log-level-label" className="text-sm text-fg-muted">
           级别
@@ -117,7 +118,7 @@ export function LogsPage() {
         ref={listRef}
         role="log"
         aria-live={paused ? 'off' : 'polite'}
-        className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-line bg-surface p-2 font-mono text-xs leading-5 select-text"
+        className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-surface p-2 font-mono text-xs leading-5 shadow-sm select-text"
       >
         {rows.length === 0 ? (
           <p className="p-2 text-fg-muted">暂无日志</p>
@@ -128,7 +129,7 @@ export function LogsPage() {
               <span
                 className={[
                   'w-12 shrink-0',
-                  row.level === 'error' ? 'text-danger' : row.level === 'warning' ? 'font-semibold' : 'text-fg-muted',
+                  row.level === 'error' ? 'text-danger' : row.level === 'warning' ? 'font-semibold text-warn' : 'text-fg-muted',
                 ].join(' ')}
               >
                 {row.level}
