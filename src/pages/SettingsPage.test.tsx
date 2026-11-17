@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useCoreStatus } from '../hooks/useCoreStatus';
 import type { ThemeController } from '../hooks/useTheme';
 import {
   getCoreStatus,
@@ -72,7 +73,16 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   onCompileStatus: vi.fn(() => Promise.resolve(() => undefined)),
   updateCompilerSettings: vi.fn(),
   validateScore: vi.fn(() => Promise.resolve()),
+  getAppInfo: vi.fn(() =>
+    Promise.resolve({ version: '0.1.0', dataDir: 'D:/data', dbPath: 'D:/data/db', schemaVersion: 7 }),
+  ),
 }));
+
+// 设置页的核心状态由 App 顶层传入；测试里用真实的 hook 接上被 mock 的 ipc
+function Harness() {
+  const core = useCoreStatus();
+  return <SettingsPage theme={theme} core={core} focus={null} />;
+}
 
 vi.mock('@tauri-apps/plugin-autostart', () => ({
   isEnabled: vi.fn(() => Promise.resolve(false)),
@@ -109,7 +119,7 @@ describe('SettingsPage mixed port', () => {
       ...status,
       settings: { ...status.settings, mixedPort: 17891 },
     });
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     const { input, save } = await portForm();
     expect(input).toHaveProperty('value', '17890');
@@ -130,7 +140,7 @@ describe('SettingsPage mixed port', () => {
   it('shows why a port was rejected', async () => {
     const user = userEvent.setup();
     vi.mocked(updateCoreSettings).mockRejectedValue('端口 17892 已被其他程序占用，请换一个');
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     const { input, save } = await portForm();
     await user.clear(input);
@@ -145,7 +155,7 @@ describe('SettingsPage mixed port', () => {
 
   it('does not submit a port outside the allowed range', async () => {
     const user = userEvent.setup();
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     const { input, save } = await portForm();
     await user.clear(input);
@@ -166,7 +176,7 @@ describe('SettingsPage DNS mode', () => {
   it('can be changed when the base has no DNS of its own', async () => {
     const user = userEvent.setup();
     vi.mocked(getRouting).mockResolvedValue(routing);
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     const option = await screen.findByRole('radio', { name: 'redir-host' });
     expect(screen.getByText('只在 TUN 模式下生效')).toBeTruthy();
@@ -183,7 +193,7 @@ describe('SettingsPage DNS mode', () => {
       ...routing,
       source: { ...routing.source, providesDns: true },
     });
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     const option = await screen.findByRole('radio', { name: 'redir-host' });
     expect(option).toHaveProperty('disabled', true);
@@ -203,7 +213,7 @@ describe('SettingsPage engine', () => {
 
   it('shows the current engine settings and saves a changed interval', async () => {
     const user = userEvent.setup();
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     const { interval, save } = await engineForm();
     expect(interval).toHaveProperty('value', '60');
@@ -226,7 +236,7 @@ describe('SettingsPage engine', () => {
 
   it('saves the takeover switch and failover options', async () => {
     const user = userEvent.setup();
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     await screen.findByRole('spinbutton', { name: /探测间隔/ });
     await user.click(screen.getByRole('switch', { name: '接管自动选择组' }));
@@ -247,7 +257,7 @@ describe('SettingsPage engine', () => {
   it('validates the score expression on blur and keeps the form open', async () => {
     const user = userEvent.setup();
     vi.mocked(validateScore).mockRejectedValue('未知变量：latency_p99');
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     const score = await screen.findByRole('textbox', { name: /打分表达式/ });
     await user.clear(score);
@@ -262,7 +272,7 @@ describe('SettingsPage engine', () => {
   it('shows why the backend rejected the engine settings', async () => {
     const user = userEvent.setup();
     vi.mocked(updateCompilerSettings).mockRejectedValue('探测间隔（秒）必须在 10 到 3600 之间');
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     const { interval, save } = await engineForm();
     await user.clear(interval);
@@ -282,7 +292,7 @@ describe('SettingsPage accent color', () => {
 
   it('marks the current preset and switches to another one', async () => {
     const user = userEvent.setup();
-    render(<SettingsPage theme={theme} focus={null} />);
+    render(<Harness />);
 
     const group = screen.getByRole('group', { name: '强调色' });
     expect(within(group).getByRole('button', { name: '蓝色' }).getAttribute('aria-pressed')).toBe(

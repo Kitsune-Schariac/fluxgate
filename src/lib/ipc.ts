@@ -449,9 +449,43 @@ export function getGroupSelections(): Promise<Record<string, string>> {
   return invoke<Record<string, string>>('get_group_selections');
 }
 
-/** 只有底里、没被引擎接管的 select 组可以手动切换；内核未运行时 reject 原因文本 */
+/** 只有底里、没被引擎接管的 select 组（以及内核内置的 GLOBAL）可以手动切换；内核未运行时 reject 原因文本 */
 export function selectGroupMember(groupName: string, member: string): Promise<void> {
   return invoke('select_group_member', { groupName, member });
+}
+
+// ---- 测速与 GLOBAL（src-tauri/src/compiler.rs 的 delays / test_delays / global_group） ----
+
+/** 节点名 → 最近一次测速：毫秒，null 表示失败；没测过的不在表里。内核未运行时为空表 */
+export function getDelays(): Promise<Record<string, number | null>> {
+  return invoke<Record<string, number | null>>('get_delays');
+}
+
+/** 测一批节点，结果逐个通过 onDelayResult 推送，全部测完才 resolve；内核未运行时 reject 原因文本 */
+export function testDelays(names: string[]): Promise<void> {
+  return invoke('test_delays', { names });
+}
+
+export interface DelayResult {
+  name: string;
+  delay: number | null;
+}
+
+export function onDelayResult(handler: (result: DelayResult) => void): Promise<UnlistenFn> {
+  return listen<DelayResult>('delay-result', (event) => {
+    handler(event.payload);
+  });
+}
+
+/** 内核内置的 GLOBAL 组：全局模式下所有流量走它 */
+export interface GlobalGroup {
+  now: string | null;
+  all: string[];
+}
+
+/** 内核未运行时为 null */
+export function getGlobalGroup(): Promise<GlobalGroup | null> {
+  return invoke<GlobalGroup | null>('get_global_group');
 }
 
 // ---- 切换引擎（src-tauri/src/engine.rs、engine/decide.rs、engine/metrics.rs、engine/store.rs） ----

@@ -62,6 +62,10 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
   ),
   onCompileStatus: vi.fn(() => Promise.resolve(() => undefined)),
   getGroupSelections: vi.fn(() => Promise.resolve({})),
+  getDelays: vi.fn(() => Promise.resolve({})),
+  onDelayResult: vi.fn(() => Promise.resolve(() => undefined)),
+  getGlobalGroup: vi.fn(() => Promise.resolve(null)),
+  listSwitchEvents: vi.fn(() => Promise.resolve([])),
   onTraffic: vi.fn(() => Promise.resolve(() => undefined)),
   onMemory: vi.fn(() => Promise.resolve(() => undefined)),
   startRealtime: vi.fn(() => Promise.resolve()),
@@ -99,10 +103,19 @@ vi.mock('@tauri-apps/plugin-autostart', () => ({
 }));
 
 describe('App shell', () => {
-  it('starts on the home page and shows info from the backend', async () => {
+  it('starts on the home page and explains that everything is direct without a subscription', async () => {
     render(<App />);
 
     expect(screen.getByRole('heading', { level: 1, name: '首页' })).toBeDefined();
+    const exit = screen.getByRole('region', { name: '当前出口' });
+    expect(await within(exit).findByText('还没有启用任何订阅，所有流量都直连。')).toBeDefined();
+  });
+
+  it('shows app info under settings', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: '设置' }));
+
     expect(await screen.findByText('v0.1.0')).toBeDefined();
     expect(screen.getByText('v1')).toBeDefined();
   });
@@ -162,7 +175,9 @@ describe('App shell', () => {
   });
 
   it('shows degraded mode and disables TUN in the status bar with a reason', async () => {
+    const user = userEvent.setup();
     render(<App />);
+    await user.click(screen.getByRole('button', { name: '设置' }));
 
     expect(await screen.findByText('降级模式（未安装服务，以当前用户权限运行）')).toBeDefined();
     const bar = screen.getByRole('contentinfo', { name: '状态栏' });

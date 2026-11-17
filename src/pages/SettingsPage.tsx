@@ -1,17 +1,20 @@
 import { Check, Monitor, Moon, Pipette, RotateCw, Save, Sun } from 'lucide-react';
-import { useState, type SyntheticEvent } from 'react';
+import { useEffect, useState, type SyntheticEvent } from 'react';
 
 import { Field } from '../components/Field';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
 import { useAutostart } from '../hooks/useAutostart';
-import { useCoreStatus } from '../hooks/useCoreStatus';
+import type { CoreStatusController } from '../hooks/useCoreStatus';
 import { useRouting } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
 import {
   errorMessage,
+  getAppInfo,
   updateCompilerSettings,
+  type AppInfo,
+  type CoreStatus,
   validateScore,
   type CompilerSettings,
   type EngineSettings,
@@ -20,11 +23,13 @@ import {
 } from '../lib/ipc';
 import { ACCENT_PRESETS, accentColor, readableOn } from '../lib/accent';
 import { SCORE_VARIABLES } from '../lib/routing';
-import { CONTROL, INPUT, PRIMARY_BUTTON } from '../lib/styles';
+import { BUTTON, CONTROL, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
 
 interface SettingsPageProps {
   theme: ThemeController;
+  /** App 顶层的那一份：状态栏和这里改端口、局域网共享，看到的是同一个状态 */
+  core: CoreStatusController;
   focus: Issue['location'] | null;
 }
 
@@ -41,9 +46,8 @@ const DNS_OPTIONS: readonly SegmentOption<DnsMode>[] = [
 
 const OVERRIDE_PLACEHOLDER = 'log-level: debug\nsniffer:\n  enable: true';
 
-export function SettingsPage({ theme, focus }: SettingsPageProps) {
+export function SettingsPage({ theme, core, focus }: SettingsPageProps) {
   const autostart = useAutostart();
-  const core = useCoreStatus();
   const routing = useRouting();
   const settings = routing.state.status === 'ready' ? routing.state.routing.settings : null;
   const source = routing.state.status === 'ready' ? routing.state.routing.source : null;
@@ -86,7 +90,7 @@ export function SettingsPage({ theme, focus }: SettingsPageProps) {
             </p>
           )}
         </Panel>
-        <Panel title="端口">
+        <Panel title="网络">
           {core.status === null ? (
             <p className="text-sm text-fg-muted">正在读取…</p>
           ) : (
@@ -100,6 +104,20 @@ export function SettingsPage({ theme, focus }: SettingsPageProps) {
               }}
             />
           )}
+          <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3">
+            <div>
+              <p className="text-sm">局域网共享</p>
+              <p className="mt-0.5 text-xs text-fg-muted">允许同一局域网的设备通过本机的混合端口上网</p>
+            </div>
+            <Switch
+              label="局域网共享"
+              checked={core.status?.settings.allowLan ?? false}
+              disabled={core.status === null || core.busy}
+              onChange={(next) => {
+                core.update({ allowLan: next });
+              }}
+            />
+          </div>
           {core.actionError !== null && (
             <p role="alert" className="mt-2 text-xs text-danger">
               {core.actionError}
@@ -140,9 +158,100 @@ export function SettingsPage({ theme, focus }: SettingsPageProps) {
             <p className="text-sm text-fg-muted">正在读取…</p>
           )}
         </Panel>
+        <AboutPanel core={core} />
       </div>
     </>
   );
+}
+
+/** 关于：版本、数据位置、内核运行方式。原来在概览页，日常用不到，放到设置最后 */
+function AboutPanel({ core }: { core: CoreStatusController }) {
+  const [info, setInfo] = useState<AppInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getAppInfo()
+      .then((next) => {
+        if (!cancelled) setInfo(next);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(errorMessage(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const status = core.status;
+  return (
+    <Panel
+      title="关于"
+      actions={
+        <button
+          type="button"
+          className={BUTTON}
+          disabled={status === null || core.busy}
+          onClick={core.restart}
+        >
+          <RotateCw aria-hidden size={14} />
+          重启内核
+        </button>
+      }
+    >
+      <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-y-2 text-sm">
+        <dt className="text-fg-muted">内核</dt>
+        <dd>{status === null ? '读取中…' : coreStateText(status)}</dd>
+        <dt className="text-fg-muted">运行方式</dt>
+        <dd>{status === null ? '读取中…' : backendText(status)}</dd>
+        {info !== null && (
+          <>
+            <dt className="text-fg-muted">版本</dt>
+            <dd>v{info.version}</dd>
+            <dt className="text-fg-muted">数据库版本</dt>
+            <dd>v{info.schemaVersion}</dd>
+            <dt className="text-fg-muted">数据目录</dt>
+            <dd className="font-mono text-xs leading-5 break-all select-text">{info.dataDir}</dd>
+          </>
+        )}
+      </dl>
+      {error !== null && (
+        <p role="alert" className="mt-2 text-xs text-danger">
+          读取应用信息失败：{error}
+        </p>
+      )}
+      {status?.error && (
+        <p role="alert" className="mt-2 text-xs text-danger">
+          {status.error}
+        </p>
+      )}
+    </Panel>
+  );
+}
+
+function coreStateText(status: CoreStatus): string {
+  const core = status.core;
+  switch (core.state) {
+    case 'running':
+      return `运行中（PID ${String(core.pid)}）`;
+    case 'restarting':
+      return `自动重启中（第 ${String(core.attempt)} 次，${String(Math.ceil(core.delayMs / 1000))} 秒后重试）`;
+    case 'faulted':
+      return `故障：${core.reason}`;
+    case 'stopped':
+      return '未运行';
+  }
+}
+
+function backendText(status: CoreStatus): string {
+  switch (status.backend) {
+    case 'service':
+      return 'FluxGate 服务（系统权限）';
+    case 'user':
+      return '降级模式（未安装服务，以当前用户权限运行）';
+    case 'unavailable':
+      return '未连接';
+  }
 }
 
 const SWATCH = [

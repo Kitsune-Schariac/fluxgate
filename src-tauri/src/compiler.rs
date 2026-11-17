@@ -34,6 +34,19 @@ use crate::subscription::store::{self as subscription_store, MainSubscription};
 /// 合并连续写入：一次拖拽排序、几个订阅先后更新完，只下发一次；又短到用户不会觉得「改了没生效」。
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const STATUS_EVENT: &str = "compile-status";
+/// 界面测速每测完一个节点推一条
+const DELAY_EVENT: &str = "delay-result";
+/// 界面测速的并发数：「全部节点」可能有几百个，全并发会把内核和本机网络一起打满
+const TEST_CONCURRENCY: usize = 16;
+const GLOBAL_GROUP: &str = "GLOBAL";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DelayResult {
+    name: String,
+    /// `None`：内核回应了失败（超时等）
+    delay: Option<u32>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -478,9 +491,83 @@ impl CompilerManager {
         api::group_selections(&ep).await.map_err(AppError::Core)
     }
 
+    // ---- 测速（内核运行时） ----
+
+    /// 各节点最近一次测速，取自内核的测速历史。内核没在运行时返回空表。
+    pub async fn delays(&self) -> AppResult<std::collections::HashMap<String, Option<u32>>> {
+        let Some(ep) = self.app.state::<Arc<CoreManager>>().endpoint().await else {
+            return Ok(Default::default());
+        };
+        api::proxy_delays(&ep).await.map_err(AppError::Core)
+    }
+
+    /// 用全局测速地址和超时测一批节点，每测完一个推一条 `delay-result`，全部测完才返回。
+    /// 控制接口不可达时整批报错，不把节点记成失败（与引擎探测的约定一致）。
+    pub async fn test_delays(&self, names: Vec<String>) -> AppResult<()> {
+        let ep = self
+            .app
+            .state::<Arc<CoreManager>>()
+            .endpoint()
+            .await
+            .ok_or_else(|| AppError::Core("内核未运行，无法测速".into()))?;
+        let settings = with_db(&self.app, store::settings)?;
+        let client = api::controller_client().map_err(AppError::Core)?;
+        let permits = Arc::new(tokio::sync::Semaphore::new(TEST_CONCURRENCY));
+        let mut names = names;
+        names.sort();
+        names.dedup();
+
+        let mut tasks = Vec::with_capacity(names.len());
+        for name in names {
+            let (client, ep, permits) = (client.clone(), ep.clone(), Arc::clone(&permits));
+            let (url, timeout_ms) = (settings.probe_url.clone(), settings.engine.timeout_ms);
+            let app = self.app.clone();
+            tasks.push(tauri::async_runtime::spawn(async move {
+                let Ok(_permit) = permits.acquire_owned().await else {
+                    return Ok(());
+                };
+                let delay = api::proxy_delay(&client, &ep, &name, &url, timeout_ms).await?;
+                let _ = app.emit(DELAY_EVENT, DelayResult { name, delay });
+                Ok::<_, String>(())
+            }));
+        }
+        let mut unreachable = None;
+        for task in tasks {
+            if let Ok(Err(e)) = task.await {
+                unreachable = Some(e);
+            }
+        }
+        unreachable.map_or(Ok(()), |e| Err(AppError::Core(e)))
+    }
+
+    /// 内核内置的 `GLOBAL` 组：全局模式下所有流量走它。内核没在运行时返回 `None`。
+    pub async fn global_group(&self) -> AppResult<Option<api::GroupMembers>> {
+        let Some(ep) = self.app.state::<Arc<CoreManager>>().endpoint().await else {
+            return Ok(None);
+        };
+        api::proxy_group(&ep, GLOBAL_GROUP)
+            .await
+            .map(Some)
+            .map_err(AppError::Core)
+    }
+
     /// 只允许底里的 select 组：被引擎接管的组下一轮就会改回来，手动切换只会让人困惑；
-    /// 自动组和动态组由内核自己选成员。
+    /// 自动组和动态组由内核自己选成员。`GLOBAL` 例外，见函数开头。
     pub async fn select(&self, group_name: &str, member: &str) -> AppResult<()> {
+        // GLOBAL 是内核内置组，不在底里，全局模式下只能靠它选出口；成员不合法时内核回 400
+        if group_name == GLOBAL_GROUP {
+            let ep = self
+                .app
+                .state::<Arc<CoreManager>>()
+                .endpoint()
+                .await
+                .ok_or_else(|| AppError::Core("内核未运行，无法切换".into()))?;
+            api::select_proxy(&ep, group_name, member)
+                .await
+                .map_err(AppError::Core)?;
+            tracing::info!(member, "GLOBAL 已切换");
+            return Ok(());
+        }
         let inputs = self.read_inputs()?;
         let Some(main) = &inputs.main else {
             return Err(AppError::Compiler("还没有启用任何订阅".into()));

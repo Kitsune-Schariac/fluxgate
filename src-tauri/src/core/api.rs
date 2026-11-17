@@ -201,6 +201,83 @@ struct ProxiesResponse {
 #[derive(Deserialize)]
 struct ProxyEntry {
     now: Option<String>,
+    /// 组的全部成员；节点没有
+    #[serde(default)]
+    all: Vec<String>,
+    /// 内核记的测速历史，每次 `/proxies/{name}/delay`（含引擎探测）都会追加一条
+    #[serde(default)]
+    history: Vec<DelayRecord>,
+}
+
+#[derive(Deserialize)]
+struct DelayRecord {
+    delay: u32,
+}
+
+/// 组的当前成员与全部成员（`GLOBAL` 这类内核内置组用）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupMembers {
+    pub now: Option<String>,
+    pub all: Vec<String>,
+}
+
+/// 每个代理最近一次测速：`Some(ms)` 成功，`None` 失败（内核记为 0）。没测过的不出现在表里。
+fn last_delays(
+    proxies: std::collections::HashMap<String, ProxyEntry>,
+) -> std::collections::HashMap<String, Option<u32>> {
+    proxies
+        .into_iter()
+        .filter_map(|(name, entry)| {
+            let last = entry.history.last()?;
+            Some((name, (last.delay > 0).then_some(last.delay)))
+        })
+        .collect()
+}
+
+/// `GET /proxies`：各代理最近一次测速结果。窗口重新打开时靠它恢复延迟，不用后端另存一份。
+pub async fn proxy_delays(
+    ep: &Endpoint,
+) -> Result<std::collections::HashMap<String, Option<u32>>, String> {
+    let resp = http()?
+        .get(format!("http://127.0.0.1:{}/proxies", ep.port))
+        .bearer_auth(&ep.secret)
+        .send()
+        .await
+        .map_err(|e| format!("读取延迟失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("读取延迟失败：HTTP {}", resp.status()));
+    }
+    let body: ProxiesResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("读取延迟失败：{e}"))?;
+    Ok(last_delays(body.proxies))
+}
+
+/// `GET /proxies/{name}`：组的当前成员与全部成员。
+pub async fn proxy_group(ep: &Endpoint, name: &str) -> Result<GroupMembers, String> {
+    let resp = http()?
+        .get(format!(
+            "http://127.0.0.1:{}/proxies/{}",
+            ep.port,
+            path_segment(name)
+        ))
+        .bearer_auth(&ep.secret)
+        .send()
+        .await
+        .map_err(|e| format!("读取代理组失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("读取代理组失败：HTTP {}", resp.status()));
+    }
+    let entry: ProxyEntry = resp
+        .json()
+        .await
+        .map_err(|e| format!("读取代理组失败：{e}"))?;
+    Ok(GroupMembers {
+        now: entry.now,
+        all: entry.all,
+    })
 }
 
 /// `GET /proxies`：各组当前选中的成员（组名 → 成员名）。节点和不可选择的条目没有 `now`，不返回。
@@ -422,6 +499,24 @@ fn is_connection_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_delay_comes_from_the_end_of_history_and_zero_means_failed() {
+        let body: ProxiesResponse = serde_json::from_str(
+            r#"{"proxies":{
+                "东京 01":{"type":"Vless","history":[{"time":"t1","delay":80},{"time":"t2","delay":62}]},
+                "台北 01":{"type":"Vmess","history":[{"time":"t1","delay":0}]},
+                "伦敦 01":{"type":"Vless","history":[]},
+                "节点选择":{"type":"Selector","now":"东京 01","all":["东京 01","台北 01"]}
+            }}"#,
+        )
+        .expect("测速历史样例应能解析");
+        let delays = last_delays(body.proxies);
+        assert_eq!(delays.get("东京 01"), Some(&Some(62)));
+        assert_eq!(delays.get("台北 01"), Some(&None));
+        assert!(!delays.contains_key("伦敦 01"));
+        assert!(!delays.contains_key("节点选择"));
+    }
 
     #[test]
     fn group_names_are_percent_encoded_in_path() {

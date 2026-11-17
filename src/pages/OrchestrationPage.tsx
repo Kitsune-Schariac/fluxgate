@@ -24,6 +24,8 @@ import { SmartRuntimePanel } from './orchestration/SmartRuntimePanel';
 interface OrchestrationPageProps {
   /** 从状态条定位过来的问题。底的组没有本地 id，只有智能组的问题能定位到具体的组 */
   focus: Issue['location'] | null;
+  /** 从首页等处「打开某个组」：按组名选中 */
+  openGroup?: string | null;
 }
 
 type DialogState =
@@ -51,10 +53,16 @@ type SelectionsState =
   | { status: 'ready'; map: Record<string, string> }
   | { status: 'error'; message: string };
 
-export function OrchestrationPage({ focus }: OrchestrationPageProps) {
+export function OrchestrationPage({ focus, openGroup = null }: OrchestrationPageProps) {
   const { state, reload } = useRouting();
   const status = useCompileStatus();
-  const focusKey = focus?.kind === 'group' && focus.id !== null ? smartKey(focus.id) : null;
+  // 按名字打开时还不知道它是底的组还是智能组，先记成 n:名字，读到 routing 后再对上
+  const focusKey =
+    focus?.kind === 'group' && focus.id !== null
+      ? smartKey(focus.id)
+      : openGroup !== null
+        ? `n:${openGroup}`
+        : null;
   const [selectedKey, setSelectedKey] = useState<string | null>(focusKey);
   const [seenFocus, setSeenFocus] = useState(focusKey);
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -103,8 +111,14 @@ export function OrchestrationPage({ focus }: OrchestrationPageProps) {
   }
 
   const { routing, nodes } = state;
-  const selected = routing.groups.find((g) => groupKey(g) === selectedKey) ?? null;
-  const selectedSmart = routing.smartGroups.find((s) => smartKey(s.id) === selectedKey) ?? null;
+  const byName = selectedKey?.startsWith('n:') ? selectedKey.slice(2) : null;
+  const selected =
+    routing.groups.find((g) => groupKey(g) === selectedKey || g.name === byName) ?? null;
+  const selectedSmart =
+    routing.smartGroups.find(
+      (s) => smartKey(s.id) === selectedKey || (byName !== null && s.id === selected?.smartId),
+    ) ?? null;
+  const activeKey = selected !== null ? groupKey(selected) : selectedKey;
   // 没进配置的智能组（重名，或还没有启用任何订阅）不在 groups 里，单独列在后面，否则没有地方编辑和删除它
   const inactiveSmart = routing.smartGroups.filter((s) => !s.inConfig);
   const current =
@@ -138,7 +152,7 @@ export function OrchestrationPage({ focus }: OrchestrationPageProps) {
             <ul className="-mx-2 flex flex-col gap-0.5" aria-label="代理组列表">
               {routing.groups.map((group) => {
                 const key = groupKey(group);
-                const active = key === selectedKey;
+                const active = key === activeKey;
                 return (
                   <li key={key}>
                     <button
@@ -175,7 +189,7 @@ export function OrchestrationPage({ focus }: OrchestrationPageProps) {
               })}
               {inactiveSmart.map((smart) => {
                 const key = smartKey(smart.id);
-                const active = key === selectedKey;
+                const active = key === activeKey;
                 return (
                   <li key={key}>
                     <button

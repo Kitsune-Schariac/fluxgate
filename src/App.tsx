@@ -6,17 +6,20 @@ import { StatusBar } from './components/StatusBar';
 import { ToastProvider } from './components/Toast';
 import { useCompileStatus } from './hooks/useCompileStatus';
 import { useCoreStatus, type CoreStatusController } from './hooks/useCoreStatus';
+import { useDelays, type DelaysController } from './hooks/useDelays';
+import { useMainExit, type MainExitController } from './hooks/useMainExit';
 import { useRealtimeTraffic, type RealtimeTraffic } from './hooks/useRealtimeTraffic';
+import { useRouting } from './hooks/useRouting';
 import { useTheme, type ThemeController } from './hooks/useTheme';
-import type { Issue } from './lib/ipc';
+import type { Issue, Routing } from './lib/ipc';
 import { readLastPage, writeLastPage } from './lib/prefs';
 import { pageOfIssue } from './lib/routing';
 import { ICON_BUTTON } from './lib/styles';
 import { NAV_ITEMS, type NavItem, type PageId } from './navigation';
 import { ConnectionsPage } from './pages/ConnectionsPage';
+import { HomePage } from './pages/HomePage';
 import { LogsPage } from './pages/LogsPage';
 import { OrchestrationPage } from './pages/OrchestrationPage';
-import { OverviewPage } from './pages/OverviewPage';
 import { RulesPage } from './pages/RulesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StatsPage } from './pages/StatsPage';
@@ -26,8 +29,14 @@ interface Shared {
   theme: ThemeController;
   core: CoreStatusController;
   traffic: RealtimeTraffic;
+  routing: Routing | null;
+  delays: DelaysController;
+  main: MainExitController;
   /** 状态栏「定位」到的对象，目标页据此选中 / 高亮 */
   focus: Issue['location'] | null;
+  /** 从首页等处「打开某个组」：代理页按组名选中 */
+  openGroup: string | null;
+  onOpenGroup: (name: string) => void;
 }
 
 export function App() {
@@ -44,20 +53,43 @@ function Shell() {
   const core = useCoreStatus();
   const traffic = useRealtimeTraffic();
   const compile = useCompileStatus();
+  const appliedAt = compile?.appliedAt ?? null;
+  const running = core.status?.core.state === 'running';
+  const routingState = useRouting();
+  const routing = routingState.state.status === 'ready' ? routingState.state.routing : null;
+  const delays = useDelays(running);
+  const main = useMainExit({ routing, mode: core.status?.settings.mode ?? 'rule', coreRunning: running, appliedAt });
   // WebView 随窗口销毁，靠 localStorage 记住上次停留的页面
   const [page, setPage] = useState<PageId>(readLastPage);
   const [focus, setFocus] = useState<Issue['location'] | null>(null);
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const reloadRouting = routingState.reload;
+
+  // 每次配置下发都重读：规则、智能组在各页改完后，首页和主出口判定要跟上
+  useEffect(() => {
+    reloadRouting();
+  }, [appliedAt, reloadRouting]);
   const current = NAV_ITEMS.find((item) => item.id === page) ?? NAV_ITEMS[0];
 
   const go = useCallback((next: PageId) => {
     setPage(next);
     setFocus(null);
+    setOpenGroup(null);
     writeLastPage(next);
   }, []);
+
+  const onOpenGroup = useCallback(
+    (name: string) => {
+      go('proxy');
+      setOpenGroup(name);
+    },
+    [go],
+  );
 
   const onLocate = (location: Issue['location']) => {
     const target = pageOfIssue(location.kind);
     setPage(target);
+    setOpenGroup(null);
     writeLastPage(target);
     // 每次定位都给新对象：同一页里重复点「定位」也能让页面识别为新的定位请求
     setFocus({ ...location });
@@ -108,7 +140,17 @@ function Shell() {
           </header>
           {/* relative：让页面里 sr-only 这类绝对定位元素跟着滚动容器走，否则它们以 body 为包含块，会把整页撑出第二条滚动条 */}
           <div className="relative min-h-0 flex-1 overflow-y-auto px-7 pb-7">
-            {current && renderPage(current, { theme, core, traffic, focus })}
+            {current && renderPage(current, {
+              theme,
+              core,
+              traffic,
+              routing,
+              delays,
+              main,
+              focus,
+              openGroup,
+              onOpenGroup,
+            })}
           </div>
         </main>
       </div>
@@ -120,15 +162,24 @@ function Shell() {
 function renderPage(item: NavItem, shared: Shared) {
   switch (item.id) {
     case 'home':
-      return <OverviewPage core={shared.core} traffic={shared.traffic} />;
+      return (
+        <HomePage
+          core={shared.core}
+          traffic={shared.traffic}
+          routing={shared.routing}
+          delays={shared.delays}
+          main={shared.main}
+          onOpenGroup={shared.onOpenGroup}
+        />
+      );
     case 'settings':
-      return <SettingsPage theme={shared.theme} focus={shared.focus} />;
+      return <SettingsPage theme={shared.theme} core={shared.core} focus={shared.focus} />;
     case 'logs':
       return <LogsPage />;
     case 'subs':
       return <SubscriptionsPage />;
     case 'proxy':
-      return <OrchestrationPage focus={shared.focus} />;
+      return <OrchestrationPage focus={shared.focus} openGroup={shared.openGroup} />;
     case 'rules':
       return <RulesPage focus={shared.focus} />;
     case 'conn':

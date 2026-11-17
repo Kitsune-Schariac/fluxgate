@@ -219,6 +219,31 @@ pub async fn get_group_selections(
     compiler.selections().await
 }
 
+/// 节点名 → 最近一次测速（毫秒；`null` 表示失败）。内核没在运行时返回空表。
+#[tauri::command]
+pub async fn get_delays(
+    compiler: State<'_, Arc<CompilerManager>>,
+) -> AppResult<std::collections::HashMap<String, Option<u32>>> {
+    compiler.delays().await
+}
+
+/// 测一批节点，结果逐个以 `delay-result` 事件推送，全部测完才返回。
+#[tauri::command]
+pub async fn test_delays(
+    compiler: State<'_, Arc<CompilerManager>>,
+    names: Vec<String>,
+) -> AppResult<()> {
+    compiler.test_delays(names).await
+}
+
+/// 内核内置 `GLOBAL` 组的当前成员与全部成员；内核没在运行时返回 `null`。
+#[tauri::command]
+pub async fn get_global_group(
+    compiler: State<'_, Arc<CompilerManager>>,
+) -> AppResult<Option<crate::core::api::GroupMembers>> {
+    compiler.global_group().await
+}
+
 #[tauri::command]
 pub async fn select_group_member(
     compiler: State<'_, Arc<CompilerManager>>,

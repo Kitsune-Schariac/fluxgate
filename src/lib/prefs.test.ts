@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { readLastPage, writeLastPage } from './prefs';
+import { readLastPage, readMainGroup, writeLastPage, writeMainGroup } from './prefs';
 
 describe('prefs', () => {
   afterEach(() => {
@@ -13,6 +13,14 @@ describe('prefs', () => {
     expect(readLastPage()).toBe('rules');
     localStorage.setItem('fluxgate.lastPage', 'overview');
     expect(readLastPage()).toBe('home');
+  });
+
+  it('pins and unpins the main group', () => {
+    expect(readMainGroup()).toBeNull();
+    writeMainGroup('流媒体');
+    expect(readMainGroup()).toBe('流媒体');
+    writeMainGroup(null);
+    expect(readMainGroup()).toBeNull();
   });
 
   it('survives storage that throws', () => {

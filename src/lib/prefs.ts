@@ -21,3 +21,24 @@ export function writeLastPage(page: PageId): void {
     // 只影响下次打开停在哪一页
   }
 }
+
+const MAIN_GROUP_KEY = 'fluxgate.mainGroup';
+
+/** 用户钉住的主出口组名；没钉为 null（用 MATCH 指向的组，见 lib/mainExit.ts） */
+export function readMainGroup(): string | null {
+  try {
+    const raw = localStorage.getItem(MAIN_GROUP_KEY);
+    return raw === null || raw === '' ? null : raw;
+  } catch {
+    return null;
+  }
+}
+
+export function writeMainGroup(name: string | null): void {
+  try {
+    if (name === null) localStorage.removeItem(MAIN_GROUP_KEY);
+    else localStorage.setItem(MAIN_GROUP_KEY, name);
+  } catch {
+    // 只影响下次打开时的钉选
+  }
+}
