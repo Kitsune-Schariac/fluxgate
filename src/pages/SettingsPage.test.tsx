@@ -7,11 +7,13 @@ import type { ThemeController } from '../hooks/useTheme';
 import {
   getCoreStatus,
   getRouting,
+  listNetworkInterfaces,
   updateCompilerSettings,
   updateCoreSettings,
   validateScore,
   type CompilerSettings,
   type CoreStatus,
+  type NetworkInterfacesView,
   type Routing,
 } from '../lib/ipc';
 import { SettingsPage } from './SettingsPage';
@@ -39,6 +41,7 @@ const compilerSettings: CompilerSettings = {
   overrideYaml: '',
   probeUrl: 'https://www.gstatic.com/generate_204',
   findProcess: true,
+  outboundInterface: null,
   engine: {
     takeover: true,
     score: 'fail_rate_1h * 1000 + latency_p50',
@@ -58,12 +61,21 @@ const routing: Routing = {
   settings: compilerSettings,
 };
 
+const networkInterfaces: NetworkInterfacesView = {
+  detected: '以太网',
+  interfaces: [
+    { name: '以太网', description: 'Realtek PCIe GbE', up: true, hasDefaultRoute: true },
+    { name: 'WLAN', description: 'WiFi 6', up: false, hasDefaultRoute: true },
+  ],
+};
+
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
   getCoreStatus: vi.fn(),
   onCoreStatus: vi.fn(() => Promise.resolve(() => undefined)),
   updateCoreSettings: vi.fn(),
   getRouting: vi.fn(),
+  listNetworkInterfaces: vi.fn(() => Promise.resolve(networkInterfaces)),
   listNodes: vi.fn(() => Promise.resolve([])),
   listSubscriptions: vi.fn(() => Promise.resolve([])),
   onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
@@ -301,5 +313,42 @@ describe('SettingsPage accent color', () => {
     await user.click(within(group).getByRole('button', { name: '粉色' }));
 
     expect(theme.setAccent).toHaveBeenCalledWith({ kind: 'preset', id: 'pink' });
+  });
+});
+
+describe('SettingsPage outbound interface', () => {
+  beforeEach(() => {
+    vi.mocked(getCoreStatus).mockResolvedValue(status);
+    vi.mocked(getRouting).mockResolvedValue(routing);
+    vi.mocked(listNetworkInterfaces).mockResolvedValue(networkInterfaces);
+    vi.mocked(updateCompilerSettings).mockReset();
+    vi.mocked(updateCompilerSettings).mockImplementation((next) => Promise.resolve(next));
+  });
+
+  it('shows auto-detected interface and saves manual selection', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    const select = await screen.findByRole('combobox', { name: 'TUN 出站网卡' });
+    expect(select).toHaveProperty('value', '');
+    expect(await screen.findByText(/当前自动选择「以太网」/)).toBeTruthy();
+
+    await user.selectOptions(select, '以太网');
+    expect(vi.mocked(updateCompilerSettings)).toHaveBeenCalledWith({
+      ...compilerSettings,
+      outboundInterface: '以太网',
+    });
+  });
+
+  it('keeps an unavailable saved interface option visible', async () => {
+    vi.mocked(getRouting).mockResolvedValue({
+      ...routing,
+      settings: { ...compilerSettings, outboundInterface: 'USB 有线网卡' },
+    });
+    render(<Harness />);
+
+    const select = await screen.findByRole('combobox', { name: 'TUN 出站网卡' });
+    expect(select).toHaveProperty('value', 'USB 有线网卡');
+    expect(screen.getByRole('option', { name: 'USB 有线网卡（当前不可用）' })).toBeTruthy();
   });
 });

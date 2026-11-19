@@ -28,6 +28,30 @@ pub struct AppInfo {
     pub schema_version: u32,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInterfacesView {
+    pub interfaces: Vec<crate::win32::NetworkInterface>,
+    /// 自动模式下当前探测出的最优在线出站网卡
+    pub detected: Option<String>,
+}
+
+/// 枚举本机可用的网络适配器（供设置页「出站网卡」选择），排除 Loopback 与本机 TUN 网卡。
+#[tauri::command]
+pub async fn list_network_interfaces() -> AppResult<NetworkInterfacesView> {
+    let interfaces = tauri::async_runtime::spawn_blocking(|| {
+        crate::win32::list_network_interfaces(compiler::TUN_DEVICE)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("查询网络适配器任务失败：{e}")))?
+    .map_err(|e| AppError::Core(format!("读取本机网卡列表失败：{e}")))?;
+    let detected = crate::win32::select_best_outbound(&interfaces);
+    Ok(NetworkInterfacesView {
+        interfaces,
+        detected,
+    })
+}
+
 #[tauri::command]
 pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
     let conn = state

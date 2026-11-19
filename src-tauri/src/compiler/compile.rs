@@ -17,7 +17,7 @@ use super::model::{
 use crate::core::CoreSettings;
 
 /// TUN 网卡名与 FlClash 等其他客户端区分开，避免两个 TUN 争用同一张网卡。
-const TUN_DEVICE: &str = "FluxGate";
+pub const TUN_DEVICE: &str = "FluxGate";
 
 /// 内核内置出站，可以出现在代理组的成员里。
 const BUILTIN_OUTBOUNDS: &[&str] = &["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"];
@@ -112,6 +112,8 @@ pub struct Input<'a> {
     pub nodes: &'a [NodeRow],
     /// 用户自建的智能组，按 id 排序
     pub smart: &'a [SmartGroup],
+    /// 自动模式下由系统探测出的最优在线出站网卡（仅在 TUN 开启且用户未手动指定时生效）
+    pub detected_outbound_interface: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -250,6 +252,8 @@ pub struct Compiled {
     /// 不阻塞下发的提示，例如覆盖规则的目标暂时不存在
     pub warnings: Vec<Issue>,
     pub smart_groups: Vec<SmartPlan>,
+    /// 本次编译在 TUN 模式下实际绑定的出站网卡名（`None` 表示未开 TUN 或交由内核自动检测）
+    pub outbound_interface: Option<String>,
 }
 
 /// 组是不是靠内核动态展开成员。值为 false / null / 空数组时视为没开。
@@ -848,14 +852,29 @@ pub fn prepare(input: &Input<'_>) -> Prepared {
     }
 }
 
+/// TUN 模式下生效的出站网卡：用户手动指定的优先，其次用系统探测出的最优在线物理网卡。
+fn effective_outbound_interface<'a>(
+    settings: &'a CompilerSettings,
+    detected: Option<&'a str>,
+) -> Option<&'a str> {
+    settings
+        .outbound_interface
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| detected.map(str::trim).filter(|s| !s.is_empty()))
+}
+
 /// 把中间结果渲染成内核配置文本：覆盖规则在前、底规则在后，运行时设置覆盖机场的同名字段。
 pub fn render(
     prepared: &Prepared,
     core: &CoreSettings,
     tun_allowed: bool,
     settings: &CompilerSettings,
+    detected_outbound_interface: Option<&str>,
 ) -> Result<String, Vec<Issue>> {
-    let runtime = base_config(core, tun_allowed, settings);
+    let outbound_interface = effective_outbound_interface(settings, detected_outbound_interface);
+    let runtime = base_config(core, tun_allowed, settings, outbound_interface);
     let mut cfg = prepared.base.fields.clone();
     // 这些字段由 FluxGate 控制：端口、模式、IPv6、进程识别都是本机运行环境的一部分
     for key in [
@@ -879,6 +898,9 @@ pub fn render(
     if core.tun && tun_allowed {
         if let Some(tun) = runtime.get("tun") {
             cfg.insert("tun".into(), tun.clone());
+        }
+        if let Some(iface) = runtime.get("interface-name") {
+            cfg.insert("interface-name".into(), iface.clone());
         }
         // 机场通常有自己的 DNS；只在缺失时才补 FluxGate 的默认值，避免悄悄改掉机场策略
         if !cfg.contains_key("dns")
@@ -922,17 +944,37 @@ pub fn render(
 
 pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
     let prepared = prepare(input);
-    let yaml = render(&prepared, input.core, input.tun_allowed, input.settings)?;
+    let yaml = render(
+        &prepared,
+        input.core,
+        input.tun_allowed,
+        input.settings,
+        input.detected_outbound_interface,
+    )?;
+    let outbound_interface = (input.core.tun && input.tun_allowed)
+        .then(|| effective_outbound_interface(input.settings, input.detected_outbound_interface))
+        .flatten()
+        .map(str::to_owned);
     Ok(Compiled {
         yaml,
         warnings: prepared.warnings,
         smart_groups: prepared.smart_groups,
+        outbound_interface,
     })
 }
 
 /// 模型编译不过、服务端又还没有任何配置时用的最小配置：没有节点和组，全部直连，保证内核能起来、界面能显示问题。
-pub fn fallback(core: &CoreSettings, tun_allowed: bool) -> String {
-    let mut cfg = base_config(core, tun_allowed, &CompilerSettings::default());
+pub fn fallback(
+    core: &CoreSettings,
+    tun_allowed: bool,
+    outbound_interface: Option<&str>,
+) -> String {
+    let mut cfg = base_config(
+        core,
+        tun_allowed,
+        &CompilerSettings::default(),
+        outbound_interface,
+    );
     cfg.insert("proxies".into(), json!([]));
     cfg.insert("proxy-groups".into(), json!([]));
     cfg.insert("rules".into(), json!(["MATCH,DIRECT"]));
@@ -944,6 +986,7 @@ fn base_config(
     core: &CoreSettings,
     tun_allowed: bool,
     settings: &CompilerSettings,
+    outbound_interface: Option<&str>,
 ) -> Map<String, Value> {
     let mut cfg = Map::new();
     cfg.insert("mixed-port".into(), json!(core.mixed_port));
@@ -964,6 +1007,12 @@ fn base_config(
     cfg.insert("profile".into(), json!({ "store-selected": true }));
 
     if core.tun && tun_allowed {
+        // 明确指定物理出站网卡时关闭 sing-tun 的 auto-detect-interface，防止 Windows 上已断开但残留
+        // 0.0.0.0/0 默认路由的网卡（如未连接的 WLAN）被内核误选为出站接口导致全部 DNS 与拨号超时
+        let auto_detect = outbound_interface.is_none();
+        if let Some(iface) = outbound_interface {
+            cfg.insert("interface-name".into(), json!(iface));
+        }
         // strict-route 防 DNS 泄露；dns-hijack 劫持所有 53 端口的查询交给内核
         cfg.insert(
             "tun".into(),
@@ -972,7 +1021,7 @@ fn base_config(
                 "device": TUN_DEVICE,
                 "stack": "mixed",
                 "auto-route": true,
-                "auto-detect-interface": true,
+                "auto-detect-interface": auto_detect,
                 "strict-route": true,
                 "dns-hijack": ["any:53", "tcp://any:53"],
             }),
@@ -1143,6 +1192,7 @@ mod tests {
         rules: Vec<Rule>,
         nodes: Vec<NodeRow>,
         smart: Vec<SmartGroup>,
+        detected_outbound_interface: Option<String>,
     }
 
     impl Fixture {
@@ -1159,6 +1209,7 @@ mod tests {
                 rules: Vec::new(),
                 nodes: nodes(),
                 smart: Vec::new(),
+                detected_outbound_interface: None,
             }
         }
 
@@ -1180,6 +1231,7 @@ mod tests {
                 rules: &self.rules,
                 nodes: &self.nodes,
                 smart: &self.smart,
+                detected_outbound_interface: self.detected_outbound_interface.as_deref(),
             }
         }
 
@@ -2201,11 +2253,68 @@ mod tests {
     }
 
     #[test]
+    fn tun_binds_detected_outbound_interface_and_disables_auto_detect() {
+        let mut f = Fixture::template();
+        f.core.tun = true;
+        f.detected_outbound_interface = Some("以太网".into());
+        let compiled = f.ok();
+        assert_eq!(compiled.outbound_interface.as_deref(), Some("以太网"));
+        let v: Value = serde_json::from_str(&compiled.yaml).expect("json");
+        assert_eq!(v["interface-name"], "以太网");
+        assert_eq!(v["tun"]["auto-detect-interface"], false);
+    }
+
+    #[test]
+    fn manual_outbound_interface_wins_over_detected() {
+        let mut f = Fixture::template();
+        f.core.tun = true;
+        f.detected_outbound_interface = Some("以太网".into());
+        f.settings.outbound_interface = Some("WLAN".into());
+        let compiled = f.ok();
+        assert_eq!(compiled.outbound_interface.as_deref(), Some("WLAN"));
+        let v: Value = serde_json::from_str(&compiled.yaml).expect("json");
+        assert_eq!(v["interface-name"], "WLAN");
+        assert_eq!(v["tun"]["auto-detect-interface"], false);
+    }
+
+    #[test]
+    fn tun_falls_back_to_auto_detect_when_no_interface_detected() {
+        let mut f = Fixture::template();
+        f.core.tun = true;
+        let compiled = f.ok();
+        assert_eq!(compiled.outbound_interface, None);
+        let v: Value = serde_json::from_str(&compiled.yaml).expect("json");
+        assert!(v.get("interface-name").is_none());
+        assert_eq!(v["tun"]["auto-detect-interface"], true);
+    }
+
+    #[test]
+    fn non_tun_does_not_inject_interface_name() {
+        let mut f = Fixture::template();
+        f.core.tun = false;
+        f.detected_outbound_interface = Some("以太网".into());
+        f.settings.outbound_interface = Some("WLAN".into());
+        let compiled = f.ok();
+        assert_eq!(compiled.outbound_interface, None);
+        let v: Value = serde_json::from_str(&compiled.yaml).expect("json");
+        assert!(v.get("interface-name").is_none());
+    }
+
+    #[test]
     fn fallback_is_direct_only() {
         let v: Value =
-            serde_json::from_str(&fallback(&CoreSettings::default(), true)).expect("json");
+            serde_json::from_str(&fallback(&CoreSettings::default(), true, None)).expect("json");
         assert_eq!(v["rules"], json!(["MATCH,DIRECT"]));
         assert_eq!(v["proxies"], json!([]));
+
+        let tun_core = CoreSettings {
+            tun: true,
+            ..CoreSettings::default()
+        };
+        let v: Value =
+            serde_json::from_str(&fallback(&tun_core, true, Some("以太网"))).expect("json");
+        assert_eq!(v["interface-name"], "以太网");
+        assert_eq!(v["tun"]["auto-detect-interface"], false);
     }
 
     #[test]

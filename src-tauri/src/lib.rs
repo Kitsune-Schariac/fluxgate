@@ -107,6 +107,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
+            commands::list_network_interfaces,
             commands::get_core_status,
             commands::update_core_settings,
             commands::restart_core,

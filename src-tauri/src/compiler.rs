@@ -21,7 +21,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, watch};
 
 pub use compile::{
-    Compiled, GroupView, Issue, LocationKind, ProviderView, SmartGroupView, SmartPlan, fallback,
+    Compiled, GroupView, Issue, LocationKind, ProviderView, SmartGroupView, SmartPlan, TUN_DEVICE,
+    fallback,
 };
 pub use model::{
     CompilerSettings, Rule, RuleInput, RuleType, Select, SmartGroup, SmartGroupInput, Target,
@@ -208,23 +209,42 @@ impl CompilerManager {
         })
     }
 
+    /// 当前设置是否手动指定了 TUN 出站网卡（为 false 表示自动探测并跟随网络切换）。
+    pub fn has_manual_outbound_interface(&self) -> bool {
+        with_db(&self.app, store::settings)
+            .ok()
+            .and_then(|s| s.outbound_interface)
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
     /// 读库（锁内只读）后在锁外编译当前配置。
     pub fn compile_current(
         &self,
         core: &CoreSettings,
         tun_allowed: bool,
+        detected_outbound_interface: Option<&str>,
     ) -> AppResult<Result<Compiled, Vec<Issue>>> {
         let inputs = self.read_inputs()?;
         let Some(main) = &inputs.main else {
+            let outbound = inputs
+                .settings
+                .outbound_interface
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(detected_outbound_interface);
             // 没有任何启用订阅：下发最小配置（全直连），而不是让内核继续用可能已经失效的旧节点
             return Ok(Ok(Compiled {
-                yaml: fallback(core, tun_allowed),
+                yaml: fallback(core, tun_allowed, outbound),
                 warnings: vec![Issue::new(
                     LocationKind::Settings,
                     None,
                     "还没有启用任何订阅，当前配置全部直连",
                 )],
                 smart_groups: Vec::new(),
+                outbound_interface: (core.tun && tun_allowed)
+                    .then(|| outbound.map(str::to_owned))
+                    .flatten(),
             }));
         };
         let base = match &main.config {
@@ -240,6 +260,7 @@ impl CompilerManager {
             rules: &inputs.rules,
             nodes: &inputs.nodes,
             smart: &inputs.smart,
+            detected_outbound_interface,
         }))
     }
 
@@ -300,6 +321,7 @@ impl CompilerManager {
             rules: &inputs.rules,
             nodes: &inputs.nodes,
             smart: &inputs.smart,
+            detected_outbound_interface: None,
         });
         Ok(Routing {
             source: RoutingSource {
@@ -590,6 +612,7 @@ impl CompilerManager {
             rules: &inputs.rules,
             nodes: &inputs.nodes,
             smart: &inputs.smart,
+            detected_outbound_interface: None,
         });
         let group = prepared
             .groups

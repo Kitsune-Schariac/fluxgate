@@ -130,6 +130,8 @@ struct Inner {
     /// endpoint 对应的内核 PID。PID 变了（手动重启）就要重新取 secret
     endpoint_pid: Option<u32>,
     settings: CoreSettings,
+    /// 最近一次 TUN 配置下发时实际生效的出站网卡名，用于自动模式下检测网络切换后热重载
+    last_tun_interface: Option<String>,
     error: Option<String>,
 }
 
@@ -158,6 +160,7 @@ impl CoreManager {
                 endpoint: None,
                 endpoint_pid: None,
                 settings,
+                last_tun_interface: None,
                 error: None,
             }),
             last_status: StdMutex::new(None),
@@ -189,7 +192,7 @@ impl CoreManager {
     }
 
     async fn tick(&self) {
-        {
+        let check_auto_iface = {
             let mut inner = self.inner.lock().await;
             if let Err(e) = self.sync(&mut inner).await {
                 if inner.error.as_deref() != Some(e.as_str()) {
@@ -197,8 +200,52 @@ impl CoreManager {
                 }
                 inner.error = Some(e);
             }
+            if inner.settings.tun
+                && Self::tun_allowed(&inner)
+                && matches!(inner.core, CoreState::Running { .. })
+            {
+                Some(inner.last_tun_interface.clone())
+            } else {
+                inner.last_tun_interface = None;
+                None
+            }
+        };
+        if let Some(last_iface) = check_auto_iface {
+            self.refresh_auto_outbound_interface(last_iface).await;
         }
         self.publish(false).await;
+    }
+
+    /// TUN 自动选卡模式下检测默认在线网卡是否变化（例如拔掉网线切 Wi-Fi），变化时自动热重载。
+    /// 网卡探测放在锁外执行，不阻塞状态锁。
+    async fn refresh_auto_outbound_interface(&self, last_iface: Option<String>) {
+        let compiler = self.app.state::<Arc<CompilerManager>>();
+        if compiler.has_manual_outbound_interface() {
+            return;
+        }
+        let Some(current) = detect_outbound_interface(true).await else {
+            return;
+        };
+        if last_iface.as_deref() == Some(current.as_str()) {
+            return;
+        }
+        let mut inner = self.inner.lock().await;
+        if !inner.settings.tun
+            || !Self::tun_allowed(&inner)
+            || !matches!(inner.core, CoreState::Running { .. })
+            || compiler.has_manual_outbound_interface()
+            || inner.last_tun_interface.as_deref() == Some(current.as_str())
+        {
+            return;
+        }
+        tracing::info!(
+            from = ?inner.last_tun_interface,
+            to = %current,
+            "默认出站网卡变化，重新下发 TUN 配置"
+        );
+        if let Err(e) = self.push_config(&mut inner, Some(&current)).await {
+            tracing::warn!(error = %e.into_message(), "切换出站网卡后重新下发失败");
+        }
     }
 
     async fn sync(&self, inner: &mut Inner) -> Result<(), String> {
@@ -254,12 +301,14 @@ impl CoreManager {
                 // 混合端口被别的程序占着时内核照样能起来，只在日志里记一条 error（实测）：界面显示「运行中」，
                 // 流量却进了别人的端口。所以启动前先查；端口空出来或用户换了端口后，下一轮轮询自然会启动
                 ensure_port_free(&inner.settings).await?;
-                match self.push_config(inner).await {
+                let detected =
+                    detect_outbound_interface(inner.settings.tun && Self::tun_allowed(inner)).await;
+                match self.push_config(inner, detected.as_deref()).await {
                     // 模型有问题：不下发，服务用它上次保存的配置启动
                     Ok(()) | Err(PushError::Invalid(_)) => {}
                     Err(PushError::Failed(e)) => return Err(e),
                 }
-                self.start_core(inner, &pipe).await?;
+                self.start_core(inner, &pipe, detected.as_deref()).await?;
             }
             _ => {}
         }
@@ -327,9 +376,17 @@ impl CoreManager {
     }
 
     /// 编译当前模型并下发。编译结果（成功、问题列表、被拒绝）都记进 CompilerManager，界面据此显示状态条。
-    async fn push_config(&self, inner: &Inner) -> Result<(), PushError> {
+    async fn push_config(
+        &self,
+        inner: &mut Inner,
+        detected_outbound_interface: Option<&str>,
+    ) -> Result<(), PushError> {
         let compiler = self.app.state::<Arc<CompilerManager>>();
-        let compiled = match compiler.compile_current(&inner.settings, Self::tun_allowed(inner)) {
+        let compiled = match compiler.compile_current(
+            &inner.settings,
+            Self::tun_allowed(inner),
+            detected_outbound_interface,
+        ) {
             Ok(Ok(c)) => c,
             Ok(Err(issues)) => {
                 let message = match issues.as_slice() {
@@ -351,8 +408,13 @@ impl CoreManager {
             return Err(PushError::Failed("未连接服务".into()));
         };
         let yaml = compiled.yaml.clone();
+        let outbound_interface = compiled.outbound_interface.clone();
         match svc_client::call(&conn.pipe, &Request::ApplyConfig { yaml }, SLOW).await {
             Ok(()) => {
+                inner.last_tun_interface = outbound_interface.clone();
+                if inner.settings.tun && Self::tun_allowed(inner) {
+                    tracing::info!(interface = ?outbound_interface, "TUN 配置已下发");
+                }
                 compiler.record_compiled(compiled, true);
                 Ok(())
             }
@@ -366,12 +428,22 @@ impl CoreManager {
 
     /// 启动内核。服务从没收到过配置（全新安装、且这次模型编译不过没下发）时，先下发最小配置再启动，
     /// 保证内核能起来、界面能显示问题，而不是一直卡在「未运行」。
-    async fn start_core(&self, inner: &Inner, pipe: &str) -> Result<(), String> {
+    async fn start_core(
+        &self,
+        inner: &mut Inner,
+        pipe: &str,
+        detected_outbound_interface: Option<&str>,
+    ) -> Result<(), String> {
         match svc_client::call(pipe, &Request::StartCore, SLOW).await {
             Err(e) if e.contains(svc_proto::NO_CONFIG_ERROR) => {
                 tracing::warn!("服务还没有任何配置，先下发最小配置");
-                let yaml = compiler::fallback(&inner.settings, Self::tun_allowed(inner));
+                let tun_allowed = Self::tun_allowed(inner);
+                let yaml =
+                    compiler::fallback(&inner.settings, tun_allowed, detected_outbound_interface);
                 svc_client::call(pipe, &Request::ApplyConfig { yaml }, SLOW).await?;
+                inner.last_tun_interface = (inner.settings.tun && tun_allowed)
+                    .then(|| detected_outbound_interface.map(str::to_owned))
+                    .flatten();
                 svc_client::call(pipe, &Request::StartCore, SLOW).await
             }
             other => other,
@@ -380,8 +452,10 @@ impl CoreManager {
 
     /// 模型或节点变化后重新编译下发（CompilerManager 防抖后调用）。失败已记进编译状态，这里只记日志。
     pub async fn reapply(&self) {
-        let inner = self.inner.lock().await;
-        if let Err(e) = self.push_config(&inner).await {
+        let mut inner = self.inner.lock().await;
+        let detected =
+            detect_outbound_interface(inner.settings.tun && Self::tun_allowed(&inner)).await;
+        if let Err(e) = self.push_config(&mut inner, detected.as_deref()).await {
             tracing::debug!(error = %e.into_message(), "重新下发未完成");
         }
     }
@@ -432,11 +506,13 @@ impl CoreManager {
                 || next.mixed_port != prev.mixed_port
             {
                 inner.settings = next.clone();
-                if inner.conn.is_some()
-                    && let Err(e) = self.push_config(&inner).await
-                {
-                    inner.settings = prev;
-                    return Err(e.into_message());
+                if inner.conn.is_some() {
+                    let detected =
+                        detect_outbound_interface(next.tun && Self::tun_allowed(&inner)).await;
+                    if let Err(e) = self.push_config(&mut inner, detected.as_deref()).await {
+                        inner.settings = prev;
+                        return Err(e.into_message());
+                    }
                 }
             }
             let result = if next.system_proxy != prev.system_proxy {
@@ -483,7 +559,9 @@ impl CoreManager {
             if matches!(inner.core, CoreState::Stopped | CoreState::Faulted { .. }) {
                 ensure_port_free(&inner.settings).await?;
             }
-            match self.push_config(&inner).await {
+            let detected =
+                detect_outbound_interface(inner.settings.tun && Self::tun_allowed(&inner)).await;
+            match self.push_config(&mut inner, detected.as_deref()).await {
                 // 模型有问题：用服务保存的上一份配置重启
                 Ok(()) | Err(PushError::Invalid(_)) => {}
                 Err(PushError::Failed(e)) => return Err(e),
@@ -628,6 +706,19 @@ impl CoreManager {
             )));
         }
     }
+}
+
+/// 探测当前最优在线物理出站网卡，放到阻塞线程池避免占用 async 工作线程。
+async fn detect_outbound_interface(tun_active: bool) -> Option<String> {
+    if !tun_active {
+        return None;
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::win32::detect_outbound_interface(compiler::TUN_DEVICE)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// 试连、试绑是阻塞调用（最多约 200ms），放到阻塞线程池，不占 async 工作线程。

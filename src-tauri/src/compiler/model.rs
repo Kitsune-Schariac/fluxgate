@@ -263,6 +263,9 @@ pub struct CompilerSettings {
     /// 识别连接所属进程（fg-stats）。开 = `find-process-mode: always`，统计页才有进程维度；
     /// 关 = `strict`（只在有 PROCESS-NAME 规则时查），不用 `off`，那样 PROCESS-NAME 规则会失效
     pub find_process: bool,
+    /// TUN 模式下显式指定的出站网卡名（对应 mihomo 的 `interface-name`）。
+    /// `None` 表示自动：由 FluxGate 探测在线且带默认路由的物理网卡，绕开 sing-tun 误选已断开网卡的问题。
+    pub outbound_interface: Option<String>,
     pub engine: EngineSettings,
 }
 
@@ -281,16 +284,27 @@ impl Default for CompilerSettings {
             override_yaml: String::new(),
             probe_url: DEFAULT_PROBE_URL.to_owned(),
             find_process: true,
+            outbound_interface: None,
             engine: EngineSettings::default(),
         }
     }
 }
 
-/// 保存编排设置前的校验，返回规范化后的值（测速地址、打分表达式去掉首尾空白）。
+/// 保存编排设置前的校验，返回规范化后的值（测速地址、打分表达式、出站网卡去掉首尾空白）。
 pub fn validate_settings(settings: &CompilerSettings) -> Result<CompilerSettings, String> {
     parse_override(&settings.override_yaml)?;
     let probe_url = settings.probe_url.trim().to_owned();
     validate_http_url(&probe_url, "全局测速地址")?;
+    let outbound_interface = match settings.outbound_interface.as_deref() {
+        None => None,
+        Some(raw) => {
+            if raw.chars().any(char::is_control) {
+                return Err("出站网卡名称不能包含控制字符".into());
+            }
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+    };
 
     let mut engine = settings.engine.clone();
     engine.score = engine.score.trim().to_owned();
@@ -303,6 +317,7 @@ pub fn validate_settings(settings: &CompilerSettings) -> Result<CompilerSettings
 
     Ok(CompilerSettings {
         probe_url,
+        outbound_interface,
         engine,
         ..settings.clone()
     })
@@ -889,6 +904,7 @@ mod tests {
         assert_eq!(s.main_subscription_id, None);
         assert!(s.ipv6);
         assert!(s.find_process, "old saved settings get process lookup on");
+        assert_eq!(s.outbound_interface, None);
         assert_eq!(s.probe_url, DEFAULT_PROBE_URL);
         assert_eq!(s.dns_mode, DnsMode::FakeIp);
         assert_eq!(s.engine, EngineSettings::default());
@@ -906,5 +922,28 @@ mod tests {
         assert_eq!(s.engine.interval_sec, 60);
         assert_eq!(s.engine.select.cooldown_sec, 10);
         assert!(s.engine.select.disconnect_on_failover);
+    }
+
+    #[test]
+    fn outbound_interface_validation_trims_and_rejects_control_chars() {
+        let ok = validate_settings(&CompilerSettings {
+            outbound_interface: Some("  以太网 ".into()),
+            ..CompilerSettings::default()
+        })
+        .expect("ok");
+        assert_eq!(ok.outbound_interface.as_deref(), Some("以太网"));
+
+        let empty = validate_settings(&CompilerSettings {
+            outbound_interface: Some("   ".into()),
+            ..CompilerSettings::default()
+        })
+        .expect("empty becomes None");
+        assert_eq!(empty.outbound_interface, None);
+
+        let bad = validate_settings(&CompilerSettings {
+            outbound_interface: Some("eth0\n".into()),
+            ..CompilerSettings::default()
+        });
+        assert!(bad.is_err());
     }
 }

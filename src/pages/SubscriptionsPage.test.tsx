@@ -61,6 +61,7 @@ const compilerSettings: CompilerSettings = {
   overrideYaml: '',
   probeUrl: 'https://www.gstatic.com/generate_204',
   findProcess: true,
+  outboundInterface: null,
   engine: {
     takeover: true,
     score: 'fail_rate_1h * 1000 + latency_p50',

@@ -1,19 +1,30 @@
 //! App 用到的 Win32 调用。本 crate 只有这个模块允许 unsafe，每个 unsafe 块都写明前提。
 #![allow(unsafe_code)]
 
+use std::collections::HashMap;
 use std::io;
 use std::os::windows::io::RawHandle;
 use std::ptr;
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FALSE, GlobalFree, HANDLE,
+    CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_SUCCESS, FALSE,
+    GlobalFree, HANDLE,
 };
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+    GetAdaptersAddresses, GetIpForwardTable2, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+    MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2,
+};
+use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinInet::{
     INTERNET_OPTION_PER_CONNECTION_OPTION, INTERNET_OPTION_REFRESH,
     INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_PER_CONN_AUTOCONFIG_URL, INTERNET_PER_CONN_FLAGS,
     INTERNET_PER_CONN_OPTION_LISTW, INTERNET_PER_CONN_OPTIONW, INTERNET_PER_CONN_PROXY_BYPASS,
     INTERNET_PER_CONN_PROXY_SERVER, InternetQueryOptionW, InternetSetOptionW,
+};
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_INET,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -354,4 +365,424 @@ pub fn set_proxy(snapshot: &ProxySnapshot) -> io::Result<()> {
     // 通知已运行的程序重新读取代理设置，否则浏览器要重启才生效
     notify_settings_changed();
     Ok(())
+}
+
+/// 系统网络适配器视图（给设置页「出站网卡」下拉框与 TUN 自动选卡用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInterface {
+    /// Windows 网卡友好名，直接对应 mihomo 的 `interface-name`（如「以太网」「WLAN」）。
+    pub name: String,
+    /// 硬件/驱动描述（如「Realtek PCIe GbE Family Controller」）。
+    pub description: String,
+    /// 当前是否处于已连接（`IfOperStatusUp`）状态。
+    pub up: bool,
+    /// 是否持有非 TUN 的 IPv4/IPv6 默认路由。
+    pub has_default_route: bool,
+    /// 有效跃点数（`RouteMetric + InterfaceMetric`），越小优先级越高。
+    #[serde(skip_serializing)]
+    pub effective_metric: Option<u64>,
+    #[serde(skip_serializing)]
+    pub has_ipv4_default_route: bool,
+    #[serde(skip_serializing)]
+    pub if_index: u32,
+}
+
+/// 枚举本机可用的网络适配器（排除 Loopback、FluxGate 自身 TUN 网卡以及 198.18.0.0/15 Fake-IP 虚拟网卡），
+/// 按「在线且带默认路由优先 → 在线 → 跃点数从小到大」排序。
+pub fn list_network_interfaces(own_tun_name: &str) -> io::Result<Vec<NetworkInterface>> {
+    let default_routes = query_default_routes()?;
+    let mut interfaces = query_adapters(&default_routes, own_tun_name)?;
+    sort_interfaces(&mut interfaces);
+    Ok(interfaces)
+}
+
+/// 自动探测当前最优的在线出站网卡名。
+///
+/// mihomo v1.19 的 `sing-tun` 在 Windows 上启用 `auto-detect-interface` 时，若存在已断开（Disconnected）
+/// 但路由表仍残留 `0.0.0.0/0` 的网卡（常见于未连接的 WLAN），会误把该断开网卡选成默认出站接口，
+/// 导致内核自身 DNS 与代理拨号全部超时。由 FluxGate 显式过滤 `IfOperStatusUp` 并按有效跃点数择优可彻底绕开。
+pub fn detect_outbound_interface(own_tun_name: &str) -> Option<String> {
+    let interfaces = list_network_interfaces(own_tun_name).ok()?;
+    select_best_outbound(&interfaces)
+}
+
+/// 从已收集的网卡列表中选出最优在线出站网卡（纯函数，便于单元测试）。
+pub fn select_best_outbound(interfaces: &[NetworkInterface]) -> Option<String> {
+    interfaces
+        .iter()
+        .filter(|iface| iface.up && iface.has_default_route)
+        .min_by_key(|iface| {
+            (
+                !iface.has_ipv4_default_route,
+                iface.effective_metric.unwrap_or(u64::MAX),
+                iface.if_index,
+            )
+        })
+        .map(|iface| iface.name.clone())
+}
+
+fn sort_interfaces(interfaces: &mut [NetworkInterface]) {
+    interfaces.sort_by(|a, b| {
+        let key = |i: &NetworkInterface| {
+            (
+                !(i.up && i.has_default_route),
+                !i.up,
+                !i.has_ipv4_default_route,
+                i.effective_metric.unwrap_or(u64::MAX),
+                i.if_index,
+            )
+        };
+        key(a).cmp(&key(b)).then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct DefaultRouteMetrics {
+    ipv4_min_metric: Option<u32>,
+    ipv6_min_metric: Option<u32>,
+}
+
+/// RAII 释放 `GetIpForwardTable2` 分配的内核缓冲。
+struct MibForwardTable(*mut MIB_IPFORWARD_TABLE2);
+
+impl Drop for MibForwardTable {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: 指针由 GetIpForwardTable2 成功返回，只释放一次
+            unsafe {
+                FreeMibTable(self.0.cast());
+            }
+        }
+    }
+}
+
+/// 读取系统默认路由（IPv4 `0.0.0.0/0` 与 IPv6 `::/0`），排除 Loopback 与 198.18.0.0/15 TUN 路由。
+fn query_default_routes() -> io::Result<HashMap<u32, DefaultRouteMetrics>> {
+    let mut raw: *mut MIB_IPFORWARD_TABLE2 = ptr::null_mut();
+    // SAFETY: AF_UNSPEC 同时返回 IPv4/IPv6 路由表；成功后由 MibForwardTable 负责 FreeMibTable
+    let rc = unsafe { GetIpForwardTable2(AF_UNSPEC, &mut raw) };
+    if rc != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(
+            i32::try_from(rc).unwrap_or(i32::MAX),
+        ));
+    }
+    let table = MibForwardTable(raw);
+    if table.0.is_null() {
+        return Ok(HashMap::new());
+    }
+
+    // SAFETY: GetIpForwardTable2 返回的变长数组包含 NumEntries 个 MIB_IPFORWARD_ROW2，
+    // 从 `Table` 首元素起在内存中连续排布
+    let rows: &[MIB_IPFORWARD_ROW2] = unsafe {
+        let count = (*table.0).NumEntries as usize;
+        std::slice::from_raw_parts((*table.0).Table.as_ptr(), count)
+    };
+
+    let mut by_if: HashMap<u32, DefaultRouteMetrics> = HashMap::new();
+    for row in rows {
+        if row.Loopback || row.DestinationPrefix.PrefixLength != 0 {
+            continue;
+        }
+        // SAFETY: `si_family` 是联合体 SOCKADDR_INET 共同的首字段，读取它判断激活成员
+        let family = unsafe { row.DestinationPrefix.Prefix.si_family };
+        let entry = by_if.entry(row.InterfaceIndex).or_default();
+        match family {
+            AF_INET => {
+                // 排除 Clash/mihomo 等 TUN 网卡在 198.18.0.0/15 上写入的默认路由
+                if let Some(octets) = ipv4_octets_of_inet(&row.NextHop)
+                    && is_tun_benchmark_ipv4(octets)
+                {
+                    continue;
+                }
+                entry.ipv4_min_metric = Some(
+                    entry
+                        .ipv4_min_metric
+                        .map_or(row.Metric, |cur| cur.min(row.Metric)),
+                );
+            }
+            AF_INET6 => {
+                entry.ipv6_min_metric = Some(
+                    entry
+                        .ipv6_min_metric
+                        .map_or(row.Metric, |cur| cur.min(row.Metric)),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(by_if)
+}
+
+fn query_adapters(
+    routes: &HashMap<u32, DefaultRouteMetrics>,
+    own_tun_name: &str,
+) -> io::Result<Vec<NetworkInterface>> {
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    // 用 Vec<u64> 保证 8 字节对齐，满足 IP_ADAPTER_ADDRESSES_LH 的对齐要求
+    let mut buf_bytes = 32 * 1024usize;
+    let mut words: Vec<u64> = Vec::new();
+    let mut ok = false;
+
+    for _ in 0..4 {
+        words.resize(buf_bytes.div_ceil(size_of::<u64>()), 0);
+        let mut size = u32::try_from(words.len() * size_of::<u64>()).unwrap_or(u32::MAX);
+        // SAFETY: words 对齐到 8 字节且长度至少为 size 字节，GetAdaptersAddresses 只写入 [0..size]
+        let rc = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC as u32,
+                flags,
+                ptr::null(),
+                words.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                &mut size,
+            )
+        };
+        if rc == ERROR_SUCCESS {
+            ok = true;
+            break;
+        }
+        if rc == ERROR_NO_DATA {
+            return Ok(Vec::new());
+        }
+        if rc == ERROR_BUFFER_OVERFLOW {
+            buf_bytes = (size as usize).max(buf_bytes * 2);
+            continue;
+        }
+        return Err(io::Error::from_raw_os_error(
+            i32::try_from(rc).unwrap_or(i32::MAX),
+        ));
+    }
+    if !ok {
+        return Err(io::Error::other("查询网络适配器列表失败：缓冲区持续溢出"));
+    }
+
+    let mut out = Vec::new();
+    let mut cur = words.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    while !cur.is_null() {
+        // SAFETY: GetAdaptersAddresses 成功返回由 Next 串联的链表，所有节点位于 words 缓冲内
+        let adapter = unsafe { &*cur };
+        cur = adapter.Next;
+
+        if adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+            continue;
+        }
+        // SAFETY: FriendlyName / Description 由 GetAdaptersAddresses 填充，要么为空要么以 NUL 结尾
+        let name = unsafe { read_pwstr(adapter.FriendlyName) };
+        if name.is_empty() || name.eq_ignore_ascii_case(own_tun_name) {
+            continue;
+        }
+        // 网卡自身 IP 落在 198.18.0.0/15 时视为代理 TUN 网卡（如 FlClash / Mihomo），不作为物理出站候选
+        if adapter_has_tun_benchmark_ip(adapter) {
+            continue;
+        }
+        // SAFETY: Description 同上
+        let description = unsafe { read_pwstr(adapter.Description) };
+        let up = adapter.OperStatus == IfOperStatusUp;
+        // SAFETY: Anonymous1.Anonymous 存放 Length 与 IPv4 IfIndex
+        let ipv4_index = unsafe { adapter.Anonymous1.Anonymous.IfIndex };
+        let ipv6_index = adapter.Ipv6IfIndex;
+
+        let ipv4_route = (ipv4_index != 0)
+            .then(|| routes.get(&ipv4_index).and_then(|r| r.ipv4_min_metric))
+            .flatten();
+        let ipv6_route = (ipv6_index != 0)
+            .then(|| routes.get(&ipv6_index).and_then(|r| r.ipv6_min_metric))
+            .flatten();
+
+        let (has_default_route, has_ipv4_default_route, effective_metric) =
+            if let Some(m) = ipv4_route {
+                (
+                    true,
+                    true,
+                    Some(u64::from(m) + u64::from(adapter.Ipv4Metric)),
+                )
+            } else if let Some(m) = ipv6_route {
+                (
+                    true,
+                    false,
+                    Some(u64::from(m) + u64::from(adapter.Ipv6Metric)),
+                )
+            } else {
+                (false, false, None)
+            };
+
+        out.push(NetworkInterface {
+            name,
+            description,
+            up,
+            has_default_route,
+            effective_metric,
+            has_ipv4_default_route,
+            if_index: if ipv4_index != 0 {
+                ipv4_index
+            } else {
+                ipv6_index
+            },
+        });
+    }
+    Ok(out)
+}
+
+fn adapter_has_tun_benchmark_ip(adapter: &IP_ADAPTER_ADDRESSES_LH) -> bool {
+    let mut unicast = adapter.FirstUnicastAddress;
+    while !unicast.is_null() {
+        // SAFETY: FirstUnicastAddress 链表节点均位于 GetAdaptersAddresses 缓冲内
+        let node = unsafe { &*unicast };
+        unicast = node.Next;
+        let sa = node.Address.lpSockaddr;
+        if sa.is_null() {
+            continue;
+        }
+        // SAFETY: lpSockaddr 指向有效的 SOCKADDR，先读 sa_family 再按 AF_INET 转成 SOCKADDR_IN
+        let is_tun_ip = unsafe {
+            if (*sa).sa_family != AF_INET {
+                false
+            } else {
+                let sin = &*sa.cast::<SOCKADDR_IN>();
+                let b = sin.sin_addr.S_un.S_un_b;
+                is_tun_benchmark_ipv4([b.s_b1, b.s_b2, b.s_b3, b.s_b4])
+            }
+        };
+        if is_tun_ip {
+            return true;
+        }
+    }
+    false
+}
+
+fn ipv4_octets_of_inet(addr: &SOCKADDR_INET) -> Option<[u8; 4]> {
+    // SAFETY: si_family 是 SOCKADDR_INET 共同首字段；仅在 AF_INET 时读 Ipv4 成员
+    unsafe {
+        if addr.si_family != AF_INET {
+            return None;
+        }
+        let b = addr.Ipv4.sin_addr.S_un.S_un_b;
+        Some([b.s_b1, b.s_b2, b.s_b3, b.s_b4])
+    }
+}
+
+/// 198.18.0.0/15（RFC 2544）是 mihomo / Clash / sing-box 默认的 TUN 与 fake-ip 网段。
+fn is_tun_benchmark_ipv4(octets: [u8; 4]) -> bool {
+    octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
+}
+
+/// 读取以 NUL 结尾的只读宽字符串（不释放）。
+///
+/// # Safety
+/// `p` 必须为空，或指向以 NUL 结尾的有效 UTF-16 字符串。
+unsafe fn read_pwstr(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    // SAFETY: 由调用方保证以 NUL 结尾
+    unsafe {
+        let mut len = 0usize;
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn iface(
+        name: &str,
+        up: bool,
+        has_default_route: bool,
+        has_ipv4_default_route: bool,
+        effective_metric: Option<u64>,
+        if_index: u32,
+    ) -> NetworkInterface {
+        NetworkInterface {
+            name: name.into(),
+            description: String::new(),
+            up,
+            has_default_route,
+            effective_metric,
+            has_ipv4_default_route,
+            if_index,
+        }
+    }
+
+    #[test]
+    fn skips_disconnected_wlan_with_stale_default_route_and_picks_up_ethernet() {
+        // 复现真实故障现场：WLAN 已断开但残留默认路由（甚至跃点数更小），以太网在线
+        let list = vec![
+            iface("WLAN", false, true, true, Some(10), 15),
+            iface("vEthernet (WSL)", true, false, false, None, 84),
+            iface("以太网", true, true, true, Some(25), 13),
+        ];
+        assert_eq!(select_best_outbound(&list).as_deref(), Some("以太网"));
+    }
+
+    #[test]
+    fn picks_lowest_metric_among_multiple_up_default_routes_and_prefers_ipv4() {
+        let list = vec![
+            iface("WLAN", true, true, true, Some(30), 15),
+            iface("纯 IPv6 网卡", true, true, false, Some(5), 20),
+            iface("以太网", true, true, true, Some(25), 13),
+        ];
+        assert_eq!(select_best_outbound(&list).as_deref(), Some("以太网"));
+
+        // 只有纯 IPv6 默认路由在线时也能选出
+        let v6_only = vec![
+            iface("WLAN", false, true, true, Some(10), 15),
+            iface("纯 IPv6 网卡", true, true, false, Some(15), 20),
+        ];
+        assert_eq!(
+            select_best_outbound(&v6_only).as_deref(),
+            Some("纯 IPv6 网卡")
+        );
+    }
+
+    #[test]
+    fn returns_none_when_no_up_interface_has_default_route() {
+        let list = vec![
+            iface("WLAN", false, true, true, Some(30), 15),
+            iface("vEthernet (WSL)", true, false, false, None, 84),
+        ];
+        assert_eq!(select_best_outbound(&list), None);
+    }
+
+    #[test]
+    fn sort_puts_active_default_routes_first_then_up_then_disconnected() {
+        let mut list = vec![
+            iface("WLAN", false, true, true, Some(10), 15),
+            iface("vEthernet (WSL)", true, false, false, None, 84),
+            iface("备用有线", true, true, true, Some(40), 14),
+            iface("以太网", true, true, true, Some(25), 13),
+        ];
+        sort_interfaces(&mut list);
+        let names: Vec<&str> = list.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["以太网", "备用有线", "vEthernet (WSL)", "WLAN"]);
+    }
+
+    #[test]
+    fn detects_benchmark_tun_ipv4_range() {
+        assert!(is_tun_benchmark_ipv4([198, 18, 0, 1]));
+        assert!(is_tun_benchmark_ipv4([198, 18, 0, 2]));
+        assert!(is_tun_benchmark_ipv4([198, 19, 255, 254]));
+        assert!(!is_tun_benchmark_ipv4([198, 17, 0, 1]));
+        assert!(!is_tun_benchmark_ipv4([198, 20, 0, 1]));
+        assert!(!is_tun_benchmark_ipv4([192, 168, 1, 1]));
+    }
+
+    #[test]
+    fn queries_real_windows_interfaces_read_only() {
+        let list = list_network_interfaces("FluxGate").expect("query windows adapters");
+        assert!(
+            list.iter()
+                .all(|i| !i.name.eq_ignore_ascii_case("FluxGate"))
+        );
+        if let Some(best) = select_best_outbound(&list) {
+            let picked = list
+                .iter()
+                .find(|i| i.name == best)
+                .expect("best must be in list");
+            assert!(picked.up && picked.has_default_route);
+        }
+    }
 }

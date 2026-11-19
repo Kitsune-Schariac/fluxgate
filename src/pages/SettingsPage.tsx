@@ -12,6 +12,7 @@ import type { ThemeController } from '../hooks/useTheme';
 import {
   errorMessage,
   getAppInfo,
+  listNetworkInterfaces,
   updateCompilerSettings,
   type AppInfo,
   type CoreStatus,
@@ -20,10 +21,12 @@ import {
   type EngineSettings,
   type DnsMode,
   type Issue,
+  type NetworkInterface,
+  type NetworkInterfacesView,
 } from '../lib/ipc';
 import { ACCENT_PRESETS, accentColor, readableOn } from '../lib/accent';
 import { SCORE_VARIABLES } from '../lib/routing';
-import { BUTTON, CONTROL, INPUT, PRIMARY_BUTTON } from '../lib/styles';
+import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
 
 interface SettingsPageProps {
@@ -49,6 +52,32 @@ const OVERRIDE_PLACEHOLDER = 'log-level: debug\nsniffer:\n  enable: true';
 export function SettingsPage({ theme, core, focus }: SettingsPageProps) {
   const autostart = useAutostart();
   const routing = useRouting();
+  const [netState, setNetState] = useState<{
+    data: NetworkInterfacesView | null;
+    loading: boolean;
+    error: string | null;
+  }>({ data: null, loading: true, error: null });
+  const [netReload, setNetReload] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    listNetworkInterfaces()
+      .then((data) => {
+        if (!cancelled) setNetState({ data, loading: false, error: null });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setNetState((prev) => ({ data: prev.data, loading: false, error: errorMessage(e) }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [netReload]);
+
+  const refreshInterfaces = () => {
+    setNetState((prev) => ({ ...prev, loading: true, error: null }));
+    setNetReload((n) => n + 1);
+  };
+
   const settings = routing.state.status === 'ready' ? routing.state.routing.settings : null;
   const source = routing.state.status === 'ready' ? routing.state.routing.source : null;
   const dnsProvider =
@@ -131,6 +160,10 @@ export function SettingsPage({ theme, core, focus }: SettingsPageProps) {
               key={JSON.stringify(settings)}
               settings={settings}
               dnsProvider={dnsProvider}
+              networkInterfaces={netState.data}
+              networkLoading={netState.loading}
+              networkError={netState.error}
+              onRefreshInterfaces={refreshInterfaces}
               highlighted={focus?.kind === 'override'}
               onSaved={routing.reload}
             />
@@ -401,15 +434,29 @@ function PortForm({
   );
 }
 
+function formatInterfaceOption(iface: NetworkInterface): string {
+  if (iface.up && iface.hasDefaultRoute) return `${iface.name}（已连接 · 默认路由）`;
+  if (iface.up) return `${iface.name}（已连接）`;
+  return `${iface.name}（未连接）`;
+}
+
 function CompilerSettingsForm({
   settings,
   dnsProvider,
+  networkInterfaces,
+  networkLoading,
+  networkError,
+  onRefreshInterfaces,
   highlighted,
   onSaved,
 }: {
   settings: CompilerSettings;
   /** 自带 DNS 的主订阅名；为 null 时 TUN 模式用 FluxGate 的默认 DNS */
   dnsProvider: string | null;
+  networkInterfaces: NetworkInterfacesView | null;
+  networkLoading: boolean;
+  networkError: string | null;
+  onRefreshInterfaces: () => void;
   highlighted: boolean;
   onSaved: () => void;
 }) {
@@ -485,6 +532,66 @@ function CompilerSettingsForm({
             save({ ...settings, dnsMode });
           }}
         />
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0 flex-1">
+          <label htmlFor="outbound-interface" className="text-sm">
+            TUN 出站网卡
+          </label>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            {settings.outboundInterface !== null
+              ? `仅在 TUN 模式下生效；已固定使用「${settings.outboundInterface}」，切换网络时不会自动更换`
+              : networkInterfaces?.detected != null
+                ? `仅在 TUN 模式下生效；当前自动选择「${networkInterfaces.detected}」，切换网络时会自动跟随`
+                : '仅在 TUN 模式下生效；自动选择在线且带默认路由的网卡，避免误选已断开的网卡'}
+          </p>
+          {networkError !== null && (
+            <p role="alert" className="mt-1 text-xs text-danger">
+              读取本机网卡列表失败：{networkError}
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <select
+            id="outbound-interface"
+            className={[CONTROL, 'max-w-64'].join(' ')}
+            value={settings.outboundInterface ?? ''}
+            disabled={busy}
+            onChange={(e) => {
+              const next = e.target.value;
+              save({ ...settings, outboundInterface: next === '' ? null : next });
+            }}
+          >
+            <option value="">自动（推荐）</option>
+            {settings.outboundInterface !== null &&
+              !(networkInterfaces?.interfaces ?? []).some(
+                (iface) => iface.name === settings.outboundInterface,
+              ) && (
+                <option value={settings.outboundInterface}>
+                  {settings.outboundInterface}（当前不可用）
+                </option>
+              )}
+            {(networkInterfaces?.interfaces ?? []).map((iface) => (
+              <option key={iface.name} value={iface.name} title={iface.description || undefined}>
+                {formatInterfaceOption(iface)}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={ICON_BUTTON}
+            aria-label="刷新网卡列表"
+            title="刷新网卡列表"
+            disabled={networkLoading}
+            onClick={onRefreshInterfaces}
+          >
+            <RotateCw
+              aria-hidden
+              size={15}
+              className={networkLoading ? 'motion-safe:animate-spin' : undefined}
+            />
+          </button>
+        </div>
       </div>
       <form
         className="flex flex-col gap-1"

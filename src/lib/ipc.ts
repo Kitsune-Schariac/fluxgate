@@ -14,6 +14,24 @@ export function getAppInfo(): Promise<AppInfo> {
   return invoke<AppInfo>('get_app_info');
 }
 
+export interface NetworkInterface {
+  /** Windows 网卡友好名，对应 mihomo 的 interface-name */
+  name: string;
+  description: string;
+  up: boolean;
+  hasDefaultRoute: boolean;
+}
+
+export interface NetworkInterfacesView {
+  interfaces: NetworkInterface[];
+  /** 自动模式下当前探测出的最优在线出站网卡 */
+  detected: string | null;
+}
+
+export function listNetworkInterfaces(): Promise<NetworkInterfacesView> {
+  return invoke<NetworkInterfacesView>('list_network_interfaces');
+}
+
 export type CoreMode = 'rule' | 'global' | 'direct';
 
 export interface CoreSettings {
@@ -276,6 +294,8 @@ export interface CompilerSettings {
   probeUrl: string;
   /** 识别连接所属进程：开 = find-process-mode always，关 = strict */
   findProcess: boolean;
+  /** TUN 模式下显式指定的出站网卡名；null 表示自动选择在线且带默认路由的网卡 */
+  outboundInterface: string | null;
   engine: EngineSettings;
 }
 
