@@ -15,13 +15,12 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) use region::name_zh as region_name_zh;
 pub use store::{NodeView, SubscriptionView};
 
-use crate::compiler::CompilerManager;
-use crate::core::{CoreManager, CoreView, with_db};
+use crate::context::{Core, runtime};
+use crate::core::CoreView;
 use crate::error::{AppError, AppResult};
 use fetch::UserInfo;
 use parse::Parsed;
@@ -67,7 +66,7 @@ pub struct SubscriptionPatch {
 }
 
 pub struct SubscriptionManager {
-    app: AppHandle,
+    ctx: Arc<Core>,
     /// 正在更新的订阅 id：同一订阅不并发更新，列表里据此显示「更新中」
     in_flight: StdMutex<HashSet<i64>>,
 }
@@ -87,9 +86,9 @@ impl Drop for InFlight<'_> {
 }
 
 impl SubscriptionManager {
-    pub fn new(app: AppHandle) -> Arc<Self> {
+    pub fn new(ctx: Arc<Core>) -> Arc<Self> {
         Arc::new(Self {
-            app,
+            ctx,
             in_flight: StdMutex::new(HashSet::new()),
         })
     }
@@ -97,7 +96,7 @@ impl SubscriptionManager {
     /// 定时更新。串行执行：订阅数量少，并发拉取省不了多少时间，反而让失败日志交错难读。
     pub fn spawn(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
+        runtime().spawn(async move {
             tokio::time::sleep(STARTUP_DELAY).await;
             loop {
                 me.run_due().await;
@@ -107,7 +106,7 @@ impl SubscriptionManager {
     }
 
     async fn run_due(&self) {
-        let due = match with_db(&self.app, store::due_candidates) {
+        let due = match self.ctx.with_db(store::due_candidates) {
             Ok(due) => due,
             Err(e) => {
                 tracing::warn!(error = %e, "读取待更新订阅失败");
@@ -130,7 +129,7 @@ impl SubscriptionManager {
     }
 
     pub fn list(&self) -> AppResult<Vec<SubscriptionView>> {
-        let mut list = with_db(&self.app, store::list)?;
+        let mut list = self.ctx.with_db(store::list)?;
         let in_flight = self.in_flight_ids();
         for sub in &mut list {
             sub.updating = in_flight.contains(&sub.id);
@@ -139,7 +138,7 @@ impl SubscriptionManager {
     }
 
     pub fn nodes(&self) -> AppResult<Vec<NodeView>> {
-        with_db(&self.app, store::nodes)
+        self.ctx.with_db(store::nodes)
     }
 
     pub async fn add_remote(&self, input: RemoteInput) -> AppResult<SubscriptionView> {
@@ -234,7 +233,7 @@ impl SubscriptionManager {
             .map(|ua| normalize_user_agent(Some(ua)));
         let interval_min = patch.interval_min.map(validate_interval).transpose()?;
 
-        with_db(&self.app, |conn| {
+        self.ctx.with_db(|conn| {
             let tx = conn.unchecked_transaction()?;
             store::edit(
                 &tx,
@@ -306,9 +305,8 @@ impl SubscriptionManager {
             }
             Err(e) => {
                 tracing::warn!(id, host, error = %e, "订阅更新失败，保留原有节点");
-                with_db(&self.app, |conn| {
-                    store::record_failure(conn, id, &e.to_string(), now())
-                })?;
+                self.ctx
+                    .with_db(|conn| store::record_failure(conn, id, &e.to_string(), now()))?;
                 Err(e)
             }
         };
@@ -320,7 +318,7 @@ impl SubscriptionManager {
     }
 
     pub fn delete(&self, id: i64) -> AppResult<()> {
-        with_db(&self.app, |conn| {
+        self.ctx.with_db(|conn| {
             let tx = conn.unchecked_transaction()?;
             store::delete(&tx, id)?;
             tx.commit()?;
@@ -332,7 +330,7 @@ impl SubscriptionManager {
     }
 
     fn view(&self, id: i64) -> AppResult<SubscriptionView> {
-        let mut view = with_db(&self.app, |conn| store::get(conn, id))?;
+        let mut view = self.ctx.with_db(|conn| store::get(conn, id))?;
         view.updating = self.in_flight_ids().contains(&id);
         Ok(view)
     }
@@ -365,7 +363,7 @@ impl SubscriptionManager {
         via_proxy: bool,
     ) -> AppResult<(Parsed, Option<UserInfo>, String)> {
         let proxy_port = if via_proxy {
-            let status = self.app.state::<Arc<CoreManager>>().status().await;
+            let status = self.ctx.core().status().await;
             match status.core {
                 CoreView::Running { .. } => Some(status.settings.mixed_port),
                 // 不自动回退直连：用户选了经代理，多半是直连拉不到，悄悄回退只会让错误更难懂
@@ -391,7 +389,7 @@ impl SubscriptionManager {
         parsed: &Parsed,
         userinfo: Option<&UserInfo>,
     ) -> AppResult<i64> {
-        with_db(&self.app, |conn| {
+        self.ctx.with_db(|conn| {
             let tx = conn.unchecked_transaction()?;
             let id = store::insert(&tx, new)?;
             store::save_success(&tx, id, parsed, userinfo, now())?;
@@ -401,7 +399,7 @@ impl SubscriptionManager {
     }
 
     fn save(&self, id: i64, parsed: &Parsed, userinfo: Option<&UserInfo>) -> AppResult<()> {
-        with_db(&self.app, |conn| {
+        self.ctx.with_db(|conn| {
             let tx = conn.unchecked_transaction()?;
             store::save_success(&tx, id, parsed, userinfo, now())?;
             tx.commit()?;
@@ -412,8 +410,8 @@ impl SubscriptionManager {
     /// 推事件给前端，并让编排重新编译下发：节点变了，智能组的节点池、手动组成员都可能跟着变。
     /// 「更新中」那次调用节点其实没变，多编一次无害，防抖会把它和更新完成那次合并。
     fn changed(&self) {
-        let _ = self.app.emit(CHANGED_EVENT, ());
-        self.app.state::<Arc<CompilerManager>>().schedule();
+        self.ctx.emit(CHANGED_EVENT, &());
+        self.ctx.compiler().schedule();
     }
 }
 
@@ -426,7 +424,8 @@ async fn parse_blocking(body: Vec<u8>) -> AppResult<Parsed> {
             fetch::MAX_BODY_BYTES / 1024 / 1024
         )));
     }
-    tauri::async_runtime::spawn_blocking(move || parse::parse(&body))
+    runtime()
+        .spawn_blocking(move || parse::parse(&body))
         .await
         .map_err(|e| AppError::Internal(format!("解析任务异常退出：{e}")))?
         .map_err(AppError::Subscription)

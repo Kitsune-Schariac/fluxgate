@@ -14,13 +14,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
 
 pub use store::{Dimension, Granularity, TrafficPoint, TrafficTop};
 
 use collect::Collector;
 
-use crate::core::{CoreManager, api};
+use crate::context::{Core, runtime};
+use crate::core::api;
 use crate::db;
 use crate::error::{AppError, AppResult};
 
@@ -57,20 +57,20 @@ struct ConnectionsPayload {
 }
 
 pub struct StatsManager {
-    app: AppHandle,
+    ctx: Arc<Core>,
     /// 自己的连接而不是全局 `AppState.db`：90 天排行要扫几十万行，占着全局锁会卡住引擎落库和其他页面。
     /// WAL 下两条连接读写互不阻塞，写冲突由 busy_timeout 兜住
     db: Arc<Mutex<Connection>>,
     collector: Mutex<Collector>,
     /// 连接页是否打开
     feed: AtomicBool,
-    realtime: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    realtime: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl StatsManager {
-    pub fn new(app: AppHandle, db_path: &Path) -> AppResult<Arc<Self>> {
+    pub fn new(ctx: Arc<Core>, db_path: &Path) -> AppResult<Arc<Self>> {
         Ok(Arc::new(Self {
-            app,
+            ctx,
             db: Arc::new(Mutex::new(db::open(db_path)?)),
             collector: Mutex::new(Collector::default()),
             feed: AtomicBool::new(false),
@@ -81,8 +81,8 @@ impl StatsManager {
     /// 采集任务与落库任务。要在 CoreManager 注册之后调用。
     pub fn spawn(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
-            let core = Arc::clone(&me.app.state::<Arc<CoreManager>>());
+        runtime().spawn(async move {
+            let core = Arc::clone(me.ctx.core());
             loop {
                 if let Some(ep) = core.endpoint().await {
                     let result =
@@ -97,7 +97,7 @@ impl StatsManager {
         });
 
         let me = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
+        runtime().spawn(async move {
             // 0：启动后第一轮就清理一次过期数据
             let mut last_purge = 0;
             loop {
@@ -148,9 +148,8 @@ impl StatsManager {
                 start: c.start.clone(),
             })
             .collect();
-        let _ = self
-            .app
-            .emit(CONNECTIONS_EVENT, ConnectionsPayload { connections });
+        self.ctx
+            .emit(CONNECTIONS_EVENT, &ConnectionsPayload { connections });
     }
 
     /// 把内存里的增量写库。退出前（`RunEvent::Exit`）也会调用一次。
@@ -188,14 +187,13 @@ impl StatsManager {
     pub fn start_realtime(self: &Arc<Self>) {
         self.stop_realtime();
         let me = Arc::clone(self);
-        let handle = tauri::async_runtime::spawn(async move {
-            let core = Arc::clone(&me.app.state::<Arc<CoreManager>>());
+        let handle = runtime().spawn(async move {
+            let core = Arc::clone(me.ctx.core());
             let traffic = async {
                 loop {
                     if let Some(ep) = core.endpoint().await {
-                        let app = me.app.clone();
                         let _ = api::stream_traffic(&ep, |rate| {
-                            let _ = app.emit(TRAFFIC_EVENT, rate);
+                            me.ctx.emit(TRAFFIC_EVENT, &rate);
                         })
                         .await;
                     }
@@ -205,11 +203,10 @@ impl StatsManager {
             let memory = async {
                 loop {
                     if let Some(ep) = core.endpoint().await {
-                        let app = me.app.clone();
                         let _ = api::stream_memory(&ep, |usage| {
                             // 每次连上的第一条恒为 0（V1），不是真实值
                             if usage.inuse > 0 {
-                                let _ = app.emit(MEMORY_EVENT, usage);
+                                me.ctx.emit(MEMORY_EVENT, &usage);
                             }
                         })
                         .await;
@@ -266,14 +263,15 @@ impl StatsManager {
     ) -> AppResult<T> {
         self.flush();
         let db = Arc::clone(&self.db);
-        tauri::async_runtime::spawn_blocking(move || {
-            let conn = db
-                .lock()
-                .map_err(|_| AppError::Internal("统计数据库连接锁已损坏".into()))?;
-            f(&conn)
-        })
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
+        runtime()
+            .spawn_blocking(move || {
+                let conn = db
+                    .lock()
+                    .map_err(|_| AppError::Internal("统计数据库连接锁已损坏".into()))?;
+                f(&conn)
+            })
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
     }
 }
 

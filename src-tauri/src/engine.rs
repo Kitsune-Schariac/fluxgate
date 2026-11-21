@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Semaphore;
 
 pub use decide::{GroupState, NodeEval};
@@ -24,8 +23,9 @@ use decide::{Decision, NodeStatus, Reason, Scorer};
 use metrics::{Metrics, Ring, Sample, WINDOW_SECS};
 use store::{NewEvent, PendingSample};
 
-use crate::compiler::{CompilerManager, SmartPlan};
-use crate::core::{CoreManager, api, with_db};
+use crate::compiler::SmartPlan;
+use crate::context::{Core, runtime};
+use crate::core::api;
 use crate::error::{AppError, AppResult};
 
 const MAX_CONCURRENT_PROBES: usize = 8;
@@ -103,16 +103,16 @@ struct Snapshot<'a> {
 }
 
 pub struct EngineManager {
-    app: AppHandle,
+    ctx: Arc<Core>,
     state: Mutex<State>,
     client: reqwest::Client,
     probes: Arc<Semaphore>,
 }
 
 impl EngineManager {
-    pub fn new(app: AppHandle) -> AppResult<Arc<Self>> {
+    pub fn new(ctx: Arc<Core>) -> AppResult<Arc<Self>> {
         Ok(Arc::new(Self {
-            app,
+            ctx,
             state: Mutex::new(State::default()),
             client: api::controller_client().map_err(AppError::Internal)?,
             probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
@@ -122,8 +122,8 @@ impl EngineManager {
     /// 两个后台任务：监听编译计划、每秒调度。要在 CompilerManager 和 CoreManager 都注册之后调用。
     pub fn spawn(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
-            let mut rx = me.app.state::<Arc<CompilerManager>>().subscribe_plans();
+        runtime().spawn(async move {
+            let mut rx = me.ctx.compiler().subscribe_plans();
             loop {
                 let plans = rx.borrow_and_update().clone();
                 me.reconcile(&plans);
@@ -134,7 +134,7 @@ impl EngineManager {
         });
 
         let me = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
+        runtime().spawn(async move {
             let mut last_flush = now();
             // 0：启动后第一轮就清理一次过期数据
             let mut last_purge = 0;
@@ -185,7 +185,7 @@ impl EngineManager {
             (units, groups)
         };
         // 锁外读库：单位多时恢复要几十毫秒，不能卡住调度和界面查询
-        let restored = with_db(&self.app, |conn| {
+        let restored = self.ctx.with_db(|conn| {
             let mut samples = HashMap::new();
             for key in &new_units {
                 samples.insert(
@@ -274,7 +274,7 @@ impl EngineManager {
     }
 
     async fn tick(self: &Arc<Self>) {
-        let core = Arc::clone(&self.app.state::<Arc<CoreManager>>());
+        let core = Arc::clone(self.ctx.core());
         let Some(ep) = core.endpoint().await else {
             // 内核没在跑：不探测（否则所有节点都会被记成失败），界面显示「内核未运行」
             let changed: Vec<String> = {
@@ -322,7 +322,7 @@ impl EngineManager {
         for (key, name, timeout_ms) in units {
             let me = Arc::clone(self);
             let ep = ep.clone();
-            tauri::async_runtime::spawn(async move {
+            runtime().spawn(async move {
                 let Ok(_permit) = Arc::clone(&me.probes).acquire_owned().await else {
                     return;
                 };
@@ -333,7 +333,7 @@ impl EngineManager {
         for name in groups {
             let me = Arc::clone(self);
             let ep = ep.clone();
-            tauri::async_runtime::spawn(async move { me.decide_group(&name, &ep).await });
+            runtime().spawn(async move { me.decide_group(&name, &ep).await });
         }
     }
 
@@ -493,7 +493,7 @@ impl EngineManager {
                 Err(e) => tracing::warn!(group = plan.name, error = %e, "断开旧连接失败"),
             }
         }
-        if let Err(e) = with_db(&self.app, |conn| {
+        if let Err(e) = self.ctx.with_db(|conn| {
             store::insert_event(
                 conn,
                 &NewEvent {
@@ -545,9 +545,9 @@ impl EngineManager {
     }
 
     fn emit_updated(&self, group_name: &str) {
-        let _ = self.app.emit(
+        self.ctx.emit(
             UPDATED_EVENT,
-            UpdatedPayload {
+            &UpdatedPayload {
                 group_name: group_name.to_owned(),
             },
         );
@@ -560,13 +560,16 @@ impl EngineManager {
             return;
         }
         // 写失败就丢掉这一批：内存里的缓冲区还在，只影响重启后的恢复，不值得为它无限堆积内存
-        if let Err(e) = with_db(&self.app, |conn| store::insert_samples(conn, &pending)) {
+        if let Err(e) = self
+            .ctx
+            .with_db(|conn| store::insert_samples(conn, &pending))
+        {
             tracing::warn!(error = %e, count = pending.len(), "探测样本落库失败");
         }
     }
 
     fn purge(&self, now: i64) {
-        match with_db(&self.app, |conn| store::purge(conn, now)) {
+        match self.ctx.with_db(|conn| store::purge(conn, now)) {
             Ok((samples, events)) => {
                 tracing::debug!(samples, events, "已清理过期的探测样本与切换记录");
             }
@@ -629,9 +632,8 @@ impl EngineManager {
     }
 
     pub fn events(&self, group_name: &str, limit: u32) -> AppResult<Vec<SwitchEvent>> {
-        with_db(&self.app, |conn| {
-            store::events(conn, group_name, limit.clamp(1, MAX_EVENTS))
-        })
+        self.ctx
+            .with_db(|conn| store::events(conn, group_name, limit.clamp(1, MAX_EVENTS)))
     }
 }
 

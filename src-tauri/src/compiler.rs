@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, watch};
 
 pub use compile::{
@@ -28,7 +27,8 @@ pub use model::{
     CompilerSettings, Rule, RuleInput, RuleType, Select, SmartGroup, SmartGroupInput, Target,
 };
 
-use crate::core::{CoreManager, CoreSettings, api, with_db};
+use crate::context::{Core, runtime};
+use crate::core::{CoreSettings, api};
 use crate::error::{AppError, AppResult};
 use crate::subscription::store::{self as subscription_store, MainSubscription};
 
@@ -136,7 +136,7 @@ struct Inputs {
 }
 
 pub struct CompilerManager {
-    app: AppHandle,
+    ctx: Arc<Core>,
     dirty: AtomicBool,
     notify: Notify,
     status: StdMutex<CompileStatus>,
@@ -144,9 +144,9 @@ pub struct CompilerManager {
 }
 
 impl CompilerManager {
-    pub fn new(app: AppHandle) -> Arc<Self> {
+    pub fn new(ctx: Arc<Core>) -> Arc<Self> {
         Arc::new(Self {
-            app,
+            ctx,
             dirty: AtomicBool::new(false),
             notify: Notify::new(),
             status: StdMutex::new(CompileStatus {
@@ -164,14 +164,14 @@ impl CompilerManager {
     /// Notify 在睡眠期间攒下的唤醒会让循环再转一圈，但那时 dirty 已清零，直接跳过。
     pub fn spawn(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
+        runtime().spawn(async move {
             loop {
                 me.notify.notified().await;
                 tokio::time::sleep(DEBOUNCE).await;
                 if !me.dirty.swap(false, Ordering::SeqCst) {
                     continue;
                 }
-                me.app.state::<Arc<CoreManager>>().reapply().await;
+                me.ctx.core().reapply().await;
             }
         });
     }
@@ -196,7 +196,7 @@ impl CompilerManager {
     }
 
     fn read_inputs(&self) -> AppResult<Inputs> {
-        with_db(&self.app, |conn| {
+        self.ctx.with_db(|conn| {
             let settings = store::settings(conn)?;
             let main = subscription_store::main_subscription(conn, settings.main_subscription_id)?;
             Ok(Inputs {
@@ -211,7 +211,8 @@ impl CompilerManager {
 
     /// 当前设置是否手动指定了 TUN 出站网卡（为 false 表示自动探测并跟随网络切换）。
     pub fn has_manual_outbound_interface(&self) -> bool {
-        with_db(&self.app, store::settings)
+        self.ctx
+            .with_db(store::settings)
             .ok()
             .and_then(|s| s.outbound_interface)
             .is_some_and(|s| !s.trim().is_empty())
@@ -392,7 +393,7 @@ impl CompilerManager {
             f(&mut s);
             s.clone()
         };
-        let _ = self.app.emit(STATUS_EVENT, &snapshot);
+        self.ctx.emit(STATUS_EVENT, &snapshot);
     }
 
     /// 在一个事务里写库，成功后安排下发。
@@ -400,7 +401,7 @@ impl CompilerManager {
         &self,
         f: impl FnOnce(&rusqlite::Transaction<'_>) -> AppResult<T>,
     ) -> AppResult<T> {
-        let out = with_db(&self.app, |conn| {
+        let out = self.ctx.with_db(|conn| {
             let tx = conn.unchecked_transaction()?;
             let out = f(&tx)?;
             tx.commit()?;
@@ -511,7 +512,7 @@ impl CompilerManager {
     // ---- 手动选择（内核运行时） ----
 
     pub async fn selections(&self) -> AppResult<std::collections::HashMap<String, String>> {
-        let Some(ep) = self.app.state::<Arc<CoreManager>>().endpoint().await else {
+        let Some(ep) = self.ctx.core().endpoint().await else {
             return Ok(Default::default());
         };
         api::group_selections(&ep).await.map_err(AppError::Core)
@@ -521,7 +522,7 @@ impl CompilerManager {
 
     /// 各节点最近一次测速，取自内核的测速历史。内核没在运行时返回空表。
     pub async fn delays(&self) -> AppResult<std::collections::HashMap<String, Option<u32>>> {
-        let Some(ep) = self.app.state::<Arc<CoreManager>>().endpoint().await else {
+        let Some(ep) = self.ctx.core().endpoint().await else {
             return Ok(Default::default());
         };
         api::proxy_delays(&ep).await.map_err(AppError::Core)
@@ -531,12 +532,12 @@ impl CompilerManager {
     /// 控制接口不可达时整批报错，不把节点记成失败（与引擎探测的约定一致）。
     pub async fn test_delays(&self, names: Vec<String>) -> AppResult<()> {
         let ep = self
-            .app
-            .state::<Arc<CoreManager>>()
+            .ctx
+            .core()
             .endpoint()
             .await
             .ok_or_else(|| AppError::Core("内核未运行，无法测速".into()))?;
-        let settings = with_db(&self.app, store::settings)?;
+        let settings = self.ctx.with_db(store::settings)?;
         let client = api::controller_client().map_err(AppError::Core)?;
         let permits = Arc::new(tokio::sync::Semaphore::new(TEST_CONCURRENCY));
         let mut names = names;
@@ -547,13 +548,13 @@ impl CompilerManager {
         for name in names {
             let (client, ep, permits) = (client.clone(), ep.clone(), Arc::clone(&permits));
             let (url, timeout_ms) = (settings.probe_url.clone(), settings.engine.timeout_ms);
-            let app = self.app.clone();
-            tasks.push(tauri::async_runtime::spawn(async move {
+            let ctx = Arc::clone(&self.ctx);
+            tasks.push(runtime().spawn(async move {
                 let Ok(_permit) = permits.acquire_owned().await else {
                     return Ok(());
                 };
                 let delay = api::proxy_delay(&client, &ep, &name, &url, timeout_ms).await?;
-                let _ = app.emit(DELAY_EVENT, DelayResult { name, delay });
+                ctx.emit(DELAY_EVENT, &DelayResult { name, delay });
                 Ok::<_, String>(())
             }));
         }
@@ -568,7 +569,7 @@ impl CompilerManager {
 
     /// 内核内置的 `GLOBAL` 组：全局模式下所有流量走它。内核没在运行时返回 `None`。
     pub async fn global_group(&self) -> AppResult<Option<api::GroupMembers>> {
-        let Some(ep) = self.app.state::<Arc<CoreManager>>().endpoint().await else {
+        let Some(ep) = self.ctx.core().endpoint().await else {
             return Ok(None);
         };
         api::proxy_group(&ep, GLOBAL_GROUP)
@@ -583,8 +584,8 @@ impl CompilerManager {
         // GLOBAL 是内核内置组，不在底里，全局模式下只能靠它选出口；成员不合法时内核回 400
         if group_name == GLOBAL_GROUP {
             let ep = self
-                .app
-                .state::<Arc<CoreManager>>()
+                .ctx
+                .core()
                 .endpoint()
                 .await
                 .ok_or_else(|| AppError::Core("内核未运行，无法切换".into()))?;
@@ -633,8 +634,8 @@ impl CompilerManager {
             ));
         }
         let ep = self
-            .app
-            .state::<Arc<CoreManager>>()
+            .ctx
+            .core()
             .endpoint()
             .await
             .ok_or_else(|| AppError::Core("内核未运行，无法切换".into()))?;

@@ -5,11 +5,11 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::State;
 
-use crate::AppState;
 use crate::compiler::{
     self, CompileStatus, CompilerManager, CompilerSettings, QuickRuleInput, Routing, Rule,
     RuleInput, SmartGroup, SmartGroupInput,
 };
+use crate::context::Core;
 use crate::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use crate::db;
 use crate::engine::{EngineManager, SmartGroupStatus, SwitchEvent};
@@ -53,17 +53,13 @@ pub async fn list_network_interfaces() -> AppResult<NetworkInterfacesView> {
 }
 
 #[tauri::command]
-pub fn get_app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| AppError::Internal("数据库连接锁已损坏".into()))?;
+pub fn get_app_info(core: State<'_, Arc<Core>>) -> AppResult<AppInfo> {
     Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION"),
-        data_dir: state.data_dir.display().to_string(),
-        db_path: state.db_path.display().to_string(),
+        data_dir: core.data_dir.display().to_string(),
+        db_path: core.db_path.display().to_string(),
         // 读库里的真实值而不是常量，界面上看到的就是迁移后的实际结果
-        schema_version: db::schema_version(&conn)?,
+        schema_version: core.with_db(db::schema_version)?,
     })
 }
 

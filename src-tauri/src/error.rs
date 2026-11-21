@@ -9,9 +9,6 @@ pub enum AppError {
     #[error("文件读写失败：{0}")]
     Io(#[from] std::io::Error),
 
-    #[error("窗口或托盘操作失败：{0}")]
-    Tauri(#[from] tauri::Error),
-
     #[error("数据库版本 v{found} 高于本程序支持的 v{supported}，请升级 FluxGate 后再打开")]
     SchemaTooNew { found: u32, supported: u32 },
 

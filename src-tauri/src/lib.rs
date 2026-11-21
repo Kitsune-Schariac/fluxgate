@@ -6,8 +6,11 @@
 
 mod commands;
 mod compiler;
+// 对外公开：set_sink / clear_sink 是给 Android 的（界面晚于核心出现），桌面不调用。搬进 fluxgate-core 后即为其公开接口
+pub mod context;
 mod core;
 mod db;
+mod desktop;
 mod engine;
 mod error;
 mod logging;
@@ -15,34 +18,45 @@ mod stats;
 mod subscription;
 mod win32;
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use rusqlite::Connection;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::MacosLauncher;
 
-use crate::compiler::CompilerManager;
-use crate::core::{CoreManager, Mode, SettingsPatch, TrayItems};
+use crate::context::{Core, EventSink};
+use crate::core::{CoreManager, CoreStatus, CoreView, Mode, SettingsPatch};
+use crate::desktop::DesktopPlatform;
 use crate::engine::EngineManager;
-use crate::error::{AppError, AppResult};
+use crate::error::AppError;
 use crate::stats::StatsManager;
-use crate::subscription::SubscriptionManager;
 
 /// 与 tauri.conf.json 里窗口配置的 label 保持一致。
 const MAIN_WINDOW: &str = "main";
 /// 开机自启时附带的参数：带这个参数启动就只进托盘，不弹窗口。
 const AUTOSTART_ARG: &str = "--autostart";
 
-pub struct AppState {
-    pub data_dir: PathBuf,
-    pub db_path: PathBuf,
-    pub db: Mutex<Connection>,
+/// 核心的事件转成 Tauri 事件。窗口关着时没有接收方，emit 只是空转。
+struct TauriSink(AppHandle);
+
+impl EventSink for TauriSink {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        let _ = self.0.emit(event, payload);
+    }
 }
 
+struct TrayItems {
+    tun: CheckMenuItem<Wry>,
+    modes: Vec<(Mode, CheckMenuItem<Wry>)>,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 运行时归核心所有（Android 上服务可能在没有 Tauri 时被拉起），Tauri、插件、命令都跑在它上面。
+    // 必须在 Builder 之前调用，而且只能调一次，第二次会 panic
+    tauri::async_runtime::set(context::runtime().handle().clone());
+
     let app = tauri::Builder::default()
         // single-instance 必须第一个注册：第二个实例在这里被拦下并退出，后续插件不会再初始化
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -59,35 +73,20 @@ pub fn run() {
             app.manage(log_guard);
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "FluxGate 启动");
 
-            let state = init_state(data_dir).inspect_err(|e| {
-                tracing::error!(error = %e, "初始化失败");
-            })?;
-            app.manage(state);
-
-            // 编译器要先于内核注册：内核首次轮询拉起内核时就要向它要编译结果
-            let compiler = CompilerManager::new(app.handle().clone());
-            app.manage(Arc::clone(&compiler));
-            compiler.spawn();
-
-            let core = CoreManager::new(app.handle().clone());
-            app.manage(Arc::clone(&core));
-            build_tray(app.handle(), &core)?;
-            core.spawn();
-
-            // 引擎的调度任务要用到编译器和内核管理器，所以放在两者之后
-            let engine = EngineManager::new(app.handle().clone())?;
-            app.manage(Arc::clone(&engine));
-            engine.spawn();
-
-            // 统计采集要向内核管理器要 endpoint，放在它之后；用自己的数据库连接，所以要在 AppState 之后（库已迁移）
-            let db_path = app.state::<AppState>().db_path.clone();
-            let stats = StatsManager::new(app.handle().clone(), &db_path)?;
-            app.manage(Arc::clone(&stats));
-            stats.spawn();
-
-            let subscriptions = SubscriptionManager::new(app.handle().clone());
-            app.manage(Arc::clone(&subscriptions));
-            subscriptions.spawn();
+            // 启动顺序（编译器先于内核、引擎和统计在两者之后）由 Core::start 负责
+            let sink: Arc<dyn EventSink> = Arc::new(TauriSink(app.handle().clone()));
+            let core = Core::start(data_dir, Arc::new(DesktopPlatform::default()), Some(sink))
+                .inspect_err(|e| {
+                    tracing::error!(error = %e, "初始化失败");
+                })?;
+            // 命令按类型从 managed state 取：各 Manager 自己，再加上 Core（应用信息要读数据目录）
+            app.manage(Arc::clone(core.compiler()));
+            app.manage(Arc::clone(core.core()));
+            app.manage(Arc::clone(core.engine()));
+            app.manage(Arc::clone(core.stats()));
+            app.manage(Arc::clone(core.subscriptions()));
+            build_tray(app.handle(), core.core())?;
+            app.manage(core);
 
             let launched_by_autostart = std::env::args().any(|arg| arg == AUTOSTART_ARG);
             if !launched_by_autostart {
@@ -171,20 +170,9 @@ pub fn run() {
     });
 }
 
-fn init_state(data_dir: PathBuf) -> AppResult<AppState> {
-    let db_path = data_dir.join("fluxgate.db");
-    let conn = db::open(&db_path)?;
-    tracing::info!(path = %db_path.display(), version = db::SCHEMA_VERSION, "数据库就绪");
-    Ok(AppState {
-        data_dir,
-        db_path,
-        db: Mutex::new(conn),
-    })
-}
-
-fn build_tray(app: &AppHandle, core: &Arc<CoreManager>) -> AppResult<()> {
+fn build_tray(app: &AppHandle, core: &Arc<CoreManager>) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "open", "打开主界面", true, None::<&str>)?;
-    // 勾选状态的真实来源是内核设置，这里的初始值只是占位，CoreManager 首次推送状态时会刷新
+    // 勾选状态的真实来源是内核设置，这里的初始值只是占位，下面的刷新任务一起来就会按真实状态改掉
     let tun = CheckMenuItem::with_id(app, "tun", "TUN 模式", false, false, None::<&str>)?;
     let modes = [Mode::Rule, Mode::Global, Mode::Direct]
         .into_iter()
@@ -217,7 +205,6 @@ fn build_tray(app: &AppHandle, core: &Arc<CoreManager>) -> AppResult<()> {
             &quit,
         ],
     )?;
-    core.set_tray(TrayItems { tun, modes });
     let icon = app
         .default_window_icon()
         .cloned()
@@ -262,7 +249,42 @@ fn build_tray(app: &AppHandle, core: &Arc<CoreManager>) -> AppResult<()> {
             }
         })
         .build(app)?;
+
+    // 托盘建好之后再开始刷新（tooltip 要按 id 找到托盘）。订阅那一刻的值算已读，所以先刷一次；
+    // 之后内核状态每次变化、以及托盘操作失败后的强制刷新（publish(true)）都会通知到这里
+    let items = TrayItems { tun, modes };
+    let mut rx = core.subscribe_status();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let status = rx.borrow_and_update().clone();
+            refresh_tray(&handle, &items, &status);
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
+    });
     Ok(())
+}
+
+fn refresh_tray(app: &AppHandle, items: &TrayItems, status: &CoreStatus) {
+    let _ = items.tun.set_checked(status.settings.tun);
+    let _ = items.tun.set_enabled(status.tun_available);
+    for (mode, item) in &items.modes {
+        let _ = item.set_checked(*mode == status.settings.mode);
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        let state = match &status.core {
+            CoreView::Running { .. } => "运行中",
+            CoreView::Restarting { .. } => "重启中",
+            CoreView::Faulted { .. } => "内核故障",
+            CoreView::Stopped => "未运行",
+        };
+        let _ = tray.set_tooltip(Some(format!(
+            "FluxGate · {} · {state}",
+            status.settings.mode.label()
+        )));
+    }
 }
 
 fn mode_menu_id(mode: Mode) -> &'static str {
