@@ -11,12 +11,12 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use svc_proto::{CoreState, PROTOCOL_VERSION, Request, Response, ServiceMode};
 
-use crate::context::{Core, Platform, SysProxyOp};
-use crate::core::Backend;
-use crate::core::api::Endpoint;
-use crate::db;
-use crate::error::{AppError, AppResult};
 use crate::win32::ProxySnapshot;
+use fluxgate_core::core::Backend;
+use fluxgate_core::core::api::Endpoint;
+use fluxgate_core::db;
+use fluxgate_core::error::{AppError, AppResult};
+use fluxgate_core::{Core, Platform, SysProxyOp};
 
 const QUICK: Duration = Duration::from_secs(5);
 /// apply_config 会触发内核热重载（加载 geo 规则约 100ms），留足余量

@@ -19,10 +19,10 @@ pub use store::{Dimension, Granularity, TrafficPoint, TrafficTop};
 
 use collect::Collector;
 
-use crate::context::{Core, runtime};
 use crate::core::api;
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::{Core, runtime};
 
 const FLUSH_EVERY: Duration = Duration::from_secs(60);
 const PURGE_EVERY_SECS: i64 = 86_400;

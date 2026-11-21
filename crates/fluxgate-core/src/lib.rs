@@ -1,7 +1,18 @@
-//! 核心上下文：替代 `AppHandle`，让订阅、编译、引擎、统计不依赖 Tauri（fg-core-extract design §3、§4）。
+//! FluxGate 与平台无关的核心：订阅、编排编译、探测切换、流量统计、SQLite（fg-core-extract）。
 //!
-//! Android 上 VpnService 可能在没有 Tauri 的情况下被系统直接拉起，核心必须能自己启动；
-//! 界面只是一个随时出现或消失的视图，所以事件出口（`EventSink`）可以晚挂、早摘。
+//! 桌面（Tauri 壳）和 Android 共用这一份，两端编出来的 mihomo 配置必须一致。
+//! 本 crate 不依赖 tauri、windows-sys；和平台相关的只有 `Platform`（内核托管方）与 `EventSink`（推给界面的事件）。
+//!
+//! 这里的 `Core` 替代原来的 `AppHandle`：Android 上 VpnService 可能在没有 Tauri 的情况下被系统直接拉起，
+//! 核心必须能自己启动；界面只是一个随时出现或消失的视图，所以事件出口可以晚挂、早摘。
+
+pub mod compiler;
+pub mod core;
+pub mod db;
+pub mod engine;
+pub mod error;
+pub mod stats;
+pub mod subscription;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -14,14 +25,13 @@ use svc_proto::CoreState;
 use crate::compiler::CompilerManager;
 use crate::core::api::Endpoint;
 use crate::core::{Backend, CoreManager};
-use crate::db;
 use crate::engine::EngineManager;
 use crate::error::{AppError, AppResult};
 use crate::stats::StatsManager;
 use crate::subscription::SubscriptionManager;
 
 /// 核心和 Tauri 共用的异步运行时。归核心所有：Android 上服务被系统直接拉起时没有 Tauri，也要有地方跑任务。
-/// 桌面壳在 `tauri::Builder` 之前把它的 handle 交给 `tauri::async_runtime::set`。
+/// 桌面壳在构建 Tauri 应用之前，把它的 handle 交给 Tauri 的 `async_runtime::set`。
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {

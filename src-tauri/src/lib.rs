@@ -3,34 +3,28 @@
 //! 进程模型（父任务 design.md §1）：主逻辑全部在 Rust 后端，托盘常驻；
 //! WebView 窗口只在打开时存在，关窗即销毁以释放 WebView2 进程，进程本身继续运行，
 //! 只有托盘菜单的「退出」才真正退出。
+//!
+//! 订阅、编译、引擎、统计等核心逻辑在 `fluxgate-core`（与 Android 共用）；这里只剩 Tauri 命令、托盘、
+//! 窗口和桌面专属的内核托管（`desktop.rs`）。
 
 mod commands;
-mod compiler;
-// 对外公开：set_sink / clear_sink 是给 Android 的（界面晚于核心出现），桌面不调用。搬进 fluxgate-core 后即为其公开接口
-pub mod context;
-mod core;
-mod db;
 mod desktop;
-mod engine;
-mod error;
 mod logging;
-mod stats;
-mod subscription;
 mod win32;
 
 use std::sync::Arc;
 
+use fluxgate_core::core::{CoreManager, CoreStatus, CoreView, Mode, SettingsPatch};
+use fluxgate_core::engine::EngineManager;
+use fluxgate_core::error::AppError;
+use fluxgate_core::stats::StatsManager;
+use fluxgate_core::{Core, EventSink};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::MacosLauncher;
 
-use crate::context::{Core, EventSink};
-use crate::core::{CoreManager, CoreStatus, CoreView, Mode, SettingsPatch};
 use crate::desktop::DesktopPlatform;
-use crate::engine::EngineManager;
-use crate::error::AppError;
-use crate::stats::StatsManager;
 
 /// 与 tauri.conf.json 里窗口配置的 label 保持一致。
 const MAIN_WINDOW: &str = "main";
@@ -55,7 +49,7 @@ struct TrayItems {
 pub fn run() {
     // 运行时归核心所有（Android 上服务可能在没有 Tauri 时被拉起），Tauri、插件、命令都跑在它上面。
     // 必须在 Builder 之前调用，而且只能调一次，第二次会 panic
-    tauri::async_runtime::set(context::runtime().handle().clone());
+    tauri::async_runtime::set(fluxgate_core::runtime().handle().clone());
 
     let app = tauri::Builder::default()
         // single-instance 必须第一个注册：第二个实例在这里被拦下并退出，后续插件不会再初始化
@@ -298,7 +292,7 @@ fn mode_menu_id(mode: Mode) -> &'static str {
 /// 托盘发起的设置修改。失败时强制刷新托盘，把被原生控件自动翻转的勾选状态拉回来。
 fn tray_update(
     app: &AppHandle,
-    make: impl FnOnce(&core::CoreSettings) -> SettingsPatch + Send + 'static,
+    make: impl FnOnce(&fluxgate_core::core::CoreSettings) -> SettingsPatch + Send + 'static,
 ) {
     let core = Arc::clone(&app.state::<Arc<CoreManager>>());
     tauri::async_runtime::spawn(async move {

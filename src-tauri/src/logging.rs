@@ -7,7 +7,7 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use crate::error::{AppError, AppResult};
+use fluxgate_core::error::{AppError, AppResult};
 
 /// 初始化日志：按天滚动写入 `<log_dir>/fluxgate.log.YYYY-MM-DD`，保留 7 天；debug 构建额外输出到控制台。
 ///

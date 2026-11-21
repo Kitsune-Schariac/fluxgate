@@ -5,17 +5,17 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::State;
 
-use crate::compiler::{
+use fluxgate_core::Core;
+use fluxgate_core::compiler::{
     self, CompileStatus, CompilerManager, CompilerSettings, QuickRuleInput, Routing, Rule,
     RuleInput, SmartGroup, SmartGroupInput,
 };
-use crate::context::Core;
-use crate::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
-use crate::db;
-use crate::engine::{EngineManager, SmartGroupStatus, SwitchEvent};
-use crate::error::{AppError, AppResult};
-use crate::stats::{Dimension, Granularity, StatsManager, TrafficPoint, TrafficTop};
-use crate::subscription::{
+use fluxgate_core::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
+use fluxgate_core::db;
+use fluxgate_core::engine::{EngineManager, SmartGroupStatus, SwitchEvent};
+use fluxgate_core::error::{AppError, AppResult};
+use fluxgate_core::stats::{Dimension, Granularity, StatsManager, TrafficPoint, TrafficTop};
+use fluxgate_core::subscription::{
     LocalInput, NodeView, RemoteInput, SubscriptionManager, SubscriptionPatch, SubscriptionView,
 };
 
@@ -270,7 +270,7 @@ pub async fn test_delays(
 #[tauri::command]
 pub async fn get_global_group(
     compiler: State<'_, Arc<CompilerManager>>,
-) -> AppResult<Option<crate::core::api::GroupMembers>> {
+) -> AppResult<Option<fluxgate_core::core::api::GroupMembers>> {
     compiler.global_group().await
 }
 
@@ -316,7 +316,7 @@ pub async fn close_connection(core: State<'_, Arc<CoreManager>>, id: String) -> 
         .endpoint()
         .await
         .ok_or_else(|| AppError::Core("内核未运行".into()))?;
-    crate::core::api::close_connection(&ep, &id)
+    fluxgate_core::core::api::close_connection(&ep, &id)
         .await
         .map_err(AppError::Core)
 }
@@ -327,7 +327,7 @@ pub async fn close_all_connections(core: State<'_, Arc<CoreManager>>) -> AppResu
         .endpoint()
         .await
         .ok_or_else(|| AppError::Core("内核未运行".into()))?;
-    crate::core::api::close_all_connections(&ep)
+    fluxgate_core::core::api::close_all_connections(&ep)
         .await
         .map_err(AppError::Core)
 }

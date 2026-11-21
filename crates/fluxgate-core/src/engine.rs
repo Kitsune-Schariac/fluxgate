@@ -24,9 +24,9 @@ use metrics::{Metrics, Ring, Sample, WINDOW_SECS};
 use store::{NewEvent, PendingSample};
 
 use crate::compiler::SmartPlan;
-use crate::context::{Core, runtime};
 use crate::core::api;
 use crate::error::{AppError, AppResult};
+use crate::{Core, runtime};
 
 const MAX_CONCURRENT_PROBES: usize = 8;
 const TICK: Duration = Duration::from_secs(1);

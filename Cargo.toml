@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["src-tauri", "service", "crates/svc-proto"]
+members = ["src-tauri", "service", "crates/svc-proto", "crates/fluxgate-core"]
 
 [workspace.package]
 version = "0.1.0"
@@ -26,6 +26,8 @@ getrandom = "0.4.3"
 # YAML 解析：服务净化配置、App 解析订阅都用它；带 Budget 防 billion laughs
 serde-saphyr = "2.1.1"
 windows-sys = "0.61.2"
+# 核心的 Platform trait 与桌面实现都用 BoxFuture
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 
 [workspace.lints.rust]
 # Win32 调用（命名管道调用方、Job 对象、ACL、WinINet）离不开 unsafe：只在 win32 模块里 #![allow]，

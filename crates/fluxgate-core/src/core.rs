@@ -21,8 +21,8 @@ pub use api::LogLevel;
 pub use config::{CoreSettings, Mode};
 
 use crate::compiler;
-use crate::context::{Core, SysProxyOp, runtime};
 use crate::db;
+use crate::{Core, SysProxyOp, runtime};
 
 const SETTINGS_KEY: &str = "core.settings";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);

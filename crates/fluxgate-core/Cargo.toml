@@ -1,0 +1,38 @@
+[package]
+name = "fluxgate-core"
+description = "FluxGate 与平台无关的核心：订阅、编排编译、探测切换、流量统计、SQLite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+svc-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde-saphyr.workspace = true
+futures-util.workspace = true
+base64 = "0.22.1"
+percent-encoding = "2.3.2"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
+# 智能组打分表达式（父任务 research：选 Rhai 是因为第二版开放完整脚本时同一引擎换 compile 即可）
+# sync：切换引擎在 tokio 任务里持有 Engine / AST，不开时它们内部是 Rc、不能跨任务
+rhai = { version = "1.27.0", features = ["sync"] }
+regex = "1.13.1"
+
+# 拉取订阅需要 https。Windows 用 native-tls（系统 schannel）而不是 rustls：reqwest 0.13 的 rustls 默认带 aws-lc-rs，
+# Windows 上编译要 cmake / NASM，体积也更大。Android 用哪种 TLS 由 fg-mobile-spike 的 V7 决定，结论出来之前不加
+[target.'cfg(windows)'.dependencies]
+reqwest = { workspace = true, features = ["native-tls"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+insta = "1.49.0"
+
+[lints]
+workspace = true
