@@ -13,7 +13,8 @@
     "lint": "eslint .",
     "typecheck": "tsc -b",
     "test": "vitest run",
-    "check": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && pnpm lint && pnpm typecheck && pnpm test"
+    "check": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && pnpm lint && pnpm typecheck && pnpm test",
+    "check:android": "node scripts/check-android.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",
