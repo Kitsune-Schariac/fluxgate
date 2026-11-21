@@ -2,6 +2,13 @@
 //!
 //! 这是 App 与服务唯一共享的 crate（父任务 design.md §3）。同一个 fluxgate-svc 可执行文件有两种运行方式：
 //! 作为 Windows 服务（SYSTEM，系统管道）或由 App 以用户权限拉起的降级模式（用户管道），协议完全相同。
+//!
+//! 另外收纳两个纯函数模块：配置净化 `sanitize` 与退避策略 `backoff`。它们原本只在服务里用，
+//! Android 上没有服务、由 App 直接监管内核，也要执行同一套规则（fg-mobile-android design §4）。
+//! 放在这里而不是核心 crate，是为了让 SYSTEM 服务继续只依赖这一个小 crate，不把数据库、HTTP、脚本引擎带进去。
+
+pub mod backoff;
+pub mod sanitize;
 
 use serde::{Deserialize, Serialize};
 

@@ -6,12 +6,12 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use svc_proto::backoff::{Backoff, Decision};
+use svc_proto::sanitize::{Policy, sanitize};
 use svc_proto::{CoreState, ServiceMode};
 use tokio::sync::{Mutex, oneshot};
 
-use crate::backoff::{Backoff, Decision};
 use crate::layout::Layout;
-use crate::sanitize::{Policy, sanitize};
 use crate::win32::KillOnCloseJob;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -270,7 +270,7 @@ impl Core {
             Decision::GiveUp { failures } => {
                 let mut reason = format!(
                     "内核 {} 秒内连续退出 {failures} 次，已停止自动拉起",
-                    crate::backoff::WINDOW.as_secs()
+                    svc_proto::backoff::WINDOW.as_secs()
                 );
                 if !last_error.is_empty() {
                     reason.push('：');

@@ -6,12 +6,10 @@
 //! - `install` / `uninstall`：注册 / 删除服务，供 NSIS 安装钩子调用，需要管理员权限
 //! - `purge-data <目录>...`：卸载时删除数据目录（用户勾选「删除应用数据」时由 NSIS 调用），不穿透链接
 
-mod backoff;
 mod caller;
 mod core;
 mod layout;
 mod purge;
-mod sanitize;
 mod server;
 mod service;
 mod win32;

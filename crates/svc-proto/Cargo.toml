@@ -9,6 +9,9 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# sanitize（配置净化）解析 YAML、按变体匹配错误
+serde-saphyr.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true
