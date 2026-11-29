@@ -32,6 +32,21 @@ pub struct Fetched {
     pub suggested_name: String,
 }
 
+/// Android 的 TLS：ring + 编进程序的 Mozilla 根证书（fg-mobile-spike V7 方案②）。
+/// 不认系统和用户安装的 CA，用私有 CA 签发证书的自建订阅在 Android 上会被拒绝。
+#[cfg(target_os = "android")]
+fn android_tls_config() -> Result<rustls::ClientConfig, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("无法初始化 TLS：{e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(config)
+}
+
 /// 校验订阅 URL，返回主机名（用于日志和默认名称）。
 pub fn validate_url(url: &str) -> Result<String, String> {
     let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "订阅链接格式不正确".to_owned())?;
@@ -55,6 +70,9 @@ pub async fn fetch(
         .user_agent(user_agent)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TOTAL_TIMEOUT);
+    // Android 上的 reqwest 既没有加密实现也没有根证书（rustls-no-provider），https 要靠这份配好的 rustls
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_backend_preconfigured(android_tls_config()?);
     let builder = match proxy_port {
         Some(port) => builder.proxy(
             reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))

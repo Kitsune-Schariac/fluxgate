@@ -26,9 +26,16 @@ rhai = { version = "1.27.0", features = ["sync"] }
 regex = "1.13.1"
 
 # 拉取订阅需要 https。Windows 用 native-tls（系统 schannel）而不是 rustls：reqwest 0.13 的 rustls 默认带 aws-lc-rs，
-# Windows 上编译要 cmake / NASM，体积也更大。Android 用哪种 TLS 由 fg-mobile-spike 的 V7 决定，结论出来之前不加
+# Windows 上编译要 cmake / NASM，体积也更大
 [target.'cfg(windows)'.dependencies]
 reqwest = { workspace = true, features = ["native-tls"] }
+
+# Android 用不带加密实现的 rustls，自己配 ring + 编进程序的 Mozilla 根证书（fg-mobile-spike V7 方案②）：
+# 不需要 JNI 初始化和额外的 Kotlin 组件，体积比 aws-lc-rs + platform-verifier 少一半；代价是不认系统和用户安装的 CA
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1.0.12"
 
 [dev-dependencies]
 tempfile.workspace = true

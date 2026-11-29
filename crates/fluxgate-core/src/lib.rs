@@ -113,6 +113,11 @@ impl Core {
         platform: Arc<dyn Platform>,
         sink: Option<Arc<dyn EventSink>>,
     ) -> AppResult<Arc<Core>> {
+        // Android 上 reqwest 用的是不带加密实现的 rustls：进程里没装默认实现时，任何一个 Client 在 build 时都会 panic，
+        // 连只访问明文控制口的那个也一样（fg-mobile-spike V7 实测）。下面建 Manager 时就会建 Client，所以放在最前面；
+        // 已经装过时返回 Err，忽略即可
+        #[cfg(target_os = "android")]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let db_path = data_dir.join("fluxgate.db");
         let conn = db::open(&db_path)?;
         tracing::info!(path = %db_path.display(), version = db::SCHEMA_VERSION, "数据库就绪");
