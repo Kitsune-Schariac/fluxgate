@@ -35,6 +35,7 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
       providers: [],
       baseRules: [],
       overrideRules: [],
+      chains: [],
       settings: {
         mainSubscriptionId: null,
         ipv6: false,

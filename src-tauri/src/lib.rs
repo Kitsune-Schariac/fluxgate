@@ -125,6 +125,8 @@ pub fn run() {
             commands::create_smart_group,
             commands::update_smart_group,
             commands::delete_smart_group,
+            commands::set_node_front,
+            commands::clear_node_front,
             commands::update_compiler_settings,
             commands::validate_score,
             commands::get_group_selections,

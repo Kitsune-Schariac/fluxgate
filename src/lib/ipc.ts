@@ -357,6 +357,26 @@ export interface SmartGroupView extends SmartGroup {
   issue: string | null;
 }
 
+/** 一条链式代理（compiler/chain.rs 的 ChainView）。落地已不在订阅里时只有名称快照 */
+export interface ChainView {
+  nodeId: number;
+  nodeName: string;
+  /** 落地节点已不在订阅里：这行不下发任何东西，只列出来 */
+  nodeMissing: boolean;
+  /** 用户设置的前置；只有订阅自带前置时为 null */
+  target: Target | null;
+  /** 订阅自带的原始值（被用户覆盖时也给出来） */
+  subscriptionFront: string | null;
+  /** 实际下发的 dialer-proxy 目标；被拦截时为 null */
+  front: string | null;
+  /** 被拦截的原因 */
+  blocked: string | null;
+  /** 因为这条链被剔除成员的组 */
+  excludedFrom: string[];
+  /** 前置组里有 DIRECT：在组里选中它时落地会直连 */
+  directInFront: boolean;
+}
+
 export interface ProviderView {
   name: string;
   type: string;
@@ -375,11 +395,13 @@ export interface Routing {
   providers: ProviderView[];
   baseRules: string[];
   overrideRules: OverrideRule[];
+  /** 链式代理：用户设置的、订阅自带的、落地已不在订阅里的，都在这里 */
+  chains: ChainView[];
   settings: CompilerSettings;
 }
 
-/** provider 不再有本地表，问题只可能落在组、规则、设置或覆写上 */
-export type IssueKind = 'group' | 'rule' | 'settings' | 'override';
+/** provider 不再有本地表，问题只可能落在组、规则、设置、覆写或链式代理上 */
+export type IssueKind = 'group' | 'rule' | 'settings' | 'override' | 'chain';
 
 export interface Issue {
   location: { kind: IssueKind; id: number | null };
@@ -458,6 +480,16 @@ export function updateSmartGroup(id: number, input: SmartGroupInput): Promise<Sm
 /** 指向它的覆盖规则不会被删，之后显示「目标不存在」 */
 export function deleteSmartGroup(id: number): Promise<void> {
   return invoke('delete_smart_group', { id });
+}
+
+/** 给落地节点设前置。nodeName 是保存时的名称快照，节点换了 id 也能找回（compiler.rs 的 resolve_front） */
+export function setNodeFront(nodeId: number, nodeName: string, target: Target): Promise<void> {
+  return invoke('set_node_front', { nodeId, nodeName, target });
+}
+
+/** 清掉用户设置；节点有订阅自带的前置时会恢复成它 */
+export function clearNodeFront(nodeId: number): Promise<void> {
+  return invoke('clear_node_front', { nodeId });
 }
 
 export function updateCompilerSettings(settings: CompilerSettings): Promise<CompilerSettings> {

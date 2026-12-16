@@ -82,6 +82,7 @@ const routing: Routing = {
     'AND,((DOMAIN,a.com),(NETWORK,tcp)),代理',
   ],
   overrideRules,
+  chains: [],
   settings: {
     mainSubscriptionId: 1,
     ipv6: false,

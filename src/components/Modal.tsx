@@ -40,7 +40,8 @@ export function Modal({
       <h2 id={titleId} className="border-b border-line px-4 py-2.5 text-sm font-medium">
         {title}
       </h2>
-      <div className="px-4 py-3">{children}</div>
+      {/* 内容比窗口高时在弹窗内部滚，底部的提交按钮不会被挤到屏幕外 */}
+      <div className="max-h-[calc(100vh-8rem)] overflow-y-auto px-4 py-3">{children}</div>
     </dialog>
   );
 }

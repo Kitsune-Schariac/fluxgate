@@ -8,7 +8,7 @@ use tauri::State;
 use fluxgate_core::Core;
 use fluxgate_core::compiler::{
     self, CompileStatus, CompilerManager, CompilerSettings, QuickRuleInput, Routing, Rule,
-    RuleInput, SmartGroup, SmartGroupInput,
+    RuleInput, SmartGroup, SmartGroupInput, Target,
 };
 use fluxgate_core::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use fluxgate_core::db;
@@ -226,6 +226,23 @@ pub fn update_smart_group(
 #[tauri::command]
 pub fn delete_smart_group(compiler: State<'_, Arc<CompilerManager>>, id: i64) -> AppResult<()> {
     compiler.delete_smart_group(id)
+}
+
+/// 给落地节点设一个链式代理前置：节点、智能组或代理组（保持传入的名称快照）。
+#[tauri::command]
+pub fn set_node_front(
+    compiler: State<'_, Arc<CompilerManager>>,
+    node_id: i64,
+    node_name: String,
+    target: Target,
+) -> AppResult<()> {
+    compiler.set_node_front(node_id, &node_name, target)
+}
+
+/// 清掉用户设置的前置，节点有订阅自带的前置时会恢复成它。
+#[tauri::command]
+pub fn clear_node_front(compiler: State<'_, Arc<CompilerManager>>, node_id: i64) -> AppResult<()> {
+    compiler.clear_node_front(node_id)
 }
 
 #[tauri::command]

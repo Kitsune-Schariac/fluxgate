@@ -16,6 +16,7 @@ import { useId, useMemo, useState } from 'react';
 
 import { LatencyDot } from '../components/LatencyDot';
 import { DialogActions, Modal } from '../components/Modal';
+import { RegionBadge } from '../components/RegionBadge';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import type { DelaysController } from '../hooks/useDelays';
 import type { MainExitController } from '../hooks/useMainExit';
@@ -24,6 +25,7 @@ import { useToast } from '../hooks/useToast';
 import {
   deleteSmartGroup,
   errorMessage,
+  type ChainView,
   type CoreMode,
   type GroupMember,
   type GroupView,
@@ -35,6 +37,7 @@ import {
 import { compareByLatency } from '../lib/latency';
 import { BUTTON, INPUT } from '../lib/styles';
 import { regionName } from '../lib/subscription';
+import { ChainPanel } from './proxy/ChainPanel';
 import { SmartGroupDialog } from './proxy/SmartGroupDialog';
 import { SmartRuntimePanel } from './proxy/SmartRuntimePanel';
 
@@ -67,9 +70,10 @@ const MEMBER_KIND_TEXT: Record<GroupMember['kind'], string> = {
 };
 
 // 列表里的选中项。底的组按名字、智能组按 id：撞名的智能组和底里那个组同名，只按名字分不开。
-// 两个伪组：内核内置的 GLOBAL（只在全局模式下列出）和「全部节点」
+// 三个伪项：内核内置的 GLOBAL（只在全局模式下列出）、「全部节点」和链式代理面板
 const ALL_KEY = 'all';
 const GLOBAL_KEY = 'global';
+const CHAIN_KEY = 'chain';
 
 function groupKey(group: GroupView): string {
   return group.smartId === null ? `g:${group.name}` : smartKey(group.smartId);
@@ -91,13 +95,15 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
   const toast = useToast();
   // 按名字打开时还不知道它是底的组还是智能组，先记成 n:名字，读到 routing 后再对上
   const focusKey =
-    focus?.kind === 'group' && focus.id !== null
-      ? smartKey(focus.id)
-      : openGroup === 'GLOBAL'
-        ? GLOBAL_KEY
-        : openGroup !== null
-          ? `n:${openGroup}`
-          : null;
+    focus?.kind === 'chain'
+      ? CHAIN_KEY
+      : focus?.kind === 'group' && focus.id !== null
+        ? smartKey(focus.id)
+        : openGroup === 'GLOBAL'
+          ? GLOBAL_KEY
+          : openGroup !== null
+            ? `n:${openGroup}`
+            : null;
   const [selectedKey, setSelectedKey] = useState<string | null>(focusKey);
   const [seenFocus, setSeenFocus] = useState(focusKey);
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -117,6 +123,13 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
   const nodesByName = useMemo(() => {
     const map = new Map<string, Node>();
     if (state.status === 'ready') for (const n of state.nodes) map.set(n.name, n);
+    return map;
+  }, [state]);
+
+  // 成员行上的链标记：节点名 → 它的链
+  const chainsByName = useMemo(() => {
+    const map = new Map<string, ChainView>();
+    if (state.status === 'ready') for (const c of state.routing.chains) map.set(c.nodeName, c);
     return map;
   }, [state]);
 
@@ -285,6 +298,13 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
           <div className="mt-1 flex flex-col gap-0.5 border-t border-line pt-1">
             <ul aria-label="节点库">
               {listItem(ALL_KEY, '全部节点', `${String(nodes.length)} 个，来自启用的订阅`, null, null)}
+              {listItem(
+                CHAIN_KEY,
+                '链式代理',
+                routing.chains.length === 0 ? '未设置' : `${String(routing.chains.length)} 条链`,
+                null,
+                null,
+              )}
             </ul>
             <button
               type="button"
@@ -300,6 +320,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
         </section>
 
         <div className="flex min-w-0 flex-[999_1_22rem] flex-col gap-4">
+          {/* 选中智能组时先定义面板；链式面板下 selectedSmart 恒为 null，不影响 */}
           {selectedSmart !== null && (
             <SmartDefinition
               smart={selectedSmart}
@@ -311,8 +332,17 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
               }}
             />
           )}
-
-          {activeKey === null || (selected === null && activeKey !== ALL_KEY && activeKey !== GLOBAL_KEY) ? (
+          {activeKey === CHAIN_KEY ? (
+            <ChainPanel
+              chains={routing.chains}
+              nodes={nodes}
+              groups={routing.groups}
+              onChanged={reload}
+            />
+          ) : activeKey === null ||
+            (selected === null &&
+              activeKey !== ALL_KEY &&
+              activeKey !== GLOBAL_KEY) ? (
             selectedSmart === null && (
               <section className="rounded-xl bg-surface p-5 text-sm text-fg-muted shadow-sm">
                 从左侧选择一个代理组。
@@ -456,6 +486,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
                   selected?.dynamic ? '成员由内核展开，这里没有固定成员。' : '这个组没有成员。'
                 }
                 showSubscription={activeKey === ALL_KEY}
+                chains={chainsByName}
                 busy={busyMember !== null}
                 delays={delays}
                 onSelect={(member) => {
@@ -527,6 +558,7 @@ function MemberList({
   blockedReason,
   emptyText,
   showSubscription,
+  chains,
   busy,
   delays,
   onSelect,
@@ -540,6 +572,7 @@ function MemberList({
   blockedReason: string | null;
   emptyText: string;
   showSubscription: boolean;
+  chains: ReadonlyMap<string, ChainView>;
   busy: boolean;
   delays: DelaysController;
   onSelect: (member: string) => void;
@@ -562,6 +595,7 @@ function MemberList({
       <RegionBadge region={row.node?.region ?? null} />
       <span className={['truncate', isCurrent ? 'font-semibold' : ''].join(' ')}>
         {row.name}
+        <ChainMark chain={chains.get(row.name)} />
         {isCurrent && !selectable && <span className="ml-2 text-xs text-accent-text">当前</span>}
       </span>
       <span className="truncate font-mono text-xs text-fg-muted">
@@ -622,6 +656,27 @@ function MemberList({
   );
 }
 
+/** 成员行上的链标记：生效的写「经 XX」，被拦截的换警示色。原因放 title，不占行宽 */
+function ChainMark({ chain }: { chain: ChainView | undefined }) {
+  if (chain === undefined || chain.nodeMissing) return null;
+  if (chain.blocked !== null) {
+    return (
+      <span title={chain.blocked} className="ml-2 text-xs font-normal text-danger">
+        已拦截
+      </span>
+    );
+  }
+  if (chain.front === null) return null;
+  return (
+    <span
+      title={`流量先经「${chain.front}」再从这个节点出去`}
+      className="ml-2 inline-block max-w-32 truncate align-bottom text-xs font-normal text-fg-muted"
+    >
+      经 {chain.front}
+    </span>
+  );
+}
+
 function PinButton({ group, main }: { group: string; main: MainExitController }) {
   const pinned = main.pinned === group;
   return (
@@ -636,17 +691,6 @@ function PinButton({ group, main }: { group: string; main: MainExitController })
       {pinned ? <PinOff aria-hidden size={14} /> : <Pin aria-hidden size={14} />}
       {pinned ? '取消钉选' : '钉为主出口'}
     </button>
-  );
-}
-
-function RegionBadge({ region }: { region: string | null }) {
-  return (
-    <span
-      title={region === null ? undefined : regionName(region)}
-      className="inline-flex h-5 items-center justify-center rounded-md bg-surface-2 px-1 font-mono text-xs font-semibold text-fg-muted"
-    >
-      {region ?? '—'}
-    </span>
   );
 }
 

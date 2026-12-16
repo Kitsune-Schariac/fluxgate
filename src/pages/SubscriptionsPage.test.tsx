@@ -78,6 +78,7 @@ const routing: Routing = {
   providers: [],
   baseRules: [],
   overrideRules: [],
+  chains: [],
   settings: compilerSettings,
 };
 

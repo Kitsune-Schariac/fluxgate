@@ -78,6 +78,7 @@ const routing: Routing = {
   providers: [],
   baseRules: ['MATCH,节点选择'],
   overrideRules: [],
+  chains: [],
   settings: {
     mainSubscriptionId: 1,
     ipv6: false,
@@ -186,6 +187,35 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   testDelays: vi.fn(() => Promise.resolve()),
   onEngineGroupUpdated: vi.fn(() => Promise.resolve(() => undefined)),
 }));
+
+/** 两条链：一条生效、一条被拦截，用来验证成员列表里的行标记 */
+const withChains: Routing = {
+  ...routing,
+  chains: [
+    {
+      nodeId: 2,
+      nodeName: '新加坡 01',
+      nodeMissing: false,
+      target: { kind: 'node', id: 1, name: '日本 东京 01' },
+      subscriptionFront: null,
+      front: '日本 东京 01',
+      blocked: null,
+      excludedFrom: [],
+      directInFront: false,
+    },
+    {
+      nodeId: 1,
+      nodeName: '日本 东京 01',
+      nodeMissing: false,
+      target: { kind: 'group', name: '已经删掉的组' },
+      subscriptionFront: null,
+      front: null,
+      blocked: '前置代理组「已经删掉的组」不存在',
+      excludedFrom: [],
+      directInFront: false,
+    },
+  ],
+};
 
 describe('ProxyPage', () => {
   beforeEach(() => {
@@ -511,6 +541,22 @@ describe('ProxyPage', () => {
       expect(within(all).getAllByRole('listitem')).toHaveLength(2);
       expect(within(all).getAllByText('机场A')).toHaveLength(2);
       expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
+    });
+
+    it('marks chain members in the list and opens the chain panel', async () => {
+      const user = userEvent.setup();
+      vi.mocked(getRouting).mockResolvedValue(withChains);
+      render(<Harness />);
+
+      await user.click(await screen.findByRole('button', { name: /全部节点/ }));
+      const all = screen.getByRole('list', { name: '全部节点' });
+      expect(within(all).getByText('经 日本 东京 01')).toBeTruthy();
+      expect(within(all).getByText('已拦截')).toBeTruthy();
+
+      await user.click(screen.getByRole('button', { name: /链式代理/ }));
+      const panel = screen.getByRole('region', { name: '链式代理' });
+      expect(within(panel).getByText('2 条')).toBeTruthy();
+      expect(within(panel).getByText('新加坡 01')).toBeTruthy();
     });
 
     it('pins a select group as the main exit', async () => {
