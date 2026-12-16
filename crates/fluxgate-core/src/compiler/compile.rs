@@ -10,9 +10,10 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use super::chain::{self, ChainView};
 use super::model::{
-    self, CompilerSettings, DnsMode, Pool, RESERVED_NAMES, Rule, RuleType, Select, SmartGroup,
-    Target,
+    self, CompilerSettings, DnsMode, NodeFront, Pool, RESERVED_NAMES, Rule, RuleType, Select,
+    SmartGroup, Target,
 };
 use crate::core::CoreSettings;
 
@@ -20,7 +21,8 @@ use crate::core::CoreSettings;
 pub const TUN_DEVICE: &str = "FluxGate";
 
 /// 内核内置出站，可以出现在代理组的成员里。
-const BUILTIN_OUTBOUNDS: &[&str] = &["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"];
+pub(crate) const BUILTIN_OUTBOUNDS: &[&str] =
+    &["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"];
 
 /// 用了这些字段的组由内核动态展开成员：成员清理碰不到展开后的名字，引擎也不能接管。
 const DYNAMIC_KEYS: &[&str] = &[
@@ -112,6 +114,8 @@ pub struct Input<'a> {
     pub nodes: &'a [NodeRow],
     /// 用户自建的智能组，按 id 排序
     pub smart: &'a [SmartGroup],
+    /// 用户给落地节点设的链式代理前置
+    pub fronts: &'a [NodeFront],
     /// 自动模式下由系统探测出的最优在线出站网卡（仅在 TUN 开启且用户未手动指定时生效）
     pub detected_outbound_interface: Option<&'a str>,
 }
@@ -123,6 +127,8 @@ pub enum LocationKind {
     Rule,
     Settings,
     Override,
+    /// 链式代理：id 是落地节点 id
+    Chain,
 }
 
 /// 问题出在哪里，界面据此跳转并高亮。底里的组没有本地 id，组相关提示只能靠消息里的名字定位。
@@ -243,6 +249,8 @@ pub struct Prepared {
     /// 有效覆盖规则的行，按顺序排到底规则之前
     pub rule_lines: Vec<Value>,
     pub smart_groups: Vec<SmartPlan>,
+    /// 链式代理：用户设置的、订阅自带的、落地已不在订阅里的，都在这里
+    pub chains: Vec<ChainView>,
     pub warnings: Vec<Issue>,
 }
 
@@ -257,7 +265,7 @@ pub struct Compiled {
 }
 
 /// 组是不是靠内核动态展开成员。值为 false / null / 空数组时视为没开。
-fn is_dynamic(obj: &Map<String, Value>) -> bool {
+pub(crate) fn is_dynamic(obj: &Map<String, Value>) -> bool {
     DYNAMIC_KEYS.iter().any(|key| {
         obj.get(*key).is_some_and(|value| match value {
             Value::Null | Value::Bool(false) => false,
@@ -267,7 +275,7 @@ fn is_dynamic(obj: &Map<String, Value>) -> bool {
     })
 }
 
-fn name_of(group: &Value) -> Option<&str> {
+pub(crate) fn name_of(group: &Value) -> Option<&str> {
     group.get("name").and_then(Value::as_str)
 }
 
@@ -729,7 +737,7 @@ pub fn prepare(input: &Input<'_>) -> Prepared {
     }
     let node_names: HashSet<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
     let node_ids: HashMap<&str, i64> = nodes.iter().map(|n| (n.name.as_str(), n.id)).collect();
-    let proxies: Vec<Value> = nodes.iter().map(|n| Value::Object(n.raw.clone())).collect();
+    let mut proxies: Vec<Value> = nodes.iter().map(|n| Value::Object(n.raw.clone())).collect();
     let extra_nodes = input.nodes.iter().any(|n| !is_main(n));
 
     let mut base = input.base.clone();
@@ -741,7 +749,22 @@ pub fn prepare(input: &Input<'_>) -> Prepared {
         &mut warnings,
     );
     // 必须在建视图和 group_names 之前：之后的视图、规则解析就不用为智能组写特例
-    let (smart_plans, smart) = add_smart_groups(&mut base.groups, input, &nodes, &mut warnings);
+    let (mut smart_plans, mut smart) =
+        add_smart_groups(&mut base.groups, input, &nodes, &mut warnings);
+    // 链式代理要在建视图和接管之前：剔除后的成员就是界面看到、引擎接管、下发得到的成员
+    let chains = chain::apply(
+        &chain::ChainContext {
+            main_subscription_id: input.main_subscription_id,
+            all_nodes: input.nodes,
+            nodes: &nodes,
+            fronts: input.fronts,
+        },
+        &mut proxies,
+        &mut base.groups,
+        &mut smart_plans,
+        &mut smart,
+        &mut warnings,
+    );
 
     // 接管要可变借 groups，所以这里存 owned 名字；组名不多，开销可以忽略
     let group_names: HashSet<String> = base
@@ -848,6 +871,7 @@ pub fn prepare(input: &Input<'_>) -> Prepared {
         rules,
         rule_lines,
         smart_groups,
+        chains,
         warnings,
     }
 }
@@ -1192,6 +1216,7 @@ mod tests {
         rules: Vec<Rule>,
         nodes: Vec<NodeRow>,
         smart: Vec<SmartGroup>,
+        fronts: Vec<NodeFront>,
         detected_outbound_interface: Option<String>,
     }
 
@@ -1209,6 +1234,7 @@ mod tests {
                 rules: Vec::new(),
                 nodes: nodes(),
                 smart: Vec::new(),
+                fronts: Vec::new(),
                 detected_outbound_interface: None,
             }
         }
@@ -1231,6 +1257,7 @@ mod tests {
                 rules: &self.rules,
                 nodes: &self.nodes,
                 smart: &self.smart,
+                fronts: &self.fronts,
                 detected_outbound_interface: self.detected_outbound_interface.as_deref(),
             }
         }

@@ -196,6 +196,17 @@ pub struct SmartGroup {
     pub input: SmartGroupInput,
 }
 
+/// 链式代理：用户给落地节点设的前置（本任务 design.md §2）。
+/// 落地按 id + 名称快照存，跟覆盖规则的节点目标一样，节点换了 id 还能按名称找回；
+/// 目标只能是节点、智能组或代理组（direct / reject 在保存时就被拒）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeFront {
+    pub node_id: i64,
+    pub node_name: String,
+    pub target: Target,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DnsMode {

@@ -189,6 +189,16 @@ const MIGRATIONS: &[&str] = &[
         FROM override_rules;
     DROP TABLE override_rules;
     ALTER TABLE override_rules_new RENAME TO override_rules;",
+    // v9：链式代理（fg-proxy-chain）。用户给落地节点设的前置，与订阅内容分开存：订阅更新会覆盖 nodes.raw。
+    // node_id 不加外键：节点被删后重新出现会换 id，要靠 node_name 快照找回（与 smart_group_nodes 一致）
+    "CREATE TABLE node_fronts (
+        node_id         INTEGER PRIMARY KEY,
+        node_name       TEXT    NOT NULL,
+        target_kind     TEXT    NOT NULL CHECK (target_kind IN ('group', 'node', 'smart')),
+        target_name     TEXT,
+        target_node_id  INTEGER,
+        target_smart_id INTEGER
+    ) STRICT;",
 ];
 
 /// 本程序认识的最新 schema 版本。

@@ -9,8 +9,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::compile::NodeRow;
 use super::model::{
-    CompilerSettings, Pool, PoolNode, Rule, RuleInput, RuleType, SmartGroup, SmartGroupInput,
-    Target,
+    CompilerSettings, NodeFront, Pool, PoolNode, Rule, RuleInput, RuleType, SmartGroup,
+    SmartGroupInput, Target,
 };
 use crate::db;
 use crate::error::{AppError, AppResult};
@@ -394,6 +394,80 @@ pub fn update_smart_group(tx: &Transaction<'_>, id: i64, input: &SmartGroupInput
 /// 指向它的覆盖规则不删：和其他目标一样，等编译期标记「目标不存在」。
 pub fn delete_smart_group(tx: &Transaction<'_>, id: i64) -> AppResult<()> {
     tx.execute("DELETE FROM smart_groups WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+// ---- 链式代理前置 ----
+
+/// 用户给落地节点设的全部前置，按节点 id 排序。
+pub fn node_fronts(conn: &Connection) -> AppResult<Vec<NodeFront>> {
+    let mut stmt = conn.prepare(
+        "SELECT node_id, node_name, target_kind, target_name, target_node_id, target_smart_id
+         FROM node_fronts ORDER BY node_id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (node_id, node_name, kind, name, target_node_id, target_smart_id) = row?;
+        out.push(NodeFront {
+            node_id,
+            node_name,
+            target: target_from_row(&kind, name, target_node_id, target_smart_id)?,
+        });
+    }
+    Ok(out)
+}
+
+/// 「这行设置会按名称快照兜底」的条件：落地 id 已不在启用的订阅里。与编译期 chain.rs 的找回规则一致，
+/// 保存和清除按它删掉会兜底落到同一个节点上的旧行，否则旧行会在清除后按名字把前置带回来。
+const FALLBACK_ROW: &str = "node_id NOT IN (
+    SELECT n.id FROM nodes n JOIN subscriptions s ON s.id = n.subscription_id WHERE s.enabled = 1
+)";
+
+/// 覆盖同一个落地的前置，订阅更新后名称快照也跟着刷新。
+pub fn set_node_front(tx: &Transaction<'_>, front: &NodeFront) -> AppResult<()> {
+    let (kind, name, target_node_id, target_smart_id) = target_columns(&front.target);
+    tx.execute(
+        &format!(
+            "DELETE FROM node_fronts WHERE node_id <> ?1 AND node_name = ?2 AND {FALLBACK_ROW}"
+        ),
+        params![front.node_id, front.node_name],
+    )?;
+    tx.execute(
+        "INSERT INTO node_fronts (node_id, node_name, target_kind, target_name, target_node_id, target_smart_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (node_id) DO UPDATE SET
+             node_name = excluded.node_name,
+             target_kind = excluded.target_kind,
+             target_name = excluded.target_name,
+             target_node_id = excluded.target_node_id,
+             target_smart_id = excluded.target_smart_id",
+        params![front.node_id, front.node_name, kind, name, target_node_id, target_smart_id],
+    )?;
+    Ok(())
+}
+
+/// 清掉用户设置；节点有订阅自带的前置时，下一次编译就会恢复到它。
+/// 界面给的是节点当前的 id，按名称快照兜底落到它身上的那行主键是旧 id，要一并删掉。
+/// 落地已不在库里时（视图给的就是那行的主键）子查询为 NULL，只按 id 删
+pub fn delete_node_front(tx: &Transaction<'_>, node_id: i64) -> AppResult<()> {
+    tx.execute(
+        &format!(
+            "DELETE FROM node_fronts
+             WHERE node_id = ?1
+                OR (node_name = (SELECT name FROM nodes WHERE id = ?1) AND {FALLBACK_ROW})"
+        ),
+        [node_id],
+    )?;
     Ok(())
 }
 
@@ -823,6 +897,145 @@ mod tests {
             .expect("count");
         assert_eq!(left, 0, "手选节点随智能组级联删除");
         assert_eq!(rules(&c).expect("rules").len(), 1);
+    }
+
+    #[test]
+    fn node_fronts_round_trip_upsert_and_delete() {
+        let c = conn();
+        let targets = [
+            Target::Group {
+                name: "节点选择".into(),
+            },
+            Target::Node {
+                id: 7,
+                name: "香港 01".into(),
+            },
+            Target::Smart {
+                id: 3,
+                name: "美国稳定".into(),
+            },
+        ];
+        for (index, target) in targets.into_iter().enumerate() {
+            let node_id = index as i64 + 1;
+            with_tx(&c, |tx| {
+                set_node_front(
+                    tx,
+                    &NodeFront {
+                        node_id,
+                        node_name: format!("落地 {node_id}"),
+                        target: target.clone(),
+                    },
+                )
+            })
+            .expect("set");
+            let list = node_fronts(&c).expect("list");
+            let saved = list.iter().find(|f| f.node_id == node_id).expect("saved");
+            assert_eq!(saved.target, target);
+        }
+
+        // 同一个落地再设一次是覆盖，不是插入第二行
+        with_tx(&c, |tx| {
+            set_node_front(
+                tx,
+                &NodeFront {
+                    node_id: 1,
+                    node_name: "落地改名了".into(),
+                    target: Target::Group {
+                        name: "自动选择".into(),
+                    },
+                },
+            )
+        })
+        .expect("upsert");
+        let list = node_fronts(&c).expect("list");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].node_name, "落地改名了");
+        assert_eq!(
+            list[0].target,
+            Target::Group {
+                name: "自动选择".into()
+            }
+        );
+
+        with_tx(&c, |tx| delete_node_front(tx, 2)).expect("delete");
+        let list = node_fronts(&c).expect("list");
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|f| f.node_id != 2));
+        // 删不存在的行不报错（重复清除）
+        with_tx(&c, |tx| delete_node_front(tx, 99)).expect("delete missing");
+    }
+
+    #[test]
+    fn node_fronts_fallen_back_by_name_are_cleared_and_replaced() {
+        let c = conn();
+        // 节点 L 现在的 id 是 2；库里那行前置是它换 id 之前（99）存的，编译期按名称快照落到它身上。
+        // 节点 5 改名前也叫 L，它那行按 id 生效，不能被误删
+        c.execute_batch(
+            "INSERT INTO subscriptions (id, name, kind, user_agent, interval_min, enabled) VALUES
+                 (1, 'a', 'local', 'x', 0, 1);
+             INSERT INTO nodes (id, subscription_id, origin_name, origin_seq, position, name, type, server, port, region, raw) VALUES
+                 (1, 1, 'F', 1, 0, 'F', 'ss', 'h', 1, NULL, '{\"name\":\"F\"}'),
+                 (2, 1, 'L', 1, 1, 'L', 'ss', 'h', 1, NULL, '{\"name\":\"L\"}'),
+                 (5, 1, 'L', 2, 2, 'L #2', 'ss', 'h', 1, NULL, '{\"name\":\"L #2\"}');",
+        )
+        .expect("seed");
+        let front = |node_id: i64, node_name: &str| NodeFront {
+            node_id,
+            node_name: node_name.into(),
+            target: Target::Node {
+                id: 1,
+                name: "F".into(),
+            },
+        };
+        // 直接写库造出旧状态：两行的名称快照都是 L，set_node_front 会把它们当成残留清掉
+        let seed = |c: &Connection| {
+            c.execute_batch(
+                "DELETE FROM node_fronts;
+                 INSERT INTO node_fronts (node_id, node_name, target_kind, target_name, target_node_id) VALUES
+                     (99, 'L', 'node', 'F', 1),
+                     (5, 'L', 'node', 'F', 1);",
+            )
+            .expect("seed fronts");
+        };
+        let ids = |c: &Connection| -> Vec<i64> {
+            node_fronts(c)
+                .expect("list")
+                .iter()
+                .map(|f| f.node_id)
+                .collect()
+        };
+
+        // 界面按当前 id 2 清除：按名称兜底的旧行 99 一起删掉，节点 5 的行留着
+        seed(&c);
+        with_tx(&c, |tx| delete_node_front(tx, 2)).expect("clear");
+        assert_eq!(ids(&c), [5]);
+
+        // 按当前 id 重新保存：旧行 99 被替换掉，不会在之后清除时按名字复活
+        seed(&c);
+        with_tx(&c, |tx| set_node_front(tx, &front(2, "L"))).expect("set");
+        assert_eq!(ids(&c), [2, 5]);
+        with_tx(&c, |tx| delete_node_front(tx, 2)).expect("clear");
+        assert_eq!(ids(&c), [5]);
+    }
+
+    #[test]
+    fn node_fronts_reject_direct_and_unknown_kind() {
+        let c = conn();
+        // CHECK 约束拦住 direct / reject：内置出站不能当前置目标；未知种类同样拦在写入时
+        let insert = |kind: &str| {
+            c.execute(
+                "INSERT INTO node_fronts (node_id, node_name, target_kind) VALUES (1, 'L', ?1)",
+                [kind],
+            )
+        };
+        assert!(insert("direct").is_err());
+        assert!(insert("reject").is_err());
+        assert!(insert("nodes").is_err());
+        // 万一将来放宽约束让未知种类落到库里，读的时候报内部错误，不 panic、不静默丢掉
+        assert!(matches!(
+            target_from_row("nodes", None, None, None),
+            Err(AppError::Internal(message)) if message.contains("nodes")
+        ));
     }
 
     #[test]

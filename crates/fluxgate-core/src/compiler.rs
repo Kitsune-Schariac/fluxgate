@@ -5,6 +5,7 @@
 //! → 读库、锁外选底编译 → 成功才下发给服务 → 结果记进 `CompileStatus` 并推 `compile-status`。
 //! 订阅更新完成、内核设置变更也走同一条路：`CoreManager::push_config` 统一向这里要编译结果。
 
+mod chain;
 mod compile;
 mod model;
 mod preset;
@@ -16,15 +17,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
+pub use chain::ChainView;
 pub use compile::{
     Compiled, GroupView, Issue, LocationKind, ProviderView, SmartGroupView, SmartPlan, TUN_DEVICE,
     fallback,
 };
 pub use model::{
-    CompilerSettings, Rule, RuleInput, RuleType, Select, SmartGroup, SmartGroupInput, Target,
+    CompilerSettings, NodeFront, Rule, RuleInput, RuleType, Select, SmartGroup, SmartGroupInput,
+    Target,
 };
 
 use crate::core::{CoreSettings, api};
@@ -113,6 +117,8 @@ pub struct Routing {
     /// 底规则的原文，按原顺序
     pub base_rules: Vec<String>,
     pub override_rules: Vec<OverrideRuleView>,
+    /// 链式代理：用户设置的、订阅自带的、落地已不在订阅里的，都在这里
+    pub chains: Vec<ChainView>,
     pub settings: CompilerSettings,
 }
 
@@ -132,6 +138,7 @@ struct Inputs {
     rules: Vec<Rule>,
     nodes: Vec<compile::NodeRow>,
     smart: Vec<SmartGroup>,
+    fronts: Vec<NodeFront>,
     main: Option<MainSubscription>,
 }
 
@@ -203,6 +210,7 @@ impl CompilerManager {
                 rules: store::rules(conn)?,
                 nodes: store::nodes(conn)?,
                 smart: store::smart_groups(conn)?,
+                fronts: store::node_fronts(conn)?,
                 settings,
                 main,
             })
@@ -261,6 +269,7 @@ impl CompilerManager {
             rules: &inputs.rules,
             nodes: &inputs.nodes,
             smart: &inputs.smart,
+            fronts: &inputs.fronts,
             detected_outbound_interface,
         }))
     }
@@ -298,6 +307,7 @@ impl CompilerManager {
                         invalid: None,
                     })
                     .collect(),
+                chains: Vec::new(),
                 settings: inputs.settings,
             });
         };
@@ -322,6 +332,7 @@ impl CompilerManager {
             rules: &inputs.rules,
             nodes: &inputs.nodes,
             smart: &inputs.smart,
+            fronts: &inputs.fronts,
             detected_outbound_interface: None,
         });
         Ok(Routing {
@@ -344,6 +355,7 @@ impl CompilerManager {
                     invalid: r.invalid,
                 })
                 .collect(),
+            chains: prepared.chains,
             settings: inputs.settings,
         })
     }
@@ -509,6 +521,26 @@ impl CompilerManager {
         Ok(())
     }
 
+    // ---- 链式代理 ----
+
+    /// 给落地节点设一个前置（本任务 design.md §4）。成环不在保存时拦：组成员会随机场更新变化，
+    /// 编译期按整张图处理（D5、D7）。这里只拒绝改不回来的输入：目标种类、指向自己、落地不存在。
+    pub fn set_node_front(&self, node_id: i64, node_name: &str, target: Target) -> AppResult<()> {
+        let front = self
+            .ctx
+            .with_db(|conn| resolve_front(conn, node_id, node_name, target))?;
+        self.mutate(|tx| store::set_node_front(tx, &front))?;
+        tracing::info!(node_id, "链式代理前置已设置");
+        Ok(())
+    }
+
+    /// 清掉用户设置。节点有订阅自带的前置时，下一次编译恢复成它（D4）。
+    pub fn clear_node_front(&self, node_id: i64) -> AppResult<()> {
+        self.mutate(|tx| store::delete_node_front(tx, node_id))?;
+        tracing::info!(node_id, "链式代理前置已清除");
+        Ok(())
+    }
+
     // ---- 手动选择（内核运行时） ----
 
     pub async fn selections(&self) -> AppResult<std::collections::HashMap<String, String>> {
@@ -613,6 +645,7 @@ impl CompilerManager {
             rules: &inputs.rules,
             nodes: &inputs.nodes,
             smart: &inputs.smart,
+            fronts: &inputs.fronts,
             detected_outbound_interface: None,
         });
         let group = prepared
@@ -647,6 +680,40 @@ impl CompilerManager {
     }
 }
 
+/// 链式代理写库前的校验：目标种类、落地点、是否指向自己。
+/// 落地点先按 id 找，再按名称快照找（节点被删后重新出现会换 id），写回库里真实的名称。
+fn resolve_front(
+    conn: &rusqlite::Connection,
+    node_id: i64,
+    node_name: &str,
+    target: Target,
+) -> AppResult<NodeFront> {
+    match &target {
+        Target::Node { .. } | Target::Smart { .. } | Target::Group { .. } => {}
+        Target::Direct | Target::Reject => {
+            return Err(AppError::Compiler("前置只能是节点、智能组或代理组".into()));
+        }
+    }
+    let found = conn
+        .query_row(
+            "SELECT id, name FROM nodes WHERE id = ?1 OR name = ?2 ORDER BY id = ?1 DESC LIMIT 1",
+            rusqlite::params![node_id, node_name],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::Compiler("落地节点不存在，可能已被订阅更新删除".into()))?;
+    if let Target::Node { id, name } = &target
+        && (*id == found.0 || *name == found.1)
+    {
+        return Err(AppError::Compiler("前置不能是节点自己".into()));
+    }
+    Ok(NodeFront {
+        node_id: found.0,
+        node_name: found.1,
+        target,
+    })
+}
+
 /// 保存前校验打分表达式，给编辑框失焦时即时提示用。
 pub fn validate_score(expr: &str) -> AppResult<()> {
     score::validate(expr).map_err(AppError::Compiler)
@@ -657,4 +724,78 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+    use rusqlite::Connection;
+
+    fn conn() -> Connection {
+        let mut conn = Connection::open_in_memory().expect("memory db");
+        conn.pragma_update(None, "foreign_keys", "ON").expect("fk");
+        db::migrate(&mut conn).expect("migrate");
+        conn.execute_batch(
+            "INSERT INTO subscriptions (id, name, kind, user_agent, interval_min, enabled)
+                 VALUES (1, '本地', 'local', 'x', 0, 1);
+             INSERT INTO nodes (id, subscription_id, origin_name, origin_seq, position, name, type, server, port, raw) VALUES
+                 (7, 1, 'F', 1, 0, 'F', 'ss', 'h', 1, '{\"name\":\"F\"}'),
+                 (8, 1, 'L', 1, 1, 'L', 'ss', 'h', 1, '{\"name\":\"L\"}');",
+        )
+        .expect("seed");
+        conn
+    }
+
+    fn node_target(id: i64, name: &str) -> Target {
+        Target::Node {
+            id,
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn front_target_kind_is_checked_before_writing() {
+        let c = conn();
+        for target in [Target::Direct, Target::Reject] {
+            assert!(matches!(
+                resolve_front(&c, 8, "L", target),
+                Err(AppError::Compiler(message)) if message.contains("只能是节点、智能组或代理组")
+            ));
+        }
+    }
+
+    #[test]
+    fn front_cannot_point_at_the_landing_itself() {
+        let c = conn();
+        // 按 id 命中
+        assert!(matches!(
+            resolve_front(&c, 8, "L", node_target(8, "别的名字")),
+            Err(AppError::Compiler(message)) if message.contains("不能是节点自己")
+        ));
+        // 按名称快照命中
+        assert!(matches!(
+            resolve_front(&c, 8, "L", node_target(999, "L")),
+            Err(AppError::Compiler(message)) if message.contains("不能是节点自己")
+        ));
+    }
+
+    #[test]
+    fn missing_landing_is_a_readable_error() {
+        let c = conn();
+        assert!(matches!(
+            resolve_front(&c, 404, "已删的节点", node_target(7, "F")),
+            Err(AppError::Compiler(message)) if message.contains("落地节点不存在")
+        ));
+    }
+
+    #[test]
+    fn landing_is_found_by_name_snapshot_and_written_with_the_current_name() {
+        let c = conn();
+        // 节点换了 id：按名称快照找回，快照刷新成库里的当前名称
+        let front = resolve_front(&c, 999, "L", node_target(7, "F")).expect("front");
+        assert_eq!(front.node_id, 8);
+        assert_eq!(front.node_name, "L");
+        assert_eq!(front.target, node_target(7, "F"));
+    }
 }
