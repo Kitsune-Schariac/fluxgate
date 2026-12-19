@@ -117,6 +117,29 @@ if (!existsSync(tauriCli)) {
   process.exit(1);
 }
 
+// release 签名只从环境变量取（design §8）。这里先查一遍再去编 Rust：
+// release 构建动辄十几分钟，缺变量应该在开工前就报，而不是等到 gradle 里才失败
+const releaseSigningVars = [
+  ['FLUXGATE_KEYSTORE', 'keystore 文件的绝对路径（.jks / .keystore，不能提交进仓库）'],
+  ['FLUXGATE_KEYSTORE_PASSWORD', 'keystore 的密码'],
+  ['FLUXGATE_KEY_ALIAS', '签名密钥的别名'],
+  ['FLUXGATE_KEY_PASSWORD', '签名密钥的密码'],
+];
+
+/** `tauri android build` 默认打 release；带 --debug 时不读也不需要这四个变量。 */
+function checkReleaseSigning() {
+  const debug = args.includes('--debug');
+  if (args[0] !== 'build' || debug) return;
+  const missing = releaseSigningVars.filter(([name]) => !(process.env[name] ?? '').trim());
+  if (missing.length === 0) return;
+  console.error('release 构建缺少签名环境变量（debug 构建不需要它们）：');
+  for (const [name, desc] of missing) console.error(`  ${name}  ${desc}`);
+  console.error('四个变量都要设置，缺一个 release 构建就失败；不会退回 debug 签名。');
+  process.exit(1);
+}
+
+checkReleaseSigning();
+
 const javaHome = findJavaHome();
 const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? 'C:\\dev_tools\\Android\\SDK';
 const ndk = findNdk(sdk);
