@@ -10,6 +10,7 @@ import type { MainExitController } from '../hooks/useMainExit';
 import type { RealtimeTraffic } from '../hooks/useRealtimeTraffic';
 import { useSubscriptions } from '../hooks/useSubscriptions';
 import { useToast } from '../hooks/useToast';
+import { useVpn } from '../hooks/useVpn';
 import { REASON_TEXT, formatTime } from '../lib/engine';
 import {
   getTrafficTrend,
@@ -100,28 +101,50 @@ export function HomePage({ core, traffic, routing, delays, main, onOpenGroup }: 
 
 /**
  * 手机首页的 VPN 卡片：开关 + 状态 + 实时上下行 + 出站模式。
- * U1 先接现有的内核状态（这里的开关就是「内核接管全部流量」的 TUN 开关）；
- * U2 拿到 VpnService 的命令后再换成真正启动 / 停止 VPN，并补上授权状态。
+ * 开关走 VpnService 的真命令（未授权先 prepare），状态同时看服务和内核：
+ * 服务在跑但内核还没拉起时显示「连接中」（design §5）。
  */
 function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: RealtimeTraffic }) {
   const modeLabelId = useId();
+  const toast = useToast();
+  const vpn = useVpn();
   const status = core.status;
   const settings = status?.settings;
-  const on = settings?.tun ?? false;
-  const running = status?.core.state === 'running';
-  const disabled = status === null || core.busy;
-  const stateText =
-    core.busy || status?.core.state === 'restarting'
-      ? '连接中'
+  const coreRunning = status?.core.state === 'running';
+  const on = vpn.state?.running ?? false;
+  const disabled = status === null || core.busy || vpn.busy;
+  const serviceError = vpn.error ?? vpn.state?.error ?? null;
+  const stateText = vpn.busy
+    ? on
+      ? '断开中'
+      : '连接中'
+    : serviceError !== null && !on
+      ? '连接失败'
       : status?.core.state === 'faulted'
         ? '内核故障'
-        : running && on
+        : on && coreRunning
           ? '已连接'
-          : '未连接';
+          : on
+            ? '连接中'
+            : '未连接';
   const stateTone =
-    stateText === '已连接' ? 'text-ok' : stateText === '内核故障' ? 'text-danger' : 'text-fg-muted';
+    stateText === '已连接'
+      ? 'text-ok'
+      : stateText === '内核故障' || stateText === '连接失败'
+        ? 'text-danger'
+        : 'text-fg-muted';
   const down = traffic.down.at(-1) ?? 0;
   const up = traffic.up.at(-1) ?? 0;
+
+  const toggle = async () => {
+    if (on) {
+      await vpn.disconnect();
+      return;
+    }
+    const error = await vpn.connect();
+    if (error === null) toast.show('正在连接，等内核起来');
+    else toast.show(error, { tone: 'error' });
+  };
 
   return (
     <section aria-label="VPN" className={[CARD, 'flex flex-col gap-3'].join(' ')}>
@@ -133,7 +156,7 @@ function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: Realt
           aria-label="VPN"
           disabled={disabled}
           onClick={() => {
-            core.update({ tun: !on });
+            void toggle();
           }}
           className={[
             'flex size-14 shrink-0 items-center justify-center rounded-full outline-none',
@@ -149,7 +172,7 @@ function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: Realt
           <p className="mt-0.5 flex items-center gap-1.5 text-xs">
             <span
               aria-hidden
-              className={['size-1.5 rounded-full', running && on ? 'bg-ok' : 'bg-fg-muted'].join(' ')}
+              className={['size-1.5 rounded-full', on && coreRunning ? 'bg-ok' : 'bg-fg-muted'].join(' ')}
             />
             <span className={stateTone}>{stateText}</span>
           </p>
@@ -158,13 +181,13 @@ function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: Realt
           <div>
             <dt className="text-xs text-fg-muted">下载</dt>
             <dd className="text-sm font-semibold tabular-nums">
-              {running ? formatSpeed(down) : '—'}
+              {on ? formatSpeed(down) : '—'}
             </dd>
           </div>
           <div>
             <dt className="text-xs text-fg-muted">上传</dt>
             <dd className="text-sm font-semibold tabular-nums">
-              {running ? formatSpeed(up) : '—'}
+              {on ? formatSpeed(up) : '—'}
             </dd>
           </div>
         </dl>
@@ -185,6 +208,11 @@ function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: Realt
         />
       </div>
 
+      {serviceError !== null && (
+        <p role="alert" className="text-xs text-danger">
+          {serviceError}
+        </p>
+      )}
       {core.actionError !== null && (
         <p role="alert" className="text-xs text-danger">
           {core.actionError}

@@ -1,0 +1,130 @@
+import { useCallback, useEffect, useState } from 'react';
+
+import {
+  errorMessage,
+  onVpnError,
+  vpnConnect,
+  vpnDisconnect,
+  vpnPrepare,
+  vpnStatus,
+  type VpnState,
+} from '../lib/ipc';
+import { IS_ANDROID } from '../lib/platform';
+
+export interface VpnController {
+  /** 服务是否在跑、最近一次失败原因；还没读到为 null */
+  state: VpnState | null;
+  /** 连接 / 断开请求进行中 */
+  busy: boolean;
+  /** 本次操作或服务回调给出的错误，界面直接显示 */
+  error: string | null;
+  /** 未授权时先弹系统授权框；返回错误文本，null 表示拿到授权 */
+  authorize: () => Promise<string | null>;
+  /** vpnPrepare → vpnConnect；返回错误文本，null 表示已请求连接 */
+  connect: () => Promise<string | null>;
+  disconnect: () => Promise<void>;
+  clearError: () => void;
+}
+
+/**
+ * VPN 开关的状态与命令（design §5 首页 VPN 卡片）。
+ *
+ * 状态没有推送通道：服务只在自己失败时发事件，所以 2 秒轮询一次；`onVpnError` 用来立刻提示。
+ * 桌面不渲染这张卡片，hook 里的轮询只在 IS_ANDROID 时启动。
+ */
+export function useVpn(): VpnController {
+  const [state, setState] = useState<VpnState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!IS_ANDROID) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+
+    const read = () => {
+      vpnStatus()
+        .then((next) => {
+          if (!cancelled) setState(next);
+        })
+        .catch(() => {
+          // 插件还没就绪时读不到，下一轮再试：这里报错会盖掉用户刚看到的操作提示
+        });
+    };
+    read();
+    const timer = window.setInterval(read, 2000);
+    onVpnError((message) => {
+      if (cancelled) return;
+      setError(message);
+      setState((prev) => (prev === null ? prev : { ...prev, error: message }));
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // 不阻塞界面：事件通道不可用时仍然靠轮询拿状态
+      });
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      unlisten?.();
+    };
+  }, []);
+
+  const authorize = useCallback(async (): Promise<string | null> => {
+    try {
+      const result = await vpnPrepare();
+      if (!result.granted) {
+        const message = '没有拿到 VPN 授权，无法连接';
+        setError(message);
+        return message;
+      }
+      setError(null);
+      return null;
+    } catch (e: unknown) {
+      const message = errorMessage(e);
+      setError(message);
+      return message;
+    }
+  }, []);
+
+  const connect = useCallback(async (): Promise<string | null> => {
+    setBusy(true);
+    setError(null);
+    try {
+      // 每次连接都先走 prepare：授权被撤销后系统会重新弹框，已授权时它直接返回 granted
+      const denied = await authorize();
+      if (denied !== null) return denied;
+      await vpnConnect();
+      setState(await vpnStatus());
+      return null;
+    } catch (e: unknown) {
+      const message = errorMessage(e);
+      setError(message);
+      return message;
+    } finally {
+      setBusy(false);
+    }
+  }, [authorize]);
+
+  const disconnect = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await vpnDisconnect();
+      setState(await vpnStatus());
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const clearError = useCallback(() => {
+    setError(null);
+  }, []);
+
+  return { state, busy, error, authorize, connect, disconnect, clearError };
+}

@@ -1,5 +1,6 @@
 import {
   Activity,
+  AppWindow,
   Bug,
   ChartColumn,
   House,
@@ -21,7 +22,9 @@ export type PageId =
   | 'logs'
   | 'settings'
   // 只在 Android 上出现（调试页归 fg-android-runtime，正式界面归 fg-mobile-ui）
-  | 'android-debug';
+  | 'android-debug'
+  // 设置 → 分应用代理（Android 二级页）
+  | 'per-app';
 
 /** 侧边栏分组：日常使用、配置、观察；设置单独压在最底下 */
 export type NavSection = 'use' | 'config' | 'observe' | 'bottom';
@@ -54,11 +57,12 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: 'settings', label: '设置', icon: SlidersHorizontal, section: 'bottom' },
 ];
 
-/** Android 上多一个调试页：
+/** Android 上多一个调试页和分应用代理：
  * 桌面导航一行不改，只按 platform 换整个数组。 */
 export const NAV_ITEMS_ANDROID: readonly NavItem[] = [
   ...NAV_ITEMS,
   { id: 'android-debug', label: 'Android 调试', icon: Bug, section: 'bottom' },
+  { id: 'per-app', label: '分应用代理', icon: AppWindow, section: 'bottom' },
 ];
 
 export function isPageId(value: string): value is PageId {

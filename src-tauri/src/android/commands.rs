@@ -271,3 +271,85 @@ pub async fn import_config_text(
     let ctx = Arc::clone(core.inner());
     fluxgate_core::transfer::import(&ctx, &text).await
 }
+
+// ---- 导出导入的 Android 入口（fg-mobile-ui U2，design §7） ----
+
+/// Android 导入文件上限：Kotlin 读取时已限过一次，这里再挡一次。
+const MAX_PICK_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct PickedText {
+    #[serde(default)]
+    text: Option<String>,
+}
+
+/// 系统「打开文档」选择器 + 读取文本；用户取消返回 None。
+///
+/// 拿到的文本交给已有的 `import_config_text`，与调试页的粘贴导入走同一条导入流程，
+/// 不在这里直接导入：前端还要先弹与桌面相同的确认框（含备份位置）。
+#[tauri::command]
+pub async fn pick_import_text(app: AppHandle) -> AppResult<Option<String>> {
+    let out: PickedText = call_vpn_plugin(&app, "pick_import_text", serde_json::json!({}))
+        .await
+        .map_err(AppError::Core)?;
+    if let Some(text) = &out.text
+        && text.len() > MAX_PICK_BYTES
+    {
+        return Err(AppError::Transfer(
+            "文件超过 16 MiB，不像是 FluxGate 配置".into(),
+        ));
+    }
+    Ok(out.text)
+}
+
+#[derive(Debug, Deserialize)]
+struct SavedExport {
+    #[serde(default)]
+    saved: Option<String>,
+}
+
+/// Android 导出：Rust 生成配置文本（含 token），Kotlin 用系统「创建文档」选择器写入。
+///
+/// 文本不经过前端，避免界面层拿到订阅 token；返回值是实际保存的文件名，取消为 None。
+#[tauri::command]
+pub async fn save_export_text(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    file_name: String,
+) -> AppResult<Option<String>> {
+    let text = fluxgate_core::transfer::export(&core)?;
+    let out: SavedExport = call_vpn_plugin(
+        &app,
+        "save_export_text",
+        serde_json::json!({ "text": text, "fileName": file_name }),
+    )
+    .await
+    .map_err(AppError::Core)?;
+    Ok(out.saved)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingImport {
+    pub text: Option<String>,
+    pub error: Option<String>,
+}
+
+/// 取走「用 FluxGate 打开」收到的配置（design §7）：前端启动 / 回到前台时调用。
+#[tauri::command]
+pub fn take_pending_import() -> PendingImport {
+    match super::take_pending_import() {
+        Some(Ok(text)) => PendingImport {
+            text: Some(text),
+            error: None,
+        },
+        Some(Err(error)) => PendingImport {
+            text: None,
+            error: Some(error),
+        },
+        None => PendingImport {
+            text: None,
+            error: None,
+        },
+    }
+}

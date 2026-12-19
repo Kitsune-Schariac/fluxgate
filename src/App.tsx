@@ -2,7 +2,8 @@ import { Moon, Search, Sun } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
 import { CommandPalette } from './components/CommandPalette';
-import { MobileShell } from './components/MobileShell';
+import { ImportConfirmDialog, ImportReportDialog } from './components/ConfigTransfer';
+import { MobileShell, type LeaveGuard } from './components/MobileShell';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { ToastProvider } from './components/Toast';
@@ -10,10 +11,19 @@ import { useCompileStatus } from './hooks/useCompileStatus';
 import { useCoreStatus, type CoreStatusController } from './hooks/useCoreStatus';
 import { useDelays, type DelaysController } from './hooks/useDelays';
 import { useMainExit, type MainExitController } from './hooks/useMainExit';
+import { usePendingImport, pendingErrorText } from './hooks/usePendingImport';
 import { useRealtimeTraffic, type RealtimeTraffic } from './hooks/useRealtimeTraffic';
 import { useRouting } from './hooks/useRouting';
 import { useTheme, type ThemeController } from './hooks/useTheme';
-import type { Issue, Routing } from './lib/ipc';
+import { useToast } from './hooks/useToast';
+import {
+  configBackupDir,
+  errorMessage,
+  importConfigText,
+  type ImportReport,
+  type Issue,
+  type Routing,
+} from './lib/ipc';
 import { IS_ANDROID } from './lib/platform';
 import { readLastPage, writeLastPage } from './lib/prefs';
 import { pageOfIssue, type RulePrefill } from './lib/routing';
@@ -23,6 +33,7 @@ import { AndroidDebugPage } from './pages/AndroidDebugPage';
 import { ConnectionsPage } from './pages/ConnectionsPage';
 import { HomePage } from './pages/HomePage';
 import { LogsPage } from './pages/LogsPage';
+import { PerAppPage } from './pages/PerAppPage';
 import { ProxyPage } from './pages/ProxyPage';
 import { RulesPage } from './pages/RulesPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -44,6 +55,10 @@ export interface Shared {
   /** 从连接页「为它加规则」：规则页预填 */
   rulePrefill: RulePrefill | null;
   onAddRule: (prefill: RulePrefill) => void;
+  /** 压入二级页（手机外壳）；桌面下等同切页 */
+  onOpenPage: (page: PageId) => void;
+  /** 二级页注册离开检查（只有手机外壳提供） */
+  onBeforeLeave?: (guard: LeaveGuard | null) => void;
 }
 
 export function App() {
@@ -156,19 +171,24 @@ function Shell() {
     onOpenGroup,
     rulePrefill,
     onAddRule,
+    onOpenPage: go,
   };
 
   // 手机端：底部标签 + 页面栈（components/MobileShell.tsx）。上面这些 hook 只调用一次，两边共用。
   // 导航状态在手机外壳里自管（标签 + 二级页），这里的 page 只决定首屏落在哪里
   if (IS_ANDROID) {
     return (
-      <MobileShell
-        page={page}
-        theme={theme}
-        compile={compile}
-        onLocate={onLocate}
-        renderPage={(item, intents) => renderPage(item, { ...shared, ...intents })}
-      />
+      <>
+        <MobileShell
+          page={page}
+          theme={theme}
+          compile={compile}
+          onLocate={onLocate}
+          renderPage={(item, intents) => renderPage(item, { ...shared, ...intents })}
+        />
+        {/* 「用 FluxGate 打开」收到的配置：与页面无关，挂在外壳旁边（design §7） */}
+        <PendingImportHost />
+      </>
     );
   }
 
@@ -249,7 +269,16 @@ function renderPage(item: NavItem, shared: Shared) {
         />
       );
     case 'settings':
-      return <SettingsPage theme={shared.theme} core={shared.core} focus={shared.focus} />;
+      return (
+        <SettingsPage
+          theme={shared.theme}
+          core={shared.core}
+          focus={shared.focus}
+          onOpenPerApp={() => {
+            shared.onOpenPage('per-app');
+          }}
+        />
+      );
     case 'logs':
       return <LogsPage />;
     case 'subs':
@@ -272,6 +301,8 @@ function renderPage(item: NavItem, shared: Shared) {
       return <StatsPage />;
     case 'android-debug':
       return <AndroidDebugPage core={shared.core} />;
+    case 'per-app':
+      return <PerAppPage onBeforeLeave={shared.onBeforeLeave} />;
   }
 }
 
@@ -279,5 +310,71 @@ function isEditable(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
     (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+  );
+}
+
+/**
+ * 「用 FluxGate 打开」的宿主（design §7）：Kotlin 把收到的配置存进 Rust，回到前台时取一次。
+ * 有文本就弹与桌面相同的导入确认，结果弹层也复用；读不了 / 超过上限时直接 toast 错误。
+ */
+function PendingImportHost() {
+  const toast = useToast();
+  const { pending, clear } = usePendingImport();
+  const [backupDir, setBackupDir] = useState('');
+  const [report, setReport] = useState<ImportReport | null>(null);
+  const text = pending?.text ?? null;
+  const error = pendingErrorText(pending);
+
+  // 有文本时先取备份目录：确认框里要告诉用户旧配置备份到哪
+  useEffect(() => {
+    if (text === null) return;
+    let cancelled = false;
+    configBackupDir()
+      .then((dir) => {
+        if (!cancelled) setBackupDir(dir);
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        toast.show(errorMessage(e), { tone: 'error' });
+        clear();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [text, toast, clear]);
+
+  // 读不了文件 / 超过上限：直接提示，不让确认框弹出来
+  useEffect(() => {
+    if (error === null) return;
+    toast.show(error, { tone: 'error' });
+    clear();
+  }, [error, toast, clear]);
+
+  return (
+    <>
+      {text !== null && (
+        <ImportConfirmDialog
+          backupDir={backupDir}
+          onImport={() => importConfigText(text)}
+          onClose={clear}
+          onDone={(next) => {
+            setReport(next);
+            clear();
+          }}
+          onError={(message) => {
+            toast.show(message, { tone: 'error' });
+            clear();
+          }}
+        />
+      )}
+      {report !== null && (
+        <ImportReportDialog
+          report={report}
+          onClose={() => {
+            setReport(null);
+          }}
+        />
+      )}
+    </>
   );
 }

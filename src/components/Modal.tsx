@@ -2,6 +2,7 @@ import { RotateCw } from 'lucide-react';
 import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react';
 
 import { useBackStack } from '../hooks/useBackStack';
+import { useImeBottom } from '../hooks/useImeBottom';
 import { IS_ANDROID } from '../lib/platform';
 import { BUTTON, BUTTON_TALL, PRIMARY_BUTTON, PRIMARY_BUTTON_TALL } from '../lib/styles';
 
@@ -28,6 +29,7 @@ export function Modal({
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const { push, back } = useBackStack();
+  const ime = useImeBottom();
   // popstate 回调每层只有一个：用 ref 读最新的 busy / onClose，重渲染时不重复压历史
   const latest = useRef({ busy, onClose });
 
@@ -82,13 +84,15 @@ export function Modal({
         <h2 id={titleId} className="border-b border-line px-4 py-2.5 text-sm font-medium">
           {title}
         </h2>
-        {/* 内容比窗口高时在弹窗内部滚，底部的提交按钮不会被挤到屏幕外 */}
+        {/* 内容比窗口高时在弹窗内部滚，底部的提交按钮不会被挤到屏幕外。
+            键盘弹出时底部让出键盘高度，不然输入框会藏在键盘下面 */}
         <div
           className={
             IS_ANDROID
               ? 'min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4'
               : 'max-h-[calc(100vh-8rem)] overflow-y-auto px-4 py-3'
           }
+          style={IS_ANDROID && ime > 0 ? { paddingBottom: ime + 16 } : undefined}
         >
           {children}
         </div>

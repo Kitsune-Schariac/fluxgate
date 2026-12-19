@@ -15,7 +15,7 @@ mod platform;
 pub use platform::AndroidPlatform;
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fluxgate_core::core::{CoreManager, Mode, SettingsPatch};
 use fluxgate_core::engine::EngineManager;
@@ -39,6 +39,24 @@ static NATIVE_LIB_DIR: OnceLock<PathBuf> = OnceLock::new();
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 /// VpnService 回调没有 Tauri 参数，只能通过这个单例找到托管方。
 static PLATFORM: OnceLock<Arc<AndroidPlatform>> = OnceLock::new();
+/// 「用 FluxGate 打开」收到的配置文本（design §7）：Kotlin 在后台读好文件后交过来，
+/// 前端启动 / 回到前台时取走。Err 是读取失败（读不了、超过 16 MiB），前端直接提示。
+static PENDING_IMPORT: Mutex<Option<Result<String, String>>> = Mutex::new(None);
+
+pub fn set_pending_import(value: Result<String, String>) {
+    let mut slot = PENDING_IMPORT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = Some(value);
+}
+
+/// 取走待导入：一次只给一份，取完就清，避免每次回到前台都重复弹确认框。
+pub fn take_pending_import() -> Option<Result<String, String>> {
+    PENDING_IMPORT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
 
 /// Kotlin 插件命令的句柄。插件名 `fluxvpn` 与 `vpn_plugin()` 一致。
 pub struct VpnPluginHandle(pub PluginHandle<Wry>);
@@ -268,5 +286,34 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnVpnError(
     tracing::warn!(error = %message, "VPN 服务报告错误");
     if let Some(app) = APP_HANDLE.get() {
         let _ = app.emit("vpn-error", message);
+    }
+}
+
+/// `NativeBridge.nativeSetPendingImport(text)`：分享 / 打开进来的配置读好了，交给 Rust 等前端来取。
+///
+/// 由 Kotlin 后台线程调用；这里只写一个 Mutex，不做 IO，也不会回调 Kotlin。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeSetPendingImport(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    text: JString<'_>,
+) {
+    if let Some(text) = jstring(&mut env, &text) {
+        set_pending_import(Ok(text));
+    }
+}
+
+/// `NativeBridge.nativeSetPendingImportError(message)`：读不了文件或超过 16 MiB，前端直接提示。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeSetPendingImportError(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    message: JString<'_>,
+) {
+    if let Some(message) = jstring(&mut env, &message) {
+        tracing::warn!(error = %message, "读取分享进来的配置失败");
+        set_pending_import(Err(message));
     }
 }

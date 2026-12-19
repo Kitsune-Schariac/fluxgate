@@ -11,6 +11,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
@@ -24,6 +25,8 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONArray
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.Executors
 
 /**
@@ -42,12 +45,23 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     private val worker = Executors.newSingleThreadExecutor()
     private val packageManager: PackageManager = app.packageManager
 
+    /** 导出文本先存在插件里：「创建文档」的 Intent 走异步回调，文字带不过去 */
+    @Volatile
+    private var pendingExportText: String? = null
+
+    /** 用户取消后末知文件名时用它回显 */
+    @Volatile
+    private var pendingExportName: String = "fluxgate-config.json"
+
     private companion object {
         /**
          * ColorOS / MIUI 的「读取应用列表」运行时权限（design §5）。不是 AOSP 权限，所以不写在
          * `Manifest.permission` 里；系统没定义它时插件命令回报 not_required。
          */
         const val APP_LIST_PERMISSION = "com.android.permission.GET_INSTALLED_APPS"
+
+        /** 与 Rust / 桌面导入一致的 16 MiB 上限 */
+        const val MAX_IMPORT_BYTES = 16 * 1024 * 1024
     }
 
     /** 需要授权时弹系统对话框，结果经 `onPrepared` 回传；已经授权过直接 granted。 */
@@ -248,6 +262,92 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().put("state", appListState()))
     }
 
+    /**
+     * 导入：系统「打开文档」选择器。类型放开成所有文件：有的 ROM 把 .json 报成 octet-stream，
+     * 内容由 Rust 校验；读文本在后台线程，超过 16 MiB 直接拒绝。
+     */
+    @Command
+    fun pick_import_text(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(invoke, intent, "onPickedImport")
+    }
+
+    @ActivityCallback
+    fun onPickedImport(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK) {
+            invoke.resolve(JSObject().put("text", null))
+            return
+        }
+        val uri = result.data?.data
+        if (uri == null) {
+            invoke.reject("没有选择文件")
+            return
+        }
+        worker.execute {
+            try {
+                val text = app.contentResolver.openInputStream(uri)?.use(::readLimited)
+                    ?: throw IOException("无法打开所选文件")
+                invoke.resolve(JSObject().put("text", text))
+            } catch (e: Exception) {
+                Log.w(FluxVpnService.TAG, "读取导入文件失败", e)
+                invoke.reject(fileError(e, "读取配置文件失败"))
+            }
+        }
+    }
+
+    /**
+     * 导出：系统「创建文档」选择器。文本由 Rust 生成（含订阅 token），不经过前端；
+     * 回调里拿 Uri 再写到用户选的位置。
+     */
+    @Command
+    fun save_export_text(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val text = args.optString("text", "")
+        val fileName = args.optString("fileName", "fluxgate-config.json")
+        if (text.isEmpty()) {
+            invoke.reject("没有可导出的配置")
+            return
+        }
+        pendingExportText = text
+        pendingExportName = fileName
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, fileName)
+        }
+        startActivityForResult(invoke, intent, "onSavedExport")
+    }
+
+    @ActivityCallback
+    fun onSavedExport(invoke: Invoke, result: ActivityResult) {
+        val text = pendingExportText
+        val fallbackName = pendingExportName
+        pendingExportText = null
+        if (result.resultCode != Activity.RESULT_OK) {
+            invoke.resolve(JSObject().put("saved", null))
+            return
+        }
+        val uri = result.data?.data
+        if (uri == null || text == null) {
+            invoke.reject("没有选择保存位置")
+            return
+        }
+        worker.execute {
+            try {
+                app.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                } ?: throw IOException("无法写入所选文件")
+                invoke.resolve(JSObject().put("saved", displayName(uri) ?: fallbackName))
+            } catch (e: Exception) {
+                Log.w(FluxVpnService.TAG, "写入导出文件失败", e)
+                invoke.reject(fileError(e, "导出配置失败"))
+            }
+        }
+    }
+
     @Command
     fun battery_optimization(invoke: Invoke) {
         val power = app.getSystemService(PowerManager::class.java)
@@ -311,5 +411,35 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             out.toByteArray()
         }
+    }
+
+    /** 导入文件逐块读，超过上限就抛：不能先整个读进内存再判断大小 */
+    private fun readLimited(stream: InputStream): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > MAX_IMPORT_BYTES) throw IOException("文件超过 16 MiB，不像是 FluxGate 配置")
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray().toString(Charsets.UTF_8)
+    }
+
+    /** 保存后告诉用户实际文件名；查不到就回退到传入的默认名 */
+    private fun displayName(uri: Uri): String? = try {
+        app.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun fileError(e: Exception, prefix: String): String {
+        val message = e.message
+        return if (message != null) "$prefix：$message" else "$prefix：${e.javaClass.simpleName}"
     }
 }

@@ -1,11 +1,12 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useEffect, useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ThemeController } from '../hooks/useTheme';
 import type { CompileStatus, Issue } from '../lib/ipc';
 import type { NavItem } from '../navigation';
-import { MobileShell } from './MobileShell';
+import { MobileShell, type PageIntents } from './MobileShell';
 
 // 手机外壳只在 Android 上渲染；桌面布局的回归靠 App.test.tsx
 vi.mock('../lib/platform', () => ({ IS_ANDROID: true }));
@@ -30,7 +31,13 @@ function renderShell({
   page = 'home' as const,
   compile = OK,
   onLocate = vi.fn(),
-}: { page?: 'home' | 'settings'; compile?: CompileStatus; onLocate?: (location: Issue['location']) => void } = {}) {
+  vetoLeave = false,
+}: {
+  page?: 'home' | 'settings';
+  compile?: CompileStatus;
+  onLocate?: (location: Issue['location']) => void;
+  vetoLeave?: boolean;
+} = {}) {
   const openGroup = vi.fn();
   const addRule = vi.fn();
   const view = render(
@@ -43,6 +50,19 @@ function renderShell({
         <div>
           <p>{item.label} 页面</p>
           <p>当前组：{intents.openGroup ?? '无'}</p>
+          {item.id === 'settings' && (
+            <button
+              type="button"
+              onClick={() => {
+                intents.onOpenPage('per-app');
+              }}
+            >
+              打开分应用
+            </button>
+          )}
+          {item.id === 'per-app' && (
+            <GuardedPage onBeforeLeave={intents.onBeforeLeave} veto={vetoLeave} />
+          )}
           <button
             type="button"
             onClick={() => {
@@ -120,6 +140,45 @@ describe('MobileShell', () => {
     expect(screen.getByRole('list', { name: '更多页面' })).toBeDefined();
   });
 
+  it('pushes nested secondary pages and unwinds them one at a time', async () => {
+    const user = userEvent.setup();
+    spySyncBack();
+    renderShell();
+
+    await user.click(screen.getByRole('button', { name: '更多' }));
+    await user.click(
+      within(screen.getByRole('list', { name: '更多页面' })).getByRole('button', { name: '设置' }),
+    );
+    await user.click(screen.getByRole('button', { name: '打开分应用' }));
+    expect(screen.getByRole('heading', { level: 1, name: '分应用代理' })).toBeDefined();
+
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeDefined();
+
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('heading', { level: 1, name: '更多' })).toBeDefined();
+  });
+
+  it('lets a secondary page veto back until its confirmation proceeds', async () => {
+    const user = userEvent.setup();
+    spySyncBack();
+    renderShell({ vetoLeave: true });
+
+    await user.click(screen.getByRole('button', { name: '更多' }));
+    await user.click(
+      within(screen.getByRole('list', { name: '更多页面' })).getByRole('button', { name: '设置' }),
+    );
+    await user.click(screen.getByRole('button', { name: '打开分应用' }));
+
+    // 页面有未保存修改：返回被拦下，页面不动（退掉的历史已补回来）
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('heading', { level: 1, name: '分应用代理' })).toBeDefined();
+
+    // 确认放弃后继续这次离开
+    await user.click(screen.getByRole('button', { name: '继续离开' }));
+    expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeDefined();
+  });
+
   it('hands an open-group intent to the page and shows the group', async () => {
     const user = userEvent.setup();
     renderShell();
@@ -165,3 +224,44 @@ describe('MobileShell', () => {
     expect(screen.queryByRole('button', { name: /配置已生效/ })).toBeNull();
   });
 });
+
+/**
+ * 模拟一个带未保存修改的二级页：注册「离开检查」永远先拦下来，
+ * 测试里再点「继续离开」模拟用户在确认框里选了放弃修改。
+ */
+function GuardedPage({
+  onBeforeLeave,
+  veto,
+}: {
+  onBeforeLeave: PageIntents['onBeforeLeave'];
+  veto: boolean;
+}) {
+  const proceedRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!veto) {
+      onBeforeLeave(null);
+      return;
+    }
+    onBeforeLeave((proceed) => {
+      proceedRef.current = proceed;
+      return false;
+    });
+    return () => {
+      onBeforeLeave(null);
+    };
+  }, [onBeforeLeave, veto]);
+
+  return (
+    <div>
+      <p>分应用代理页面</p>
+      <button
+        type="button"
+        onClick={() => {
+          proceedRef.current?.();
+        }}
+      >
+        继续离开
+      </button>
+    </div>
+  );
+}

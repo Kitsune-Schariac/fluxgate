@@ -235,6 +235,12 @@ pub fn run() {
             android::commands::screen_state,
             #[cfg(target_os = "android")]
             android::commands::import_config_text,
+            #[cfg(target_os = "android")]
+            android::commands::pick_import_text,
+            #[cfg(target_os = "android")]
+            android::commands::save_export_text,
+            #[cfg(target_os = "android")]
+            android::commands::take_pending_import,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");

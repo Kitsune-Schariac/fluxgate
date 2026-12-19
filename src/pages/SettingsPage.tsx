@@ -1,5 +1,6 @@
 import {
   Check,
+  ChevronRight,
   Download,
   Monitor,
   Moon,
@@ -9,10 +10,15 @@ import {
   Sun,
   Upload,
 } from 'lucide-react';
-import { useEffect, useState, type SyntheticEvent } from 'react';
+import { useEffect, useState, type ReactNode, type SyntheticEvent } from 'react';
 
+import {
+  AndroidExportDialog,
+  ExportDialog,
+  ImportConfirmDialog,
+  ImportReportDialog,
+} from '../components/ConfigTransfer';
 import { Field } from '../components/Field';
-import { DialogActions, Modal } from '../components/Modal';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
@@ -22,18 +28,30 @@ import { useRouting } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
 import { useToast } from '../hooks/useToast';
 import {
+  appListPermission,
+  batteryOptimization as readBattery,
   configBackupDir,
   errorMessage,
-  exportConfig,
   getAppInfo,
   importConfig,
+  importConfigText,
   listNetworkInterfaces,
-  pickExportPath,
+  notificationPermission,
   pickImportPath,
+  pickImportText,
+  requestAppListPermission,
+  requestIgnoreBatteryOptimization,
+  requestNotificationPermission,
+  vpnPrepare,
+  vpnStatus,
   updateCompilerSettings,
   type AppInfo,
+  type AppListPermission,
+  type BatteryState,
   type CoreStatus,
   type ImportReport,
+  type NotificationPermission,
+  type VpnState,
   validateScore,
   type CompilerSettings,
   type EngineSettings,
@@ -43,9 +61,23 @@ import {
   type NetworkInterfacesView,
 } from '../lib/ipc';
 import { ACCENT_PRESETS, accentColor, readableOn } from '../lib/accent';
+import {
+  appListHint,
+  batteryHint,
+  notificationHint,
+  permissionCanRequest,
+  permissionText,
+} from '../lib/android';
 import { IS_ANDROID } from '../lib/platform';
 import { SCORE_VARIABLES } from '../lib/routing';
-import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
+import {
+  BUTTON,
+  BUTTON_TALL,
+  CONTROL,
+  ICON_BUTTON,
+  INPUT,
+  PRIMARY_BUTTON,
+} from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
 
 interface SettingsPageProps {
@@ -53,6 +85,8 @@ interface SettingsPageProps {
   /** App 顶层的那一份：状态栏和这里改端口、局域网共享，看到的是同一个状态 */
   core: CoreStatusController;
   focus: Issue['location'] | null;
+  /** Android：打开「分应用代理」二级页（桌面不渲染这个入口） */
+  onOpenPerApp?: () => void;
 }
 
 const THEME_OPTIONS: readonly SegmentOption<ThemePreference>[] = [
@@ -68,7 +102,7 @@ const DNS_OPTIONS: readonly SegmentOption<DnsMode>[] = [
 
 const OVERRIDE_PLACEHOLDER = 'log-level: debug\nsniffer:\n  enable: true';
 
-export function SettingsPage({ theme, core, focus }: SettingsPageProps) {
+export function SettingsPage({ theme, core, focus, onOpenPerApp }: SettingsPageProps) {
   const autostart = useAutostart();
   const routing = useRouting();
   const [netState, setNetState] = useState<{
@@ -121,6 +155,8 @@ export function SettingsPage({ theme, core, focus }: SettingsPageProps) {
           </div>
           <AccentPicker theme={theme} />
         </Panel>
+        {/* Android 专属：VPN 授权、通知、读取应用列表、电池豁免和分应用代理入口（design §5） */}
+        {IS_ANDROID && <AndroidPanel onOpenPerApp={onOpenPerApp} />}
         {/* Android 上没有开机自启（prd 对齐表），系统也不允许没有界面的自启拉起 VPN */}
         {!IS_ANDROID && (
           <Panel title="启动">
@@ -215,8 +251,12 @@ export function SettingsPage({ theme, core, focus }: SettingsPageProps) {
             <p className="text-sm text-fg-muted">正在读取…</p>
           )}
         </Panel>
-        {/* Android 的导出导入要走系统文档选择器（U2），先不显示桌面的文件对话框入口 */}
-        {!IS_ANDROID && <ConfigTransferPanel onImported={routing.reload} />}
+        {/* Android 的导出导入走系统文档选择器（design §7）；桌面仍用 plugin-dialog 的文件对话框 */}
+        {IS_ANDROID ? (
+          <AndroidTransferPanel onImported={routing.reload} />
+        ) : (
+          <ConfigTransferPanel onImported={routing.reload} />
+        )}
         <AboutPanel core={core} />
       </div>
     </>
@@ -289,9 +329,9 @@ function ConfigTransferPanel({ onImported }: { onImported: () => void }) {
         />
       )}
       {importPath !== null && (
-        <ImportDialog
-          path={importPath}
+        <ImportConfirmDialog
           backupDir={backupDir}
+          onImport={() => importConfig(importPath)}
           onClose={() => {
             setImportPath(null);
           }}
@@ -313,167 +353,359 @@ function ConfigTransferPanel({ onImported }: { onImported: () => void }) {
   );
 }
 
-function ExportDialog({
-  onClose,
-  onDone,
+/**
+ * Android 设置分组（design §5）：VPN 授权、通知权限、读取应用列表、电池优化和分应用代理入口。
+ * 每项只在需要时给按钮；not_required 的点不出结果，不给「去授权」。
+ */
+function AndroidPanel({
+  onOpenPerApp,
 }: {
-  onClose: () => void;
-  onDone: (path: string) => void;
+  onOpenPerApp?: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const [vpn, setVpn] = useState<VpnState | null>(null);
+  const [notification, setNotification] = useState<NotificationPermission | null>(null);
+  const [appList, setAppList] = useState<AppListPermission | null>(null);
+  const [battery, setBattery] = useState<BatteryState | null>(null);
+  const [busy, setBusy] = useState<'vpn' | 'notification' | 'appList' | 'battery' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const submit = (e: SyntheticEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    pickExportPath()
-      .then((path) => {
-        // 用户取消保存对话框：什么都不做，也不提示
-        if (path === null) {
-          setBusy(false);
-          onClose();
-          return;
-        }
-        return exportConfig(path).then(() => {
-          onDone(path);
+  useEffect(() => {
+    let cancelled = false;
+    const read = () => {
+      vpnStatus()
+        .then((next) => {
+          if (!cancelled) setVpn(next);
+        })
+        .catch((e: unknown) => {
+          if (!cancelled) setError(errorMessage(e));
         });
+      notificationPermission()
+        .then((next) => {
+          if (!cancelled) setNotification(next.state);
+        })
+        .catch((e: unknown) => {
+          if (!cancelled) setError(errorMessage(e));
+        });
+      appListPermission()
+        .then((next) => {
+          if (!cancelled) setAppList(next.state);
+        })
+        .catch((e: unknown) => {
+          if (!cancelled) setError(errorMessage(e));
+        });
+      readBattery()
+        .then((next) => {
+          if (!cancelled) setBattery(next);
+        })
+        .catch((e: unknown) => {
+          if (!cancelled) setError(errorMessage(e));
+        });
+    };
+    read();
+    // 用户去系统页面开权限再回来时，不重建页面也能刷新状态
+    window.addEventListener('focus', read);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', read);
+    };
+  }, []);
+
+  const authorize = async () => {
+    setBusy('vpn');
+    setError(null);
+    try {
+      const result = await vpnPrepare();
+      // prepare 在已授权时不弹框：成功就说明授权已经可用，误报也只会让用户多看一步
+      toast.show(result.granted ? 'VPN 已授权' : '没有拿到 VPN 授权');
+      setVpn(await vpnStatus());
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const askNotification = async () => {
+    setBusy('notification');
+    setError(null);
+    try {
+      const next = await requestNotificationPermission();
+      setNotification(next.state);
+      toast.show(next.state === 'granted' ? '通知权限已开启' : '通知权限仍未开启');
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // ColorOS / MIUI 把「读取应用列表」单独管着；授权后分应用页会自动重读，这里只需要刷新状态
+  const askAppList = async () => {
+    setBusy('appList');
+    setError(null);
+    try {
+      const next = await requestAppListPermission();
+      setAppList(next.state);
+      toast.show(next.state === 'granted' ? '已允许读取应用列表' : '读取应用列表仍未允许');
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const askBattery = async () => {
+    setBusy('battery');
+    setError(null);
+    try {
+      await requestIgnoreBatteryOptimization();
+      toast.show('请在系统页面里选择「不限制」');
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const vpnText =
+    vpn === null ? '读取中…' : vpn.running ? '已连接' : vpn.error !== null ? '连接失败' : '未连接';
+
+  return (
+    <Panel title="Android">
+      <div className="flex flex-col">
+        <SettingRow
+          title="VPN"
+          hint={vpn?.error ?? '首次连接时系统会弹出 VPN 授权框；授权被撤销后连接时会重新请求'}
+          action={
+            vpn?.running !== true && (
+              <button
+                type="button"
+                className={BUTTON_TALL}
+                disabled={busy !== null}
+                onClick={() => {
+                  void authorize();
+                }}
+              >
+                去授权
+              </button>
+            )
+          }
+        >
+          <p className="text-xs text-fg-muted">{vpnText}</p>
+        </SettingRow>
+
+        <SettingRow
+          title="通知权限"
+          hint={notificationHint(notification)}
+          action={
+            permissionCanRequest(notification) && (
+              <button
+                type="button"
+                className={BUTTON_TALL}
+                disabled={busy !== null}
+                onClick={() => {
+                  void askNotification();
+                }}
+              >
+                允许
+              </button>
+            )
+          }
+        >
+          <p className="text-xs text-fg-muted">{permissionText(notification, 'notification')}</p>
+        </SettingRow>
+
+        <SettingRow
+          title="读取应用列表"
+          hint={appListHint(appList)}
+          action={
+            permissionCanRequest(appList) && (
+              <button
+                type="button"
+                className={BUTTON_TALL}
+                disabled={busy !== null}
+                onClick={() => {
+                  void askAppList();
+                }}
+              >
+                允许
+              </button>
+            )
+          }
+        >
+          <p className="text-xs text-fg-muted">{permissionText(appList, 'appList')}</p>
+        </SettingRow>
+
+        <SettingRow
+          title="电池优化"
+          hint={batteryHint(battery === null ? null : battery.ignoring)}
+          action={
+            battery !== null &&
+            !battery.ignoring && (
+              <button
+                type="button"
+                className={BUTTON_TALL}
+                disabled={busy !== null}
+                onClick={() => {
+                  void askBattery();
+                }}
+              >
+                去设置
+              </button>
+            )
+          }
+        >
+          <p className="text-xs text-fg-muted">
+            {battery === null ? '读取中…' : battery.ignoring ? '已豁免' : '未豁免'}
+          </p>
+        </SettingRow>
+
+        <button
+          type="button"
+          onClick={() => {
+            onOpenPerApp?.();
+          }}
+          className="flex min-h-14 w-full items-center gap-3 border-t border-line py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm">分应用代理</span>
+            <span className="mt-0.5 block text-xs text-fg-muted">
+              只让选中的应用走 VPN，或者绕过选中的应用
+            </span>
+          </span>
+          <ChevronRight aria-hidden size={16} className="shrink-0 text-fg-muted" />
+        </button>
+      </div>
+      {error !== null && (
+        <p role="alert" className="mt-2 text-xs text-danger">
+          {error}
+        </p>
+      )}
+    </Panel>
+  );
+}
+
+/** 设置行：标题 + 可选的一句说明 + 右侧操作；`children` 放在标题下面（状态文字） */
+function SettingRow({
+  title,
+  hint,
+  action,
+  children,
+}: {
+  title: string;
+  hint: string;
+  action?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 border-b border-line py-3 last:border-b-0">
+      <div className="min-w-0 flex-1">
+        <p className="text-sm">{title}</p>
+        {children}
+        {hint !== '' && <p className="mt-0.5 text-xs leading-5 text-fg-muted">{hint}</p>}
+      </div>
+      {action != null && <div className="shrink-0">{action}</div>}
+    </div>
+  );
+}
+
+/** Android 的配置迁移：系统「创建 / 打开文档」选择器，确认和结果弹层与桌面共用 */
+function AndroidTransferPanel({ onImported }: { onImported: () => void }) {
+  const toast = useToast();
+  const [exportOpen, setExportOpen] = useState(false);
+  const [importText, setImportText] = useState<string | null>(null);
+  const [backupDir, setBackupDir] = useState('');
+  const [report, setReport] = useState<ImportReport | null>(null);
+  const [picking, setPicking] = useState(false);
+
+  const chooseImport = () => {
+    setPicking(true);
+    pickImportText()
+      // 先取备份目录再弹确认框：用户要知道备份会出现在哪，才决定要不要导入
+      .then(async (text) => {
+        if (text === null) return;
+        setBackupDir(await configBackupDir());
+        setImportText(text);
       })
-      .catch((err: unknown) => {
-        setBusy(false);
-        setError(errorMessage(err));
+      .catch((e: unknown) => {
+        toast.show(errorMessage(e), { tone: 'error' });
+      })
+      .finally(() => {
+        setPicking(false);
       });
   };
 
   return (
-    <Modal title="导出配置" busy={busy} onClose={onClose}>
-      <form className="flex flex-col gap-3" onSubmit={submit}>
-        <p className="text-sm">
-          导出的文件里有订阅链接和其中的 token，等同于密码，请不要发给别人。
-        </p>
-        <p className="text-xs text-fg-muted">
-          文件里包含订阅、覆盖规则、智能组、链式代理和相关设置；节点、探测样本、流量统计和桌面专属设置不带。
-        </p>
-        <DialogActions
-          busy={busy}
-          busyText="正在导出…"
-          submitText="选择保存位置"
-          error={error}
-          onClose={onClose}
-        />
-      </form>
-    </Modal>
-  );
-}
-
-function ImportDialog({
-  path,
-  backupDir,
-  onClose,
-  onDone,
-  onError,
-}: {
-  path: string;
-  backupDir: string;
-  onClose: () => void;
-  onDone: (report: ImportReport) => void;
-  /** 失败时关掉确认框，用 toast 显示后端原文 */
-  onError: (message: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-
-  const submit = (e: SyntheticEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    importConfig(path).then(onDone, (err: unknown) => {
-      setBusy(false);
-      onError(errorMessage(err));
-    });
-  };
-
-  return (
-    <Modal title="导入配置" busy={busy} onClose={onClose}>
-      <form className="flex flex-col gap-3" onSubmit={submit}>
-        <p className="text-sm">
-          导入会整体替换当前的订阅、覆盖规则、智能组、链式代理和相关设置。
-        </p>
-        <div className="text-sm">
-          导入前会自动备份当前配置到
-          <span className="mt-1 block font-mono text-xs break-all text-fg-muted select-text">
-            {backupDir}
-          </span>
+    <Panel title="配置迁移">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm">导出配置</p>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            订阅、覆盖规则、智能组、链式代理和设置导出成一个文件，换台设备导入即可还原
+          </p>
         </div>
-        <DialogActions
-          busy={busy}
-          busyText="正在导入…"
-          submitText="导入"
-          error={null}
-          onClose={onClose}
-        />
-      </form>
-    </Modal>
-  );
-}
-
-function ImportReportDialog({
-  report,
-  onClose,
-}: {
-  report: ImportReport;
-  onClose: () => void;
-}) {
-  return (
-    <Modal title="导入完成" busy={false} onClose={onClose}>
-      <div className="flex flex-col gap-3 text-sm">
-        <p>
-          已导入 {report.subscriptions} 个订阅、{report.overrideRules} 条覆盖规则、
-          {report.smartGroups} 个智能组、{report.nodeFronts} 条链式代理。
-        </p>
-        {report.refreshFailed.length > 0 && (
-          <section>
-            <h3 className="text-xs font-medium text-fg-muted">这些订阅没有刷新成功</h3>
-            <ul className="mt-1 flex flex-col gap-1 text-xs">
-              {report.refreshFailed.map((failure) => (
-                <li key={failure.name}>
-                  <span className="font-medium">{failure.name}</span>：{failure.reason}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        {report.unresolved.length > 0 && (
-          <section>
-            <h3 className="text-xs font-medium text-fg-muted">
-              这些节点暂时没找到，订阅刷新成功后会自动接回
-            </h3>
-            <ul className="mt-1 flex flex-col gap-1 text-xs">
-              {report.unresolved.map((ref) => (
-                <li key={`${ref.source}-${ref.owner}-${ref.node}`}>
-                  <span className="font-mono">{ref.node}</span>
-                  <span className="text-fg-muted"> · {ref.owner}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        {report.warnings.length > 0 && (
-          <ul role="alert" className="flex flex-col gap-1 text-xs text-danger">
-            {report.warnings.map((warning) => (
-              <li key={warning}>{warning}</li>
-            ))}
-          </ul>
-        )}
-        <div className="text-xs text-fg-muted">
-          导入前的配置已备份到
-          <span className="mt-1 block font-mono break-all select-text">{report.backupPath}</span>
-        </div>
-        <div className="flex justify-end">
-          <button type="button" className={PRIMARY_BUTTON} onClick={onClose}>
-            知道了
-          </button>
-        </div>
+        <button
+          type="button"
+          className={BUTTON_TALL}
+          onClick={() => {
+            setExportOpen(true);
+          }}
+        >
+          <Download aria-hidden size={14} />
+          导出
+        </button>
       </div>
-    </Modal>
+      <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3">
+        <div className="min-w-0">
+          <p className="text-sm">导入配置</p>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            整体替换当前的配置，导入前会自动备份；订阅刷新失败时先保留名称快照，之后刷新成功会自动接回
+          </p>
+        </div>
+        <button type="button" className={BUTTON_TALL} disabled={picking} onClick={chooseImport}>
+          <Upload aria-hidden size={14} />
+          {picking ? '选择中…' : '导入'}
+        </button>
+      </div>
+      {exportOpen && (
+        <AndroidExportDialog
+          onClose={() => {
+            setExportOpen(false);
+          }}
+          onDone={(name) => {
+            setExportOpen(false);
+            toast.show(`已导出到 ${name}`);
+          }}
+        />
+      )}
+      {importText !== null && (
+        <ImportConfirmDialog
+          backupDir={backupDir}
+          onImport={() => importConfigText(importText)}
+          onClose={() => {
+            setImportText(null);
+          }}
+          onDone={(next) => {
+            setImportText(null);
+            setReport(next);
+            onImported();
+          }}
+          onError={(message) => {
+            setImportText(null);
+            toast.show(message, { tone: 'error' });
+          }}
+        />
+      )}
+      {report !== null && (
+        <ImportReportDialog
+          report={report}
+          onClose={() => {
+            setReport(null);
+          }}
+        />
+      )}
+    </Panel>
   );
 }
 

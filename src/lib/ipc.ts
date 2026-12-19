@@ -956,3 +956,42 @@ export interface ScreenState {
 export function screenState(): Promise<ScreenState> {
   return invoke<ScreenState>('screen_state');
 }
+
+// ---- Android 导出导入（fg-mobile-ui U2，design §7） ----
+// 桌面走 plugin-dialog 的文件路径；Android 的系统文档选择器只给 Uri，没有路径，
+// 所以文本由 Rust 生成 / 校验，Kotlin 只负责选文件、读写 Uri。
+
+/** 导出文件名：和桌面的默认名一致，日期用本地时间 */
+export function exportFileName(): string {
+  return `fluxgate-config-${compactDate()}.json`;
+}
+
+/**
+ * Android 导出：Rust 先生成配置文本，再交给系统「创建文档」选择器写入。
+ * 返回实际保存的文件名；用户取消返回 null。
+ */
+export function saveExportText(fileName: string): Promise<string | null> {
+  return invoke<string | null>('save_export_text', { fileName });
+}
+
+/**
+ * Android 导入：系统「打开文档」选择器 + 读取文本（Kotlin 侧上限 16 MiB）。
+ * 用户取消返回 null；随后交给 `importConfigText` 走与桌面相同的确认和导入流程。
+ */
+export function pickImportText(): Promise<string | null> {
+  return invoke<string | null>('pick_import_text');
+}
+
+/** 「用 FluxGate 打开」收到的待导入：text 有值时进导入确认，error 有值时直接提示 */
+export interface PendingImport {
+  text: string | null;
+  error: string | null;
+}
+
+/**
+ * 取走 Kotlin 存下的待导入文本（启动 / 回到前台时调用，design §7）。
+ * 一次只取一份：取完即清，避免每次回到前台都重复弹确认。
+ */
+export function takePendingImport(): Promise<PendingImport> {
+  return invoke<PendingImport>('take_pending_import');
+}

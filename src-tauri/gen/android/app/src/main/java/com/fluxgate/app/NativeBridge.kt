@@ -29,4 +29,10 @@ object NativeBridge {
 
     /** 通知栏「切换模式」：真正的设置变更在 Rust 里做（要重新编译并下发配置）。 */
     @JvmStatic external fun nativeSetMode(mode: String)
+
+    /** 「用 FluxGate 打开」/ 系统分享进来的配置文本，交给 Rust 等待前端来取（design §7）。 */
+    @JvmStatic external fun nativeSetPendingImport(text: String)
+
+    /** 读不了或超过 16 MiB：前端直接弹错误，不进入导入确认。 */
+    @JvmStatic external fun nativeSetPendingImportError(message: String)
 }
