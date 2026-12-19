@@ -24,7 +24,8 @@ use crate::compiler;
 use crate::db;
 use crate::{Core, SysProxyOp, runtime};
 
-const SETTINGS_KEY: &str = "core.settings";
+// 配置导出导入要读同一份内核设置
+pub(crate) const SETTINGS_KEY: &str = "core.settings";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::fetch::UserInfo;
@@ -11,7 +11,7 @@ use super::parse::{self, Parsed};
 use super::region;
 use crate::error::{AppError, AppResult};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Remote,
@@ -314,6 +314,9 @@ pub fn save_success(
             source_config
         ],
     )?;
+    // 导入时写下的负数占位 id 在节点到位后按名称接回真实 id。没有占位行时只是几条走不到行的 UPDATE；
+    // 放在这里，最后一个启用订阅加载成功的那次调用满足 reattach 的前置条件，一次性接回，不需要额外调度
+    crate::transfer::reattach(tx)?;
     Ok(())
 }
 

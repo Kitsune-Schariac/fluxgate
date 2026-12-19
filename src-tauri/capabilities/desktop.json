@@ -1,12 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
-  "description": "桌面专属：开机自启开关。自启插件只在 Windows 上注册，Android 上没有这组权限",
+  "description": "桌面专属：开机自启开关、选择配置文件（打开 / 保存对话框）。这两个插件只在 Windows 上注册，Android 上没有这组权限",
   "windows": ["main"],
   "platforms": ["windows"],
   "permissions": [
     "autostart:allow-enable",
     "autostart:allow-disable",
-    "autostart:allow-is-enabled"
+    "autostart:allow-is-enabled",
+    "dialog:allow-open",
+    "dialog:allow-save"
   ]
 }

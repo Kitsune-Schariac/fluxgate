@@ -83,7 +83,9 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec![AUTOSTART_ARG]),
-        ));
+        ))
+        // 选择导入 / 导出文件的对话框；Android 走系统文件选择器（fg-mobile-ui），不注册这个插件
+        .plugin(tauri_plugin_dialog::init());
 
     let app = builder
         .setup(|app| {
@@ -183,6 +185,9 @@ pub fn run() {
             commands::stop_realtime,
             commands::get_traffic_trend,
             commands::get_traffic_top,
+            commands::export_config,
+            commands::import_config,
+            commands::config_backup_dir,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");

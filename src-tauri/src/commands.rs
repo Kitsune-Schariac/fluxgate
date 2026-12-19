@@ -389,3 +389,43 @@ pub async fn get_traffic_top(
 ) -> AppResult<TrafficTop> {
     stats.top(from, to, dimension, limit).await
 }
+
+// ---- 配置导出导入（crates/fluxgate-core/src/transfer.rs） ----
+
+/// 导入文件上限：正常配置只有几百 KiB，超过这个数多半是选错了文件。
+const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// 导出到用户选定的路径。文件内容由前端弹的确认框提醒用户「有订阅 token，等同于密码」。
+#[tauri::command]
+pub fn export_config(core: State<'_, Arc<Core>>, path: String) -> AppResult<()> {
+    let text = fluxgate_core::transfer::export(&core)?;
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn import_config(
+    core: State<'_, Arc<Core>>,
+    path: String,
+) -> AppResult<fluxgate_core::transfer::ImportReport> {
+    // 先看大小再读：误选了几百 MiB 的文件时不能先把它整个读进内存再拒
+    if std::fs::metadata(&path)?.len() > MAX_IMPORT_BYTES {
+        return Err(AppError::Transfer(
+            "文件太大，不是 FluxGate 配置文件".into(),
+        ));
+    }
+    let bytes = std::fs::read(path)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| AppError::Transfer("不是 FluxGate 配置文件".into()))?;
+    // 导入要刷新订阅、等内核设置落地，不能借用 State 跨 await
+    let ctx = Arc::clone(core.inner());
+    fluxgate_core::transfer::import(&ctx, &text).await
+}
+
+/// 导入确认框里要告诉用户自动备份放在哪。
+#[tauri::command]
+pub fn config_backup_dir(core: State<'_, Arc<Core>>) -> String {
+    fluxgate_core::transfer::backup_dir(&core)
+        .display()
+        .to_string()
+}

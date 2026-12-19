@@ -7,11 +7,12 @@
 
 mod chain;
 mod compile;
-mod model;
+// 配置导出导入要按名称重映射模型里的节点、智能组目标，直接复用这里的类型与校验
+pub(crate) mod model;
 mod preset;
 // 切换引擎复用同一套引擎构造与变量表
 pub(crate) mod score;
-mod store;
+pub(crate) mod store;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};

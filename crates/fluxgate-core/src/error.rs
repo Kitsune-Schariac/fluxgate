@@ -24,6 +24,10 @@ pub enum AppError {
     #[error("{0}")]
     Compiler(String),
 
+    /// 配置文件的导出导入失败，消息已经是面向用户的完整句子
+    #[error("{0}")]
+    Transfer(String),
+
     #[error("内部错误：{0}")]
     Internal(String),
 }
@@ -44,6 +48,15 @@ mod tests {
 
     #[test]
     fn serializes_as_user_facing_message() {
+        let err = AppError::Transfer("这个文件来自更新版本的 FluxGate".into());
+        assert_eq!(
+            serde_json::to_string(&err).expect("serialize"),
+            "\"这个文件来自更新版本的 FluxGate\""
+        );
+    }
+
+    #[test]
+    fn schema_too_new_is_serialized_as_well() {
         let err = AppError::SchemaTooNew {
             found: 9,
             supported: 1,

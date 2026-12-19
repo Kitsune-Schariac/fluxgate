@@ -2,6 +2,7 @@
 // 类型与 src-tauri/src/commands.rs、src-tauri/src/core/mod.rs 的结构体一一对应（Rust 侧 serde camelCase）
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { open, save } from '@tauri-apps/plugin-dialog';
 
 export interface AppInfo {
   version: string;
@@ -741,4 +742,77 @@ export function getTrafficTop(
   limit: number,
 ): Promise<TrafficTop> {
   return invoke<TrafficTop>('get_traffic_top', { from, to, dimension, limit });
+}
+
+// ---- 配置迁移（src-tauri/src/commands.rs、fluxgate-core/src/transfer.rs） ----
+
+/** rule：覆盖规则的目标节点；smartGroup：智能组手选池；front：链式代理的落地或前置目标 */
+export type UnresolvedSource = 'rule' | 'smartGroup' | 'front';
+
+export interface UnresolvedRef {
+  source: UnresolvedSource;
+  /** 界面上的出处，例如「规则 #3 DOMAIN-SUFFIX example.com」 */
+  owner: string;
+  /** 接不回的节点名 */
+  node: string;
+}
+
+export interface RefreshFailure {
+  name: string;
+  reason: string;
+}
+
+/** 导入结果（transfer.rs 的 ImportReport） */
+export interface ImportReport {
+  subscriptions: number;
+  overrideRules: number;
+  smartGroups: number;
+  nodeFronts: number;
+  /** 刷新失败的订阅：名称 + 原因 */
+  refreshFailed: RefreshFailure[];
+  /** 仍接不回的节点引用，订阅刷新成功后会自动接回 */
+  unresolved: UnresolvedRef[];
+  warnings: string[];
+  /** 导入前自动备份写到了哪 */
+  backupPath: string;
+}
+
+function compactDate(): string {
+  const now = new Date();
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${String(now.getFullYear())}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+}
+
+/** 导出前先弹保存对话框；用户取消返回 null */
+export function pickExportPath(): Promise<string | null> {
+  return save({
+    title: '导出 FluxGate 配置',
+    defaultPath: `fluxgate-config-${compactDate()}.json`,
+    filters: [{ name: 'FluxGate 配置文件', extensions: ['json'] }],
+  });
+}
+
+/** 导入前先弹打开对话框；用户取消返回 null */
+export function pickImportPath(): Promise<string | null> {
+  return open({
+    title: '导入 FluxGate 配置',
+    multiple: false,
+    directory: false,
+    filters: [{ name: 'FluxGate 配置文件', extensions: ['json'] }],
+  });
+}
+
+/** 导出到用户选定的路径；文件里有订阅 token，界面负责先提醒再调 */
+export function exportConfig(path: string): Promise<void> {
+  return invoke('export_config', { path });
+}
+
+/** 整体替换当前配置，返回导入了什么、哪些引用暂时接不回。失败时当前配置保持不变 */
+export function importConfig(path: string): Promise<ImportReport> {
+  return invoke<ImportReport>('import_config', { path });
+}
+
+/** 导入确认框里告诉用户自动备份放在哪 */
+export function configBackupDir(): Promise<string> {
+  return invoke<string>('config_backup_dir');
 }
