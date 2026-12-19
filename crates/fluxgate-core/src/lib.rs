@@ -13,6 +13,7 @@ pub mod engine;
 pub mod error;
 pub mod stats;
 pub mod subscription;
+pub mod transfer;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};

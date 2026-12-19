@@ -4,8 +4,9 @@
 //! 任何一步失败都不动节点，只记录失败原因；新增订阅要首次更新成功才建档，填错的链接不会留下空订阅。
 //! 本模块不把节点写进内核配置：每次变化后通知 fg-compiler，由它读 `nodes.raw` 重新编译下发。
 
-mod fetch;
-mod parse;
+// 配置导出导入要复用同一套 URL 校验与订阅内容解析
+pub(crate) mod fetch;
+pub(crate) mod parse;
 mod region;
 pub(crate) mod store;
 mod uri;
@@ -26,7 +27,7 @@ use fetch::UserInfo;
 use parse::Parsed;
 use store::Kind;
 
-const DEFAULT_USER_AGENT: &str = "clash.meta";
+pub(crate) const DEFAULT_USER_AGENT: &str = "clash.meta";
 const DEFAULT_INTERVAL_MIN: i64 = 24 * 60;
 /// 更新间隔上限 30 天：再长的间隔和不自动更新没有区别
 const MAX_INTERVAL_MIN: i64 = 30 * 24 * 60;
