@@ -87,6 +87,10 @@ pub fn run() {
         // 选择导入 / 导出文件的对话框；Android 走系统文件选择器（fg-mobile-ui），不注册这个插件
         .plugin(tauri_plugin_dialog::init());
 
+    // 内联 Tauri 插件：注册 app 模块里的 VpnPlugin，VPN 命令经它进 Kotlin
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::vpn_plugin());
+
     let app = builder
         .setup(|app| {
             // Android 上数据目录必须等于 Kotlin 的 filesDir（VpnService、内核和核心共用同一个目录，
@@ -104,9 +108,16 @@ pub fn run() {
             let sink: Arc<dyn EventSink> = Arc::new(TauriSink(app.handle().clone()));
             #[cfg(windows)]
             let platform: Arc<dyn Platform> = Arc::new(DesktopPlatform::default());
-            // R2 之前 Android 还没有 VPN 服务和内核子进程，这里只是占位
             #[cfg(target_os = "android")]
-            let platform: Arc<dyn Platform> = Arc::new(AndroidPlatform);
+            let platform: Arc<dyn Platform> = {
+                let platform = Arc::new(AndroidPlatform::new(
+                    android::data_dir()?,
+                    android::native_lib_dir()?,
+                ));
+                // JNI 回调和命令都靠这个单例找到托管方；必须在 Core::start 之前挂上
+                android::init(app.handle(), Arc::clone(&platform));
+                platform
+            };
             let core = Core::start(data_dir, platform, Some(sink)).inspect_err(|e| {
                 tracing::error!(error = %e, "初始化失败");
             })?;
@@ -188,6 +199,17 @@ pub fn run() {
             commands::export_config,
             commands::import_config,
             commands::config_backup_dir,
+            // Android 专属（src/android/commands.rs）：desktop 构建里这些模块不存在，match 分支按 cfg 去掉
+            #[cfg(target_os = "android")]
+            android::commands::vpn_prepare,
+            #[cfg(target_os = "android")]
+            android::commands::vpn_connect,
+            #[cfg(target_os = "android")]
+            android::commands::vpn_disconnect,
+            #[cfg(target_os = "android")]
+            android::commands::vpn_status,
+            #[cfg(target_os = "android")]
+            android::commands::import_config_text,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");

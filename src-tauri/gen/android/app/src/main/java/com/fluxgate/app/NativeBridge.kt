@@ -3,10 +3,23 @@ package com.fluxgate.app
 /**
  * Kotlin → Rust 的 JNI 入口。
  *
- * 不自己 System.loadLibrary：Tauri 的 WryActivity.onCreate 里已经经 Rust 对象加载过 so。
- * R2 在这里补 nativeOnActivityCreated / nativeOnTun / nativeOnTunClosed 等回调。
+ * 不自己 System.loadLibrary：Tauri 的 WryActivity.onCreate 里已经加载过 so。
+ * 调用方：MainActivity（初始化 / Activity 重建）、FluxVpnService（TUN fd / 错误）。
+ * 对应的 Rust 函数在 `src-tauri/src/android/mod.rs`，函数名带 `Java_com_fluxgate_app_NativeBridge_` 前缀。
  */
 object NativeBridge {
-  /** 把 Context.filesDir 交给 Rust：核心、内核、VpnService 共用这一个数据目录（父任务 design §2）。 */
-  @JvmStatic external fun nativeInit(filesDir: String)
+    /** 在 Tauri 初始化之前把两个目录交给 Rust：核心、内核和 VpnService 共用同一个 filesDir。 */
+    @JvmStatic external fun nativeInit(filesDir: String, nativeLibraryDir: String)
+
+    /** Activity 重建时通知 Rust：Tauri 还活着但窗口随旧 Activity 没了，需要重建主窗口。 */
+    @JvmStatic external fun nativeOnActivityCreated()
+
+    /** detachFd() 之后 fd 的所有权交给 Rust；这个函数只记状态，不在主线程等内核。 */
+    @JvmStatic external fun nativeOnTun(fd: Int)
+
+    /** VPN 断开 / 权限被收回：Rust 停内核并关闭 fd。幂等。 */
+    @JvmStatic external fun nativeOnTunClosed()
+
+    /** 服务里的失败原因，经 Rust 推给界面（`vpn-error` 事件）。 */
+    @JvmStatic external fun nativeOnVpnError(message: String)
 }
