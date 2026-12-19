@@ -4,8 +4,9 @@ package com.fluxgate.app
  * Kotlin → Rust 的 JNI 入口。
  *
  * 不自己 System.loadLibrary：Tauri 的 WryActivity.onCreate 里已经加载过 so。
- * 调用方：MainActivity（初始化 / Activity 重建）、FluxVpnService（TUN fd / 错误）。
- * 对应的 Rust 函数在 `src-tauri/src/android/mod.rs`，函数名带 `Java_com_fluxgate_app_NativeBridge_` 前缀。
+ * 调用方：MainActivity（初始化 / Activity 重建）、FluxVpnService（TUN fd / 错误 / 熄屏）、
+ * 通知栏动作（切换模式）。对应的 Rust 函数在 `src-tauri/src/android/mod.rs`，
+ * 函数名带 `Java_com_fluxgate_app_NativeBridge_` 前缀。
  */
 object NativeBridge {
     /** 在 Tauri 初始化之前把两个目录交给 Rust：核心、内核和 VpnService 共用同一个 filesDir。 */
@@ -22,4 +23,10 @@ object NativeBridge {
 
     /** 服务里的失败原因，经 Rust 推给界面（`vpn-error` 事件）。 */
     @JvmStatic external fun nativeOnVpnError(message: String)
+
+    /** 熄屏 / 亮屏：引擎据此把探测降频（M9）。只改一个布尔，不会阻塞。 */
+    @JvmStatic external fun nativeOnScreen(on: Boolean)
+
+    /** 通知栏「切换模式」：真正的设置变更在 Rust 里做（要重新编译并下发配置）。 */
+    @JvmStatic external fun nativeSetMode(mode: String)
 }

@@ -859,3 +859,81 @@ export function onVpnError(handler: (message: string) => void): Promise<Unlisten
 export function importConfigText(text: string): Promise<ImportReport> {
   return invoke<ImportReport>('import_config_text', { text });
 }
+
+// ---- Android 分应用代理 / 应用列表 / 通知 / 电池 / 熄屏（R3） ----
+
+/** off：全部应用走 VPN（只排除自己）；allow：只有白名单走；deny：黑名单不走 */
+export type PerAppMode = 'off' | 'allow' | 'deny';
+
+/** 对应 fluxgate_core::per_app::PerAppConfig（settings 表的 android.per_app） */
+export interface PerAppConfig {
+  mode: PerAppMode;
+  /** 白名单模式的包名 */
+  allow: string[];
+  /** 黑名单模式的包名 */
+  deny: string[];
+}
+
+export function perAppGet(): Promise<PerAppConfig> {
+  return invoke<PerAppConfig>('per_app_get');
+}
+
+/** 保存会规整名单（去空、去重、剔除自身）；白名单为空时拒绝保存。VPN 在跑会短暂断网 */
+export function perAppSet(config: PerAppConfig): Promise<PerAppConfig> {
+  return invoke<PerAppConfig>('per_app_set', { config });
+}
+
+/** 装了并且申请了 INTERNET 权限的应用；system 是系统应用 */
+export interface AndroidApp {
+  package: string;
+  label: string;
+  system: boolean;
+}
+
+export function listApps(): Promise<AndroidApp[]> {
+  return invoke<AndroidApp[]>('list_apps');
+}
+
+/** 48dp 图标的 PNG（base64）；取不到时是 null。要按可见区域懒加载并缓存 */
+export function appIcon(pkg: string): Promise<string | null> {
+  return invoke<string | null>('app_icon', { package: pkg });
+}
+
+/** Android 13 以下没有通知权限，返回 not_required */
+export type NotificationPermission = 'granted' | 'denied' | 'not_required';
+
+export interface PermissionState {
+  state: NotificationPermission;
+}
+
+export function notificationPermission(): Promise<PermissionState> {
+  return invoke<PermissionState>('notification_permission');
+}
+
+/** 弹系统权限框，返回用户选完之后的真实状态 */
+export function requestNotificationPermission(): Promise<PermissionState> {
+  return invoke<PermissionState>('request_notification_permission');
+}
+
+export interface BatteryState {
+  /** 已经在电池优化白名单里 */
+  ignoring: boolean;
+}
+
+export function batteryOptimization(): Promise<BatteryState> {
+  return invoke<BatteryState>('battery_optimization');
+}
+
+/** 打开系统的「忽略电池优化」授权页 */
+export function requestIgnoreBatteryOptimization(): Promise<void> {
+  return invoke('request_ignore_battery_optimization');
+}
+
+export interface ScreenState {
+  /** false = 熄屏调度：只探各智能组的当前节点，间隔放大 */
+  screenOn: boolean;
+}
+
+export function screenState(): Promise<ScreenState> {
+  return invoke<ScreenState>('screen_state');
+}

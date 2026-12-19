@@ -4,7 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
@@ -18,13 +21,15 @@ import java.util.concurrent.Executors
  * 前台 VpnService：建 TUN、把 fd 交给 Rust，然后由 Rust 拉起并监管 mihomo（父任务 design §2、§4）。
  *
  * 只由界面启动：服务被系统杀掉后返回 START_NOT_STICKY，VPN 随之断开，用户重新打开应用手动连接。
- * 分应用名单和 IPv6 开关由 Rust 经插件命令传进来（R2 分应用固定为关闭）。
+ * 分应用名单、IPv6 开关和出站模式由 Rust 经插件命令传进来（存储与校验都在 Rust）。
  */
 class FluxVpnService : VpnService() {
     companion object {
         const val TAG = "FluxGate"
         const val ACTION_START = "com.fluxgate.app.START"
         const val ACTION_STOP = "com.fluxgate.app.STOP"
+        const val ACTION_CYCLE_MODE = "com.fluxgate.app.CYCLE_MODE"
+        const val ACTION_REESTABLISH = "com.fluxgate.app.REESTABLISH"
         const val EXTRA_PER_APP = "per_app"
         const val EXTRA_IPV6 = "ipv6"
         private const val CHANNEL = "vpn"
@@ -37,6 +42,26 @@ class FluxVpnService : VpnService() {
         /** 最近一次失败原因；成功后清空。插件原样交给 Rust，再经 `vpn-error` 推给界面 */
         @Volatile
         var lastError: String? = null
+
+        /** 当前出站模式（rule / global / direct）。Rust 在设置变化后经 `vpn_notify` 刷新 */
+        @Volatile
+        var mode = "rule"
+
+        /** 服务实例：插件要在没有 Invoke 的情况下刷新通知，只能从这里找 */
+        @Volatile
+        private var instance: FluxVpnService? = null
+
+        /** 插件命令 `vpn_notify`：Rust 的模式变了就刷新通知；服务没在跑时只记下模式 */
+        @JvmStatic
+        fun updateMode(next: String) {
+            mode = next
+            instance?.let { service ->
+                if (running) {
+                    service.getSystemService(NotificationManager::class.java)
+                        .notify(NOTIFICATION_ID, service.buildNotification())
+                }
+            }
+        }
     }
 
     // establish / geo 复制都会碰 IO，不能放在主线程
@@ -48,12 +73,42 @@ class FluxVpnService : VpnService() {
     @Volatile
     private var establishing = false
 
+    // 熄屏 / 亮屏要通知引擎降频（M9）：这两个广播只有动态注册的接收方能收到
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> NativeBridge.nativeOnScreen(false)
+                Intent.ACTION_SCREEN_ON -> NativeBridge.nativeOnScreen(true)
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        // 后台线程（Rust 的 JNI 调用）从这里拿 Context 查连接归属
+        OwnerResolver.init(this)
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        // 两个都是受保护的系统广播，Android 14 起用两参数重载注册是允许的
+        registerReceiver(screenReceiver, filter)
+        // 服务总是由界面（亮屏状态下）拉起，先把引擎的屏幕状态对齐
+        NativeBridge.nativeOnScreen(true)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopped = true
                 stopVpn("用户断开")
-                return START_NOT_STICKY
+            }
+            ACTION_CYCLE_MODE -> cycleMode()
+            ACTION_REESTABLISH -> {
+                val perApp = intent.getStringExtra(EXTRA_PER_APP) ?: "{\"mode\":\"off\"}"
+                val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
+                reestablish(perApp, ipv6)
             }
             else -> {
                 if (running || establishing) {
@@ -92,6 +147,15 @@ class FluxVpnService : VpnService() {
             NativeBridge.nativeOnTunClosed()
         }
         running = false
+        instance = null
+        try {
+            unregisterReceiver(screenReceiver)
+        } catch (e: IllegalArgumentException) {
+            // 没注册成功过（onCreate 里注册失败）时注销会抛，忽略即可
+            Log.w(TAG, "注销屏幕广播失败：$e")
+        }
+        // VPN 停了就不用省电了：不收尾的话引擎会一直按熄屏的低频调度，直到下次亮屏广播
+        NativeBridge.nativeOnScreen(true)
         worker.shutdown()
         super.onDestroy()
     }
@@ -141,7 +205,8 @@ class FluxVpnService : VpnService() {
             }
             val fd = descriptor.detachFd()
             running = true
-            // 只记状态，内核由 CoreManager 下一轮 tick 拉起；这里不在 Kotlin 主线程上等
+            // 只记状态，内核由 Rust 处理：首次连接等 CoreManager 下一轮 tick 拉起，
+            // 换名单时 Rust 会先停旧内核再用这个 fd 立刻拉起（V12）
             NativeBridge.nativeOnTun(fd)
             Log.i(TAG, "TUN 已建立 fd=$fd mode=${perApp.optString("mode", "off")} skipped=$skipped")
         } catch (e: Exception) {
@@ -151,8 +216,27 @@ class FluxVpnService : VpnService() {
     }
 
     /**
+     * 运行中改分应用名单：用新名单重新 establish，新 fd 交给 Rust，由它停旧内核并换 fd（V12）。
+     * 不能热切换：子进程的 fd 表在 exec 时就固定了，换了 fd 旧内核读的还是被系统重置的接口。
+     */
+    private fun reestablish(perAppJson: String, ipv6: Boolean) {
+        if (!running || establishing) {
+            Log.i(TAG, "VPN 没在运行或正在建接口，忽略这次重建请求")
+            return
+        }
+        establishing = true
+        worker.execute {
+            try {
+                establishAndHandOver(perAppJson, ipv6)
+            } finally {
+                establishing = false
+            }
+        }
+    }
+
+    /**
      * 父任务 design §5 的落地表。`allow` 预检后为空时必须退回 `off` 的调法：
-     * 一个都不加等于全部放行，连内核自己也会进 VPN，出站流量回环进 TUN。
+     * 一个都不加等于全部放行，连内核自己也会进 VPN，出站流量回环进 TUN（V13）。
      */
     private fun applyPerApp(builder: Builder, perApp: JSONObject, skipped: JSONArray) {
         val self = packageName
@@ -199,27 +283,26 @@ class FluxVpnService : VpnService() {
         }
     }
 
+    /** 通知栏「切换模式」：规则 → 全局 → 直连 循环。设置变更交给 Rust（要重新编译下发） */
+    private fun cycleMode() {
+        val next = when (mode) {
+            "rule" -> "global"
+            "global" -> "direct"
+            else -> "rule"
+        }
+        updateMode(next)
+        NativeBridge.nativeSetMode(next)
+    }
+
     private fun startForegroundCompat() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "VPN 连接期间常驻的通知"
+                description = "VPN 连接期间常驻的通知，带断开与切换模式两个动作"
                 setShowBadge(false)
             },
         )
-        val open = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = Notification.Builder(this, CHANNEL)
-            .setContentTitle("FluxGate")
-            .setContentText("VPN 已连接")
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .build()
+        val notification = buildNotification()
         // V8：Android 14+ 必须声明并传入前台服务类型；VPN 用 specialUse，不依赖「已是授权 VPN」的前提
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -230,6 +313,40 @@ class FluxVpnService : VpnService() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+    }
+
+    /** 连接状态 + 当前出站模式，带「切换模式」「断开」两个动作（父任务 design §7） */
+    private fun buildNotification(): Notification {
+        val modeLabel = when (mode) {
+            "global" -> "全局"
+            "direct" -> "直连"
+            else -> "规则"
+        }
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        fun action(id: Int, action: String) = PendingIntent.getService(
+            this,
+            id,
+            Intent(this, FluxVpnService::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL)
+            .setContentTitle("FluxGate")
+            .setContentText("VPN 已连接 · 出站模式：$modeLabel")
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(null, "切换模式", action(1, ACTION_CYCLE_MODE)).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(null, "断开", action(2, ACTION_STOP)).build(),
+            )
+            .build()
     }
 
     private fun fail(message: String) {

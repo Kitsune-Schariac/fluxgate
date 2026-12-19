@@ -1,26 +1,46 @@
 package com.fluxgate.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
 import android.net.VpnService
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Base64
+import android.util.Log
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONArray
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 
 /**
  * Rust → Kotlin 的应用内 Tauri 插件（`register_android_plugin`）。
  *
  * PluginManager 是进程级单例，插件实例跨 Activity 存活，但构造时拿到的是第一个 Activity。
- * 需要 Activity 的场景（VPN 授权弹框）交给 `startActivityForResult`，由它按当前 Activity 启动。
- * 命令名与 Rust 侧 `call_vpn_plugin` 里的字符串一致，用 snake_case。
+ * 需要 Activity 的场景（VPN 授权弹框、通知权限）交给 `startActivityForResult` / `handle.requestPermissions`，
+ * 它们自己按当前 Activity 启动。命令名与 Rust 侧 `call_vpn_plugin` 里的字符串一致，用 snake_case。
+ *
+ * 凡是查包、查连接归属、读图标的命令都切到后台线程（V5：主线程调 `getConnectionOwnerUid`
+ * 会抛 NetworkOnMainThreadException，查几百个包也能卡掉一帧以上）。
  */
 @TauriPlugin
 class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     private val app = activity.applicationContext
+    private val worker = Executors.newSingleThreadExecutor()
+    private val packageManager: PackageManager = app.packageManager
 
     /** 需要授权时弹系统对话框，结果经 `onPrepared` 回传；已经授权过直接 granted。 */
     @Command
@@ -39,7 +59,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * 拉起前台服务。分应用设置和 IPv6 开关随 Intent 传给服务；服务只读这一份，
+     * 拉起前台服务。分应用设置、IPv6 开关和出站模式随 Intent 传给服务；服务只读这一份，
      * 不自己查数据库（设置的存储和校验在 Rust）。
      */
     @Command
@@ -47,11 +67,28 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.getArgs()
         val perApp = args.optJSONObject("perApp")?.toString() ?: "{\"mode\":\"off\"}"
         val ipv6 = args.optBoolean("ipv6", false)
+        FluxVpnService.mode = args.optString("mode", "rule")
         val intent = Intent(app, FluxVpnService::class.java)
             .setAction(FluxVpnService.ACTION_START)
             .putExtra(FluxVpnService.EXTRA_PER_APP, perApp)
             .putExtra(FluxVpnService.EXTRA_IPV6, ipv6)
         app.startForegroundService(intent)
+        invoke.resolve(JSObject().put("started", true))
+    }
+
+    /** 运行中改分应用名单：服务用新名单重建 TUN，Rust 收到新 fd 后停旧内核并换 fd（V12）。 */
+    @Command
+    fun vpn_reestablish(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val perApp = args.optJSONObject("perApp")?.toString() ?: "{\"mode\":\"off\"}"
+        val ipv6 = args.optBoolean("ipv6", false)
+        // 用 startService 而不是 startForegroundService：服务已经在跑，这里只是让它多收一个动作
+        app.startService(
+            Intent(app, FluxVpnService::class.java)
+                .setAction(FluxVpnService.ACTION_REESTABLISH)
+                .putExtra(FluxVpnService.EXTRA_PER_APP, perApp)
+                .putExtra(FluxVpnService.EXTRA_IPV6, ipv6),
+        )
         invoke.resolve(JSObject().put("started", true))
     }
 
@@ -72,5 +109,151 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         out.put("running", FluxVpnService.running)
         FluxVpnService.lastError?.let { out.put("error", it) }
         invoke.resolve(out)
+    }
+
+    /** 出站模式变化（界面里改设置、通知栏按钮改的）后刷新通知文案，父任务 design §7 */
+    @Command
+    fun vpn_notify(invoke: Invoke) {
+        FluxVpnService.updateMode(invoke.getArgs().optString("mode", "rule"))
+        invoke.resolve()
+    }
+
+    /** 装了并且申请了 INTERNET 权限的应用（父任务 design §5）。查包在后台线程，按应用名排序给界面直接用。 */
+    @Command
+    fun list_apps(invoke: Invoke) {
+        worker.execute {
+            try {
+                val entries = mutableListOf<Triple<String, String, Boolean>>()
+                packageManager.getInstalledApplications(0).forEach { info ->
+                    if (!hasInternetPermission(info.packageName)) {
+                        return@forEach
+                    }
+                    val system =
+                        (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                    entries.add(
+                        Triple(
+                            packageManager.getApplicationLabel(info).toString(),
+                            info.packageName,
+                            system,
+                        ),
+                    )
+                }
+                val apps = JSONArray()
+                entries.sortedBy { it.first.lowercase() }.forEach { (label, packageName, system) ->
+                    apps.put(
+                        JSObject()
+                            .put("package", packageName)
+                            .put("label", label)
+                            .put("system", system),
+                    )
+                }
+                invoke.resolve(JSObject().put("apps", apps))
+            } catch (e: Exception) {
+                Log.e(FluxVpnService.TAG, "读取应用列表失败", e)
+                invoke.reject("读取应用列表失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** 48dp 的图标（PNG 的 base64）。前端按可见区域懒加载，别一次全要 */
+    @Command
+    fun app_icon(invoke: Invoke) {
+        val packageName = invoke.getArgs().optString("package", "")
+        if (packageName.isEmpty()) {
+            invoke.reject("缺少包名")
+            return
+        }
+        worker.execute {
+            val icon = try {
+                iconPng(packageName)?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+            } catch (e: Exception) {
+                Log.w(FluxVpnService.TAG, "读取 $packageName 的图标失败", e)
+                null
+            }
+            invoke.resolve(JSObject().put("icon", icon))
+        }
+    }
+
+    @Command
+    fun notification_permission(invoke: Invoke) {
+        invoke.resolve(JSObject().put("state", notificationState()))
+    }
+
+    /**
+     * 弹系统的通知权限框。用户答完由 `onNotificationPermission` 回真实状态：
+     * 拒绝也不影响前台服务，只是通知不显示。
+     */
+    @Command
+    fun request_notification_permission(invoke: Invoke) {
+        if (notificationState() != "denied") {
+            invoke.resolve(JSObject().put("state", notificationState()))
+            return
+        }
+        val target = handle
+        if (target == null) {
+            invoke.reject("插件还没就绪，请稍后再试")
+            return
+        }
+        target.requestPermissions(
+            invoke,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            "onNotificationPermission",
+        )
+    }
+
+    @PermissionCallback
+    fun onNotificationPermission(invoke: Invoke) {
+        invoke.resolve(JSObject().put("state", notificationState()))
+    }
+
+    @Command
+    fun battery_optimization(invoke: Invoke) {
+        val power = app.getSystemService(PowerManager::class.java)
+        val ignoring = power?.isIgnoringBatteryOptimizations(app.packageName) == true
+        invoke.resolve(JSObject().put("ignoring", ignoring))
+    }
+
+    /** 打开系统的「忽略电池优化」授权页（建议项，不是必需，父任务 design §6） */
+    @Command
+    fun request_ignore_battery_optimization(invoke: Invoke) {
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${app.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            app.startActivity(intent)
+            invoke.resolve(JSObject().put("requested", true))
+        } catch (e: Exception) {
+            invoke.reject("系统没有电池优化设置页：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun hasInternetPermission(packageName: String): Boolean = try {
+        packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions
+            ?.contains(Manifest.permission.INTERNET) == true
+    } catch (e: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    private fun notificationState(): String = when {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> "not_required"
+        app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED -> "granted"
+        else -> "denied"
+    }
+
+    /** 压成 48dp 的 PNG：几百个应用各传一张原图，内存和 IPC 都撑不住 */
+    private fun iconPng(packageName: String): ByteArray? {
+        val size = (48 * app.resources.displayMetrics.density).toInt().coerceAtLeast(48)
+        val drawable = packageManager.getApplicationIcon(packageName)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        return ByteArrayOutputStream().use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            out.toByteArray()
+        }
     }
 }

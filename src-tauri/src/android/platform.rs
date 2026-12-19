@@ -19,9 +19,10 @@ use tokio::sync::oneshot;
 use fluxgate_core::core::Backend;
 use fluxgate_core::core::api::Endpoint;
 use fluxgate_core::error::AppResult;
-use fluxgate_core::{Core, Platform, SysProxyOp, runtime};
+use fluxgate_core::{ConnOwnerQuery, Core, Platform, SysProxyOp, runtime};
 
 use super::kernel;
+use super::owners::OwnerCache;
 
 /// 停内核时最多等它自己收尾多久，到点就 SIGKILL（与桌面服务一致）。
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,6 +52,11 @@ pub struct AndroidPlatform {
     data_dir: PathBuf,
     lib_dir: PathBuf,
     inner: Arc<Mutex<Inner>>,
+    /// 拉起内核串行化：`CoreManager` 的 tick 和「运行中换 fd」都会调 `start`，两个内核同时抢一个
+    /// mixed-port 时后起的那个会直接挂掉
+    start_lock: tokio::sync::Mutex<()>,
+    /// 连接 → 应用名（V5），桌面不需要但 trait 方法是共用的
+    owners: OwnerCache,
 }
 
 fn lock(inner: &Arc<Mutex<Inner>>) -> MutexGuard<'_, Inner> {
@@ -72,6 +78,8 @@ impl AndroidPlatform {
                 backoff: Backoff::default(),
                 generation: 0,
             })),
+            start_lock: tokio::sync::Mutex::new(()),
+            owners: OwnerCache::default(),
         }
     }
 
@@ -79,31 +87,74 @@ impl AndroidPlatform {
         lock(&self.inner)
     }
 
-    /// Kotlin `detachFd()` 之后交过来。只记状态立即返回；换 fd 时旧内核交给监管任务停掉。
-    pub fn on_tun(&self, raw_fd: i32) {
+    /// Kotlin `detachFd()` 之后交过来。只改状态立即返回。
+    ///
+    /// 已经有 fd 时是「运行中改分应用名单」（V12）：旧内核交给后台停掉，再用新 fd 立刻拉起。
+    /// 不能热切换——子进程的 fd 表在 exec 时就固定了，换 fd 后旧内核读的是一个被系统重置的接口，
+    /// 流量会被黑洞；也不能等下一轮 tick，新接口从生效那一刻起就必须有人读。
+    pub fn on_tun(self: &Arc<Self>, raw_fd: i32) {
         let fd = kernel::adopt_fd(raw_fd);
-        let old = {
+        let received = Instant::now();
+        let (old_fd, old_kernel) = {
             let mut state = self.lock();
-            let replaced = state.tun_fd.replace(fd).is_some();
-            // 每次 `establish` 都会新建一个接口，旧接口被系统重置（V12）：旧内核不能再留着
-            let old = if replaced {
-                state.generation += 1;
-                state.state = CoreState::Stopped;
-                state.endpoint = None;
-                state.kernel.take()
-            } else {
-                None
-            };
+            let old = state.tun_fd.replace(fd);
             state.backoff.reset();
-            old
+            if old.is_none() {
+                (None, None)
+            } else {
+                // 旧的 TUN 接口已经被系统重置：代数先递增，监管任务就不会再按旧 fd 自动拉起。
+                // 状态标成「重启中」而不是 Stopped：CoreManager 的 tick 看到 Stopped 会自己去拉起内核，
+                // 赶在旧内核放开 mixed-port 之前起来的新内核就绑不上端口
+                state.generation += 1;
+                // attempt 按约定从 1 开始（svc-proto）；delay 为 0：不等退避，旧内核一退就拉
+                state.state = CoreState::Restarting {
+                    attempt: 1,
+                    delay_ms: 0,
+                };
+                state.endpoint = None;
+                (old, state.kernel.take())
+            }
         };
-        if let Some(mut kernel) = old {
-            tracing::warn!(pid = kernel.pid, "TUN fd 已更换，先停旧内核");
-            if let Some(kill) = kernel.kill.take() {
-                let _ = kill.send(());
+        if old_fd.is_none() {
+            tracing::info!(fd = raw_fd, "收到 TUN fd");
+            return;
+        }
+        tracing::warn!("TUN fd 已更换，先停旧内核再用新 fd 拉起");
+        let platform = Arc::clone(self);
+        runtime().spawn(async move {
+            platform.reestablish(old_fd, old_kernel, received).await;
+        });
+    }
+
+    /// 运行中换 fd：停旧内核（等它真的退出）→ 关旧 fd → 立刻用新 fd 拉起，不经过退避、不等下一轮 tick。
+    /// mixed-port 是固定端口，旧内核还没放手时新内核绑不上（V12 实测重启合计 114–162ms）。
+    async fn reestablish(
+        &self,
+        old_fd: Option<OwnedFd>,
+        old_kernel: Option<KernelHandle>,
+        received: Instant,
+    ) {
+        self.stop_kernel_handle(old_kernel).await;
+        let stopped = received.elapsed();
+        // 旧接口已经被重置，它的 fd 留着没有意义
+        drop(old_fd);
+        match self.start().await {
+            Ok(()) => tracing::info!(
+                waited_for_old_ms = u64::try_from(stopped.as_millis()).unwrap_or(u64::MAX),
+                new_kernel_ms = u64::try_from(received.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "换 TUN fd 后已用新 fd 拉起内核"
+            ),
+            Err(e) => {
+                tracing::error!(error = %e, "换 TUN fd 后拉起内核失败");
+                // 不能停在「重启中」：没有人会再来拉起它，界面要能看到原因并让用户手动重启
+                self.lock().state = CoreState::Faulted { reason: e };
             }
         }
-        tracing::info!(fd = raw_fd, "收到 TUN fd");
+    }
+
+    /// VPN 是否连着（有 TUN fd）。分应用设置在运行中修改时要重建 TUN。
+    pub fn is_connected(&self) -> bool {
+        self.lock().tun_fd.is_some()
     }
 
     /// Kotlin `onRevoke` / `onDestroy`。不能阻塞主线程：投到 tokio 上停内核、关 fd。
@@ -132,6 +183,11 @@ impl AndroidPlatform {
             state.endpoint = None;
             state.kernel.take()
         };
+        self.stop_kernel_handle(kernel).await;
+    }
+
+    /// 停一个已经取出来的内核句柄，等它真的退出。换 fd 的流程自己取句柄，不能再走 `stop_kernel`。
+    async fn stop_kernel_handle(&self, kernel: Option<KernelHandle>) {
         let Some(mut kernel) = kernel else {
             return;
         };
@@ -149,6 +205,8 @@ impl AndroidPlatform {
     /// 启动内核：每次启动重新生成控制口和 mixed-port 凭据，用最近一次下发的原文重新净化。
     /// 不能直接复用上次的 `config.yaml`，否则端点 / 凭据会和 `endpoint()` 返回的对不上。
     async fn start(&self) -> Result<(), String> {
+        // 与「运行中换 fd」互斥：两次 start 同时跑会各起一个内核抢同一个 mixed-port
+        let _guard = self.start_lock.lock().await;
         if self.lock().kernel.is_some() {
             return Ok(());
         }
@@ -522,5 +580,9 @@ impl Platform for AndroidPlatform {
 
     fn proxy_auth(&self) -> Option<(String, String)> {
         self.lock().proxy_auth.clone()
+    }
+
+    fn resolve_owners(&self, conns: &[ConnOwnerQuery]) -> Vec<Option<String>> {
+        self.owners.resolve(conns)
     }
 }
