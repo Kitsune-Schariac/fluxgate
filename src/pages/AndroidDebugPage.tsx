@@ -6,6 +6,7 @@ import { useToast } from '../hooks/useToast';
 import type { CoreStatusController } from '../hooks/useCoreStatus';
 import {
   appIcon,
+  appListPermission,
   batteryOptimization as readBattery,
   errorMessage,
   importConfigText,
@@ -13,6 +14,7 @@ import {
   notificationPermission,
   perAppGet,
   perAppSet,
+  requestAppListPermission,
   requestIgnoreBatteryOptimization,
   requestNotificationPermission,
   screenState,
@@ -22,6 +24,7 @@ import {
   vpnStatus,
   onVpnError,
   type AndroidApp,
+  type AppListPermission,
   type BatteryState,
   type CoreStatus,
   type ImportReport,
@@ -56,6 +59,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
   const [apps, setApps] = useState<AndroidApp[] | null>(null);
   const [loadingApps, setLoadingApps] = useState(false);
   const [notification, setNotification] = useState<NotificationPermission | null>(null);
+  const [appList, setAppList] = useState<AppListPermission | null>(null);
   const [battery, setBattery] = useState<BatteryState | null>(null);
   const [screenOn, setScreenOn] = useState<boolean | null>(null);
   // 图标按需拉：一次要几百个会把 IPC 和内存吃满（父任务 design §5）
@@ -115,6 +119,11 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
     notificationPermission()
       .then((next) => {
         if (!cancelled) setNotification(next.state);
+      })
+      .catch(failed);
+    appListPermission()
+      .then((next) => {
+        if (!cancelled) setAppList(next.state);
       })
       .catch(failed);
     readBattery()
@@ -231,6 +240,19 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
     }
   };
 
+  // ColorOS / MIUI 单独管着「读取应用列表」：授权之后直接读一次，省得用户再点一下
+  const askAppList = async () => {
+    setError(null);
+    try {
+      const next = await requestAppListPermission();
+      setAppList(next.state);
+      toast.show(next.state === 'granted' ? '已允许读取应用列表' : '读取应用列表仍未允许');
+      if (next.state === 'granted') await loadApps();
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
+  };
+
   const askBattery = async () => {
     setError(null);
     try {
@@ -338,6 +360,17 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
           </button>
           <button
             type="button"
+            className={BUTTON}
+            disabled={appList !== 'denied'}
+            onClick={() => {
+              void askAppList();
+            }}
+          >
+            <ShieldCheck aria-hidden size={15} />
+            申请读取应用列表
+          </button>
+          <button
+            type="button"
             className={PRIMARY_BUTTON}
             disabled={perApp === null || savingPerApp}
             onClick={() => {
@@ -348,6 +381,9 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
           </button>
         </div>
         <p className="mt-2 text-xs text-fg-muted">{modeHint}</p>
+        <p className="mt-1 text-xs text-fg-muted">
+          读取应用列表权限：{appListText(appList)}
+        </p>
         {apps === null ? (
           <p className="mt-2 text-xs text-fg-muted">读取应用列表后勾选要代理（或排除）的应用。</p>
         ) : (
@@ -526,5 +562,18 @@ function notificationText(state: NotificationPermission | null): string {
       return '未允许（不影响连接，只是看不到通知）';
     case 'not_required':
       return '这个 Android 版本不需要';
+  }
+}
+
+function appListText(state: AppListPermission | null): string {
+  switch (state) {
+    case null:
+      return '读取中…';
+    case 'granted':
+      return '已允许';
+    case 'denied':
+      return '未允许（读不到别的应用，系统弹窗不出来的话请到「应用信息 → 权限」里打开）';
+    case 'not_required':
+      return '这个系统不单独管这个权限';
   }
 }

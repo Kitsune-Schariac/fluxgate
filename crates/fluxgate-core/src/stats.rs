@@ -338,9 +338,24 @@ fn now() -> i64 {
 }
 
 /// 反查应用归属的查询键：内核给的元数据就够（V5 实测的参数）。
-/// 拿不到端口、远端 IP 或网络类型的连接直接跳过：查了也只会是「未知」。
+/// 拿不到端口、网络类型的连接直接跳过：查了也只会是「未知」。
+///
+/// fake-ip 连接（`dnsMode == "fake-ip"`，design §6 真机实测后补）不能只看 `destinationIP`：
+/// 走代理时它是空的，直连时它是解析后的真实地址，两种都不是应用实际连的假 IP。
+/// 这种连接只要 host 和两个端口齐了就能查，归假 IP 由平台向内核的 DNS 问出来。
 fn owner_query(metadata: &api::Metadata) -> Option<ConnOwnerQuery> {
-    if !matches!(metadata.network.as_str(), "tcp" | "udp") || metadata.destination_ip.is_empty() {
+    if !matches!(metadata.network.as_str(), "tcp" | "udp") {
+        return None;
+    }
+    let fake_ip = metadata.dns_mode == "fake-ip";
+    let has_what_the_lookup_needs = if fake_ip {
+        // fake-ip 连接只需要 host：destinationIP 要么为空，要么是解析后的真实地址
+        !metadata.host.is_empty()
+    } else {
+        // 经 HTTP 代理按域名访问时 destinationIP 为空，Kotlin 那边拼不出地址
+        !metadata.destination_ip.is_empty()
+    };
+    if !has_what_the_lookup_needs {
         return None;
     }
     Some(ConnOwnerQuery {
@@ -348,6 +363,14 @@ fn owner_query(metadata: &api::Metadata) -> Option<ConnOwnerQuery> {
         source_port: metadata.source_port.parse().ok()?,
         destination_ip: metadata.destination_ip.clone(),
         destination_port: metadata.destination_port.parse().ok()?,
+        // 只有 fake-ip 连接用到 host：普通连接的键与加这个字段之前保持一致，
+        // 免得嗅探补上域名时同一个键缓存命不中、白查一次
+        host: if fake_ip {
+            metadata.host.clone()
+        } else {
+            String::new()
+        },
+        fake_ip,
     })
 }
 
@@ -375,6 +398,8 @@ mod tests {
                 source_port: 45678,
                 destination_ip: "1.2.3.4".into(),
                 destination_port: 443,
+                host: "".into(),
+                fake_ip: false,
             }
         );
     }
@@ -394,5 +419,32 @@ mod tests {
         let mut m = metadata();
         m.destination_ip.clear();
         assert!(owner_query(&m).is_none());
+        // fake-ip 但没有 host：问不到假 IP
+        let mut m = metadata();
+        m.destination_ip.clear();
+        m.dns_mode = "fake-ip".into();
+        assert!(owner_query(&m).is_none());
+    }
+
+    /// 普通连接（`dnsMode=normal`）不带 host：键与加 host 之前一致，嗅探补上域名时不会多查一次。
+    #[test]
+    fn owner_query_ignores_host_for_normal_connections() {
+        let mut m = metadata();
+        m.host = "example.com".into();
+        m.dns_mode = "normal".into();
+        assert_eq!(owner_query(&m).expect("能查到").host, "");
+    }
+
+    /// 真机数据（design §6）：走代理的 fake-ip 连接没有 destinationIP，只靠 host 反查。
+    #[test]
+    fn owner_query_accepts_fake_ip_connections_with_only_a_host() {
+        let mut m = metadata();
+        m.destination_ip.clear();
+        m.dns_mode = "fake-ip".into();
+        m.host = "example.com".into();
+        let query = owner_query(&m).expect("有 host 就能查");
+        assert!(query.fake_ip);
+        assert_eq!(query.host, "example.com");
+        assert_eq!(query.destination_ip, "");
     }
 }

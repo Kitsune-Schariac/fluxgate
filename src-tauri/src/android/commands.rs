@@ -148,6 +148,16 @@ struct AppsPayload {
 
 #[tauri::command]
 pub async fn list_apps(app: AppHandle) -> AppResult<Vec<AndroidApp>> {
+    // ColorOS / MIUI 把「读取应用列表」单独管着（design §5）：没授权时 `getInstalledApplications`
+    // 只返回 FluxGate 自己，与其让界面显示一个只有一个应用的列表，不如直接告诉用户去授权。
+    // Kotlin 那边也会挡一次，不依赖调用方先查权限
+    let permission: PermissionState =
+        call_vpn_plugin(&app, "app_list_permission", serde_json::json!({}))
+            .await
+            .map_err(AppError::Core)?;
+    if permission.state == "denied" {
+        return Err(AppError::Core("需要先允许读取应用列表".into()));
+    }
     let out: AppsPayload = call_vpn_plugin(&app, "list_apps", serde_json::json!({}))
         .await
         .map_err(AppError::Core)?;
@@ -172,7 +182,7 @@ pub async fn app_icon(app: AppHandle, package: String) -> AppResult<Option<Strin
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PermissionState {
-    /// granted / denied / not_required（Android 13 以下没有这个权限）
+    /// granted / denied / not_required（系统没定义这个权限）
     pub state: String,
 }
 
@@ -194,6 +204,22 @@ pub async fn request_notification_permission(app: AppHandle) -> AppResult<Permis
     )
     .await
     .map_err(AppError::Core)
+}
+
+/// ColorOS / MIUI 的「读取应用列表」权限（design §5）。原生 Android 没定义它，回报 not_required。
+#[tauri::command]
+pub async fn app_list_permission(app: AppHandle) -> AppResult<PermissionState> {
+    call_vpn_plugin(&app, "app_list_permission", serde_json::json!({}))
+        .await
+        .map_err(AppError::Core)
+}
+
+/// 弹系统的「读取应用列表」授权框，返回用户选完之后的真实状态。
+#[tauri::command]
+pub async fn request_app_list_permission(app: AppHandle) -> AppResult<PermissionState> {
+    call_vpn_plugin(&app, "request_app_list_permission", serde_json::json!({}))
+        .await
+        .map_err(AppError::Core)
 }
 
 #[derive(Debug, Deserialize, Serialize)]

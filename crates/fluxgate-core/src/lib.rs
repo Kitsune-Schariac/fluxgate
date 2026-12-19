@@ -9,6 +9,7 @@
 pub mod compiler;
 pub mod core;
 pub mod db;
+pub mod dns_query;
 pub mod engine;
 pub mod error;
 pub mod per_app;
@@ -76,8 +77,13 @@ pub struct ConnOwnerQuery {
     pub network: String,
     /// 本机端口。源地址在 Android 上恒为 TUN 地址，不用带
     pub source_port: u16,
+    /// 内核给的远端地址。fake-ip 连接上它多半不对（空，或是解析后的真实地址），要靠 `host` 另查
     pub destination_ip: String,
     pub destination_port: u16,
+    /// 连接的目标域名（`metadata.host`）。fake-ip 连接只靠它才能找回应用连的假 IP
+    pub host: String,
+    /// `metadata.dnsMode == "fake-ip"`：应用连的是假 IP，`destination_ip` 不能直接用来查
+    pub fake_ip: bool,
 }
 
 /// 内核托管方：桌面是 fluxgate-svc（SYSTEM 服务或降级模式），Android 是 App 自己监管的子进程。
@@ -110,7 +116,7 @@ pub trait Platform: Send + Sync {
     }
     /// 补齐连接的应用归属，返回与 `conns` 一一对应的应用名。默认全是 None：桌面内核自己填得好。
     ///
-    /// 阻塞调用（Android 上是 JNI + binder），调用方要放在阻塞线程上。
+    /// 阻塞调用（Android 上是 JNI + binder，fake-ip 连接还要问一次内核的 DNS），调用方要放在阻塞线程上。
     fn resolve_owners(&self, conns: &[ConnOwnerQuery]) -> Vec<Option<String>> {
         vec![None; conns.len()]
     }

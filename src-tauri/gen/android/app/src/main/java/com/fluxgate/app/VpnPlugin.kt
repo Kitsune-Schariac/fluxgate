@@ -42,6 +42,14 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     private val worker = Executors.newSingleThreadExecutor()
     private val packageManager: PackageManager = app.packageManager
 
+    private companion object {
+        /**
+         * ColorOS / MIUI 的「读取应用列表」运行时权限（design §5）。不是 AOSP 权限，所以不写在
+         * `Manifest.permission` 里；系统没定义它时插件命令回报 not_required。
+         */
+        const val APP_LIST_PERMISSION = "com.android.permission.GET_INSTALLED_APPS"
+    }
+
     /** 需要授权时弹系统对话框，结果经 `onPrepared` 回传；已经授权过直接 granted。 */
     @Command
     fun vpn_prepare(invoke: Invoke) {
@@ -122,6 +130,11 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun list_apps(invoke: Invoke) {
         worker.execute {
+            // ColorOS / MIUI 没授权时只会看到 FluxGate 自己；Rust 命令会先挡一层，这里再挡一次
+            if (appListState() == "denied") {
+                invoke.reject("需要先允许读取应用列表")
+                return@execute
+            }
             try {
                 val entries = mutableListOf<Triple<String, String, Boolean>>()
                 packageManager.getInstalledApplications(0).forEach { info ->
@@ -206,6 +219,35 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().put("state", notificationState()))
     }
 
+    /**
+     * ColorOS / MIUI 的「读取应用列表」权限（design §5 真机实测后补）：不授予它时
+     * `getInstalledApplications` 只返回自己，QUERY_ALL_PACKAGES 已授予也没用。
+     */
+    @Command
+    fun app_list_permission(invoke: Invoke) {
+        invoke.resolve(JSObject().put("state", appListState()))
+    }
+
+    /** 弹系统的读取应用列表授权框。跟通知权限一样，用户答完由回调报真实状态。 */
+    @Command
+    fun request_app_list_permission(invoke: Invoke) {
+        if (appListState() != "denied") {
+            invoke.resolve(JSObject().put("state", appListState()))
+            return
+        }
+        val target = handle
+        if (target == null) {
+            invoke.reject("插件还没就绪，请稍后再试")
+            return
+        }
+        target.requestPermissions(invoke, arrayOf(APP_LIST_PERMISSION), "onAppListPermission")
+    }
+
+    @PermissionCallback
+    fun onAppListPermission(invoke: Invoke) {
+        invoke.resolve(JSObject().put("state", appListState()))
+    }
+
     @Command
     fun battery_optimization(invoke: Invoke) {
         val power = app.getSystemService(PowerManager::class.java)
@@ -241,6 +283,20 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED -> "granted"
         else -> "denied"
+    }
+
+    /** 系统没定义这个权限（原生 Android）时是 not_required，界面不该给用户一个点不出结果的按钮 */
+    private fun appListState(): String = when {
+        !definesAppListPermission() -> "not_required"
+        app.checkSelfPermission(APP_LIST_PERMISSION) == PackageManager.PERMISSION_GRANTED -> "granted"
+        else -> "denied"
+    }
+
+    private fun definesAppListPermission(): Boolean = try {
+        packageManager.getPermissionInfo(APP_LIST_PERMISSION, 0)
+        true
+    } catch (e: PackageManager.NameNotFoundException) {
+        false
     }
 
     /** 压成 48dp 的 PNG：几百个应用各传一张原图，内存和 IPC 都撑不住 */

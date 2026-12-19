@@ -220,6 +220,10 @@ pub fn run() {
             #[cfg(target_os = "android")]
             android::commands::app_icon,
             #[cfg(target_os = "android")]
+            android::commands::app_list_permission,
+            #[cfg(target_os = "android")]
+            android::commands::request_app_list_permission,
+            #[cfg(target_os = "android")]
             android::commands::notification_permission,
             #[cfg(target_os = "android")]
             android::commands::request_notification_permission,

@@ -40,6 +40,9 @@ struct Inner {
     tun_fd: Option<OwnedFd>,
     kernel: Option<KernelHandle>,
     endpoint: Option<Endpoint>,
+    /// 归属反查用的本机 DNS 端口（design §6），和控制口一起每次启动换一个；
+    /// 内核把 `dns.listen` 开在这里，应用向它问 host 的 A 记录才能拿到假 IP
+    dns_port: Option<u16>,
     /// mixed-port 的 `(user, pass)`；`allow-lan` 打开时为 None，和桌面一样不设鉴权
     proxy_auth: Option<(String, String)>,
     state: CoreState,
@@ -73,6 +76,7 @@ impl AndroidPlatform {
                 tun_fd: None,
                 kernel: None,
                 endpoint: None,
+                dns_port: None,
                 proxy_auth: None,
                 state: CoreState::Stopped,
                 backoff: Backoff::default(),
@@ -112,6 +116,8 @@ impl AndroidPlatform {
                     delay_ms: 0,
                 };
                 state.endpoint = None;
+                // 新内核会重新挑 DNS 端口，旧内核分配的假 IP 随之作废（归属缓存按端口识别）
+                state.dns_port = None;
                 (old, state.kernel.take())
             }
         };
@@ -181,6 +187,7 @@ impl AndroidPlatform {
             state.generation += 1;
             state.state = CoreState::Stopped;
             state.endpoint = None;
+            state.dns_port = None;
             state.kernel.take()
         };
         self.stop_kernel_handle(kernel).await;
@@ -214,6 +221,9 @@ impl AndroidPlatform {
         let source = std::fs::read_to_string(&source_path)
             .map_err(|_| svc_proto::NO_CONFIG_ERROR.to_owned())?;
         let (port, secret) = kernel::new_endpoint()?;
+        let dns_port = kernel::new_dns_port()?;
+        // 归属反查要连这个端口，真机排障时要看得到它（随内核重启变化）
+        tracing::info!(dns_port, "归属反查用的 DNS 监听端口");
         let endpoint = Endpoint { port, secret };
         let auth = self.new_auth(&source)?;
         let sanitized = sanitize(
@@ -223,6 +233,8 @@ impl AndroidPlatform {
                 secret: endpoint.secret.clone(),
                 force_tun_off: false,
                 proxy_auth: policy_auth(&auth),
+                // 归属反查要问内核的 DNS：内核把 A 记录回成应用当时连的假 IP（design §6）
+                dns_listen: Some(dns_port),
             },
         )
         .map_err(|e| e.to_string())?;
@@ -240,6 +252,7 @@ impl AndroidPlatform {
             state.backoff.reset();
             state.generation += 1;
             state.endpoint = Some(endpoint.clone());
+            state.dns_port = Some(dns_port);
             (fd, state.generation)
         };
         spawn_and_register(
@@ -262,7 +275,7 @@ impl AndroidPlatform {
     }
 
     async fn apply_config_inner(&self, yaml: &str) -> Result<(), String> {
-        let (endpoint, auth) = {
+        let (endpoint, dns_port, auth) = {
             let mut state = self.lock();
             // allow-lan 开着时和桌面一样不设凭据；关着时沿用本次会话的凭据（启动时生成）
             let auth = if allow_lan(yaml) {
@@ -284,7 +297,17 @@ impl AndroidPlatform {
                     endpoint
                 }
             };
-            (endpoint, auth)
+            // 内核在跑时必须沿用当前的 DNS 端口：热重载的新配置丢了 `dns.listen`，
+            // 归属反查就再也问不到假 IP 了
+            let dns_port = match state.dns_port {
+                Some(port) => port,
+                None => {
+                    let port = kernel::new_dns_port()?;
+                    state.dns_port = Some(port);
+                    port
+                }
+            };
+            (endpoint, dns_port, auth)
         };
         let sanitized = sanitize(
             yaml,
@@ -293,6 +316,7 @@ impl AndroidPlatform {
                 secret: endpoint.secret.clone(),
                 force_tun_off: false,
                 proxy_auth: policy_auth(&auth),
+                dns_listen: Some(dns_port),
             },
         )
         .map_err(|e| e.to_string())?;
@@ -583,6 +607,8 @@ impl Platform for AndroidPlatform {
     }
 
     fn resolve_owners(&self, conns: &[ConnOwnerQuery]) -> Vec<Option<String>> {
-        self.owners.resolve(conns)
+        // 内核没在跑时没有 DNS 端口，fake-ip 连接只能按未知处理；锁只取一次，不跨 JNI / DNS 查询
+        let dns_port = self.lock().dns_port;
+        self.owners.resolve(conns, dns_port)
     }
 }

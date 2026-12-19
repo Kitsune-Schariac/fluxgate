@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 分应用代理要检查包是否安装；Android 11 起没有它就看不见别的包（父任务 design §5，R3） -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- ColorOS / MIUI 把「读取应用列表」另外管着（design §5 真机实测后补）：只有 QUERY_ALL_PACKAGES
+         时 getInstalledApplications 只返回自己。系统不认这个权限时插件命令会回报 not_required -->
+    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />

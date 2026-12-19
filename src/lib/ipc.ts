@@ -883,7 +883,7 @@ export function perAppSet(config: PerAppConfig): Promise<PerAppConfig> {
   return invoke<PerAppConfig>('per_app_set', { config });
 }
 
-/** 装了并且申请了 INTERNET 权限的应用；system 是系统应用 */
+/** 装了并且申请了 INTERNET 权限的应用；system 是系统应用。需要「读取应用列表」权限，未授权时直接报错 */
 export interface AndroidApp {
   package: string;
   label: string;
@@ -899,11 +899,17 @@ export function appIcon(pkg: string): Promise<string | null> {
   return invoke<string | null>('app_icon', { package: pkg });
 }
 
+/** Android 运行时权限的三种状态：系统没定义这个权限时是 not_required */
+export type PermissionGrant = 'granted' | 'denied' | 'not_required';
+
 /** Android 13 以下没有通知权限，返回 not_required */
-export type NotificationPermission = 'granted' | 'denied' | 'not_required';
+export type NotificationPermission = PermissionGrant;
+
+/** ColorOS / MIUI 把「读取应用列表」单独管着；系统没定义这个权限时是 not_required */
+export type AppListPermission = PermissionGrant;
 
 export interface PermissionState {
-  state: NotificationPermission;
+  state: PermissionGrant;
 }
 
 export function notificationPermission(): Promise<PermissionState> {
@@ -913,6 +919,19 @@ export function notificationPermission(): Promise<PermissionState> {
 /** 弹系统权限框，返回用户选完之后的真实状态 */
 export function requestNotificationPermission(): Promise<PermissionState> {
   return invoke<PermissionState>('request_notification_permission');
+}
+
+/**
+ * ColorOS / MIUI 的「读取应用列表」权限：不授予时 listApps 只会返回 FluxGate 自己，
+ * 原生 Android 没定义它，返回 not_required。
+ */
+export function appListPermission(): Promise<PermissionState> {
+  return invoke<PermissionState>('app_list_permission');
+}
+
+/** 弹系统的读取应用列表授权框，返回用户选完之后的真实状态 */
+export function requestAppListPermission(): Promise<PermissionState> {
+  return invoke<PermissionState>('request_app_list_permission');
 }
 
 export interface BatteryState {

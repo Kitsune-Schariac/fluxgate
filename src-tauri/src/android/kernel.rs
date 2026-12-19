@@ -109,6 +109,23 @@ pub fn new_mixed_credentials() -> Result<(String, String), String> {
     Ok((format!("fg{}", random_hex(4)?), random_hex(16)?))
 }
 
+/// 归属反查用的 DNS 监听端口（design §6）：和控制器一样每次启动重新挑一个，
+/// 与控制口占用同一个区间与同样的随机试绑写法。绑 UDP：内核的 `dns.listen` 是 UDP 监听。
+pub fn new_dns_port() -> Result<u16, String> {
+    let mut bytes = random_bytes(8)?;
+    for _ in 0..64 {
+        let candidate = u16::from_le_bytes([bytes[0], bytes[1]])
+            % (CONTROLLER_PORTS.end - CONTROLLER_PORTS.start)
+            + CONTROLLER_PORTS.start;
+        // 绑得上说明此刻空闲；被占用或落在系统保留区间时绑定失败，换下一个
+        if std::net::UdpSocket::bind(("127.0.0.1", candidate)).is_ok() {
+            return Ok(candidate);
+        }
+        bytes = random_bytes(8)?;
+    }
+    Err("找不到空闲的 DNS 监听端口".to_owned())
+}
+
 fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     File::open("/dev/urandom")
@@ -196,6 +213,14 @@ mod tests {
         assert!(CONTROLLER_PORTS.contains(&port), "{port}");
         assert_eq!(secret.len(), 64);
         assert!(secret.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn dns_port_is_free_and_in_the_controller_range() {
+        let port = new_dns_port().expect("dns port");
+        assert!(CONTROLLER_PORTS.contains(&port), "{port}");
+        // 能重新绑上说明这个端口确实空着
+        std::net::UdpSocket::bind(("127.0.0.1", port)).expect("port is free");
     }
 
     #[test]
