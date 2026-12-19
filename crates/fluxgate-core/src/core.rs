@@ -231,7 +231,16 @@ impl CoreManager {
 
     async fn sync(&self, inner: &mut Inner) -> Result<(), String> {
         let platform = self.ctx.platform();
-        platform.ensure_connected().await?;
+        if let Err(e) = platform.ensure_connected().await {
+            // 托管方整个不可用（桌面服务连不上、Android 的 VPN 已断开）时内核不可能还在跑：
+            // 和下面 ping 失败一样丢掉旧端点、按停止处理，否则状态停在「运行中」，统计和日志订阅每秒重连死端口
+            if platform.backend() == Backend::Unavailable {
+                inner.endpoint = None;
+                inner.endpoint_pid = None;
+                inner.core = CoreState::Stopped;
+            }
+            return Err(e);
+        }
 
         match platform.ping().await {
             Ok(core) => {
@@ -350,8 +359,12 @@ impl CoreManager {
             Err(e) if e.contains(svc_proto::NO_CONFIG_ERROR) => {
                 tracing::warn!("服务还没有任何配置，先下发最小配置");
                 let tun_allowed = self.tun_allowed();
-                let yaml =
-                    compiler::fallback(&inner.settings, tun_allowed, detected_outbound_interface);
+                let yaml = compiler::fallback(
+                    &inner.settings,
+                    tun_allowed,
+                    detected_outbound_interface,
+                    compiler::TargetOs::current(),
+                );
                 platform.apply_config(yaml).await?;
                 inner.last_tun_interface = (inner.settings.tun && tun_allowed)
                     .then(|| detected_outbound_interface.map(str::to_owned))

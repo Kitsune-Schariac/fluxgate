@@ -34,6 +34,11 @@ pub struct Policy {
     pub secret: String,
     /// 降级模式（用户权限）下强制关闭 TUN：没有管理员权限开不了，开了只会让内核反复启动失败。
     pub force_tun_off: bool,
+    /// mixed-port 的鉴权凭据（`user:pass`）。
+    ///
+    /// Android 上本机任何应用都能连 127.0.0.1 的 mixed-port，必须加鉴权（父任务 design §4、V11）；
+    /// 桌面没有这个暴露面，服务传 None，输出与加这个字段之前逐字节一致。
+    pub proxy_auth: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -72,6 +77,15 @@ pub fn sanitize(yaml: &str, policy: &Policy) -> Result<String, SanitizeError> {
         Value::String(format!("127.0.0.1:{}", policy.controller_port)),
     );
     map.insert("secret".into(), Value::String(policy.secret.clone()));
+
+    if let Some(auth) = &policy.proxy_auth {
+        map.insert(
+            "authentication".into(),
+            Value::Array(vec![Value::String(auth.clone())]),
+        );
+        // 机场可能自带 skip-auth-prefixes；对 Android 而言这等于把本机 mixed-port 对全机开放
+        map.shift_remove("skip-auth-prefixes");
+    }
 
     if policy.force_tun_off {
         match map.get_mut("tun") {
@@ -238,6 +252,7 @@ mod tests {
             controller_port: 50123,
             secret: "s3cr3t".into(),
             force_tun_off: false,
+            proxy_auth: None,
         }
     }
 
@@ -414,6 +429,45 @@ proxies:
                 "{yaml}"
             );
         }
+    }
+
+    #[test]
+    fn proxy_auth_adds_authentication_and_drops_skip_prefixes() {
+        let p = Policy {
+            proxy_auth: Some("fg1a2b3c4d:0123456789abcdef0123456789abcdef".into()),
+            ..policy()
+        };
+        let out = sanitize(
+            "authentication: [\"old:creds\"]
+skip-auth-prefixes: [\"127.0.0.0/8\"]
+mixed-port: 7890
+",
+            &p,
+        )
+        .expect("sanitize");
+        let v: Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(
+            v["authentication"],
+            serde_json::json!(["fg1a2b3c4d:0123456789abcdef0123456789abcdef"])
+        );
+        assert!(v.get("skip-auth-prefixes").is_none());
+        // 没带 skip-auth-prefixes 的配置也不该被凭空补上一个
+        let v2 = run("mode: rule\n");
+        assert!(v2.get("authentication").is_none());
+    }
+
+    /// 桌面服务传 None：机场自带的鉴权字段原样保留，输出与加 `proxy_auth` 字段之前逐字节一致。
+    #[test]
+    fn proxy_auth_none_keeps_output_byte_for_byte() {
+        let out = sanitize("mixed-port: 7890\n", &policy()).expect("sanitize");
+        assert_eq!(
+            out,
+            "{\n  \"mixed-port\": 7890,\n  \"external-controller\": \"127.0.0.1:50123\",\n  \"secret\": \"s3cr3t\"\n}"
+        );
+
+        let v = run("authentication: [\"airport:creds\"]\nskip-auth-prefixes: [\"10.0.0.0/8\"]\n");
+        assert_eq!(v["authentication"], serde_json::json!(["airport:creds"]));
+        assert_eq!(v["skip-auth-prefixes"], serde_json::json!(["10.0.0.0/8"]));
     }
 
     #[test]

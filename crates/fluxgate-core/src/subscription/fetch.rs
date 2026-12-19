@@ -59,11 +59,12 @@ pub fn validate_url(url: &str) -> Result<String, String> {
         .ok_or_else(|| "订阅链接缺少主机名".to_owned())
 }
 
-/// `proxy_port` 为 Some 时经 FluxGate 自己的 mixed-port 拉取。
+/// `proxy` 为 Some 时经 FluxGate 自己的 mixed-port 拉取；第二个元素是 mixed-port 的鉴权凭据，
+/// Android 上必须带（本机其他应用也能连这个端口，V11）。
 pub async fn fetch(
     url: &str,
     user_agent: &str,
-    proxy_port: Option<u16>,
+    proxy: Option<(u16, Option<(String, String)>)>,
 ) -> Result<Fetched, String> {
     let host = validate_url(url)?;
     let builder = reqwest::Client::builder()
@@ -73,11 +74,15 @@ pub async fn fetch(
     // Android 上的 reqwest 既没有加密实现也没有根证书（rustls-no-provider），https 要靠这份配好的 rustls
     #[cfg(target_os = "android")]
     let builder = builder.tls_backend_preconfigured(android_tls_config()?);
-    let builder = match proxy_port {
-        Some(port) => builder.proxy(
-            reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
-                .map_err(|e| format!("代理设置无效：{e}"))?,
-        ),
+    let builder = match proxy {
+        Some((port, auth)) => {
+            let mut proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
+                .map_err(|e| format!("代理设置无效：{e}"))?;
+            if let Some((user, pass)) = auth {
+                proxy = proxy.basic_auth(&user, &pass);
+            }
+            builder.proxy(proxy)
+        }
         None => builder.no_proxy(),
     };
     let client = builder
@@ -347,7 +352,7 @@ mod tests {
             .and_then(|p| p.parse().ok())
             .expect("port");
 
-        fetch("http://sub.example.invalid/sub", "ua", Some(port))
+        fetch("http://sub.example.invalid/sub", "ua", Some((port, None)))
             .await
             .expect("fetch via proxy");
 
@@ -356,6 +361,29 @@ mod tests {
             request.starts_with("get http://sub.example.invalid/sub "),
             "{request}"
         );
+    }
+
+    #[tokio::test]
+    async fn via_proxy_carries_mixed_port_credentials() {
+        let (proxy_url, proxy) = serve_once(http("200 OK", "", b"trojan://pw@e.com:443#a")).await;
+        let port: u16 = proxy_url
+            .trim_start_matches("http://127.0.0.1:")
+            .split('/')
+            .next()
+            .and_then(|p| p.parse().ok())
+            .expect("port");
+
+        fetch(
+            "http://sub.example.invalid/sub",
+            "ua",
+            Some((port, Some(("fg12345678".into(), "secret".into())))),
+        )
+        .await
+        .expect("fetch via proxy");
+
+        let request = proxy.await.expect("proxy").to_ascii_lowercase();
+        // 内核跑在 Android 上时 127.0.0.1 不在免鉴权名单里，不带凭据会拿到 407（V11）
+        assert!(request.contains("proxy-authorization: basic "), "{request}");
     }
 
     #[tokio::test]

@@ -86,6 +86,13 @@ pub trait Platform: Send + Sync {
     fn system_proxy(&self, core: &Core, op: SysProxyOp) -> AppResult<()>;
     /// 阻塞调用，调用方放进 `spawn_blocking`。不需要（或做不到）时返回 None。
     fn detect_outbound_interface(&self, tun_device: &str) -> Option<String>;
+    /// mixed-port 的鉴权凭据（`user` + `pass`）。
+    ///
+    /// 只有 Android 需要：本机任何应用都能连 127.0.0.1 的 mixed-port，订阅「经代理拉取」时也要带上它。
+    /// 桌面没有这个暴露面，默认 None，行为不变。
+    fn proxy_auth(&self) -> Option<(String, String)> {
+        None
+    }
 }
 
 /// 各 Manager 共享的上下文。Manager 与它互相持有 `Arc`，活到进程结束，和原来 Tauri managed state 的生命周期一样。
