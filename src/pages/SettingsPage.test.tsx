@@ -1,13 +1,19 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ToastProvider } from '../components/Toast';
 import { useCoreStatus } from '../hooks/useCoreStatus';
 import type { ThemeController } from '../hooks/useTheme';
 import {
+  configBackupDir,
+  exportConfig,
   getCoreStatus,
   getRouting,
+  importConfig,
   listNetworkInterfaces,
+  pickExportPath,
+  pickImportPath,
   updateCompilerSettings,
   updateCoreSettings,
   validateScore,
@@ -89,12 +95,28 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   getAppInfo: vi.fn(() =>
     Promise.resolve({ version: '0.1.0', dataDir: 'D:/data', dbPath: 'D:/data/db', schemaVersion: 7 }),
   ),
+  pickExportPath: vi.fn(),
+  pickImportPath: vi.fn(),
+  exportConfig: vi.fn(),
+  importConfig: vi.fn(),
+  configBackupDir: vi.fn(),
 }));
 
-// 设置页的核心状态由 App 顶层传入；测试里用真实的 hook 接上被 mock 的 ipc
+// 对话框插件在 jsdom 里没有实现，页面只通过 ipc 层的封装调用它
+vi.mock('@tauri-apps/plugin-dialog', () => ({
+  open: vi.fn(),
+  save: vi.fn(),
+}));
+
+// 设置页的核心状态由 App 顶层传入；测试里用真实的 hook 接上被 mock 的 ipc。
+// 导入导出的成功 / 失败提示走 toast，所以一起挂上 Provider
 function Harness() {
   const core = useCoreStatus();
-  return <SettingsPage theme={theme} core={core} focus={null} />;
+  return (
+    <ToastProvider>
+      <SettingsPage theme={theme} core={core} focus={null} />
+    </ToastProvider>
+  );
 }
 
 vi.mock('@tauri-apps/plugin-autostart', () => ({
@@ -351,5 +373,104 @@ describe('SettingsPage outbound interface', () => {
     const select = await screen.findByRole('combobox', { name: 'TUN 出站网卡' });
     expect(select).toHaveProperty('value', 'USB 有线网卡');
     expect(screen.getByRole('option', { name: 'USB 有线网卡（当前不可用）' })).toBeTruthy();
+  });
+});
+
+describe('SettingsPage config transfer', () => {
+  beforeEach(() => {
+    vi.mocked(getCoreStatus).mockResolvedValue(status);
+    vi.mocked(getRouting).mockResolvedValue(routing);
+    vi.mocked(pickExportPath).mockReset();
+    vi.mocked(pickImportPath).mockReset();
+    vi.mocked(exportConfig).mockReset();
+    vi.mocked(importConfig).mockReset();
+    vi.mocked(configBackupDir).mockReset();
+    vi.mocked(configBackupDir).mockResolvedValue('D:/data/backups');
+  });
+
+  it('warns that the exported file contains tokens', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    await user.click(await screen.findByRole('button', { name: '导出配置' }));
+    const dialog = await screen.findByRole('dialog', { name: '导出配置' });
+    expect(within(dialog).getByText(/等同于密码/)).toBeTruthy();
+
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(vi.mocked(pickExportPath)).not.toHaveBeenCalled();
+  });
+
+  it('exports to the path chosen in the save dialog', async () => {
+    const user = userEvent.setup();
+    vi.mocked(pickExportPath).mockResolvedValue('D:/out.json');
+    vi.mocked(exportConfig).mockResolvedValue(undefined);
+    render(<Harness />);
+
+    await user.click(await screen.findByRole('button', { name: '导出配置' }));
+    const dialog = await screen.findByRole('dialog', { name: '导出配置' });
+    await user.click(within(dialog).getByRole('button', { name: '选择保存位置' }));
+
+    expect(vi.mocked(exportConfig)).toHaveBeenCalledWith('D:/out.json');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
+
+  it('says what import replaces and where the backup goes', async () => {
+    const user = userEvent.setup();
+    vi.mocked(pickImportPath).mockResolvedValue('D:/in.json');
+    render(<Harness />);
+
+    await user.click(await screen.findByRole('button', { name: '导入配置' }));
+    const dialog = await screen.findByRole('dialog', { name: '导入配置' });
+    expect(within(dialog).getByText(/整体替换/)).toBeTruthy();
+    expect(within(dialog).getByText('D:/data/backups')).toBeTruthy();
+    // 点了确认才真正导入
+    expect(vi.mocked(importConfig)).not.toHaveBeenCalled();
+  });
+
+  it('lists failed refreshes and unresolved refs after import', async () => {
+    const user = userEvent.setup();
+    vi.mocked(pickImportPath).mockResolvedValue('D:/in.json');
+    vi.mocked(importConfig).mockResolvedValue({
+      subscriptions: 2,
+      overrideRules: 3,
+      smartGroups: 1,
+      nodeFronts: 1,
+      refreshFailed: [{ name: '机场A', reason: '连接失败：请求超时' }],
+      unresolved: [{ source: 'rule', owner: '规则 #1 DOMAIN-SUFFIX example.com', node: '日本 01' }],
+      warnings: [],
+      backupPath: 'D:/data/backups/config-1797665131.json',
+    });
+    render(<Harness />);
+
+    await user.click(await screen.findByRole('button', { name: '导入配置' }));
+    const confirm = await screen.findByRole('dialog', { name: '导入配置' });
+    await user.click(within(confirm).getByRole('button', { name: '导入' }));
+
+    const report = await screen.findByRole('dialog', { name: '导入完成' });
+    expect(within(report).getByText(/已导入 2 个订阅/)).toBeTruthy();
+    expect(within(report).getByText(/这些节点暂时没找到/)).toBeTruthy();
+    expect(within(report).getByText('日本 01')).toBeTruthy();
+    expect(within(report).getByText(/机场A/)).toBeTruthy();
+    expect(within(report).getByText(/请求超时/)).toBeTruthy();
+    expect(within(report).getByText(/config-1797665131\.json/)).toBeTruthy();
+  });
+
+  it('closes the confirm dialog and toasts the backend error when import fails', async () => {
+    const user = userEvent.setup();
+    vi.mocked(pickImportPath).mockResolvedValue('D:/in.json');
+    vi.mocked(importConfig).mockRejectedValue('不是 FluxGate 配置文件');
+    render(<Harness />);
+
+    await user.click(await screen.findByRole('button', { name: '导入配置' }));
+    const confirm = await screen.findByRole('dialog', { name: '导入配置' });
+    await user.click(within(confirm).getByRole('button', { name: '导入' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('不是 FluxGate 配置文件');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
   });
 });

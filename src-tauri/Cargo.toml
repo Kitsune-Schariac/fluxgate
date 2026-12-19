@@ -30,6 +30,8 @@ futures-util.workspace = true
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-autostart = "2.7.0"
+# 导入导出配置要选文件：只用系统自带的打开 / 保存对话框，下面 capabilities 里也只给了这两个权限
+tauri-plugin-dialog = "2.8.4"
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",

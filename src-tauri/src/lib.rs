@@ -60,6 +60,7 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             Some(vec![AUTOSTART_ARG]),
         ))
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().data_dir()?.join("FluxGate");
             // guard 必须活到进程结束，否则非阻塞写线程会提前退出、丢日志
@@ -144,6 +145,9 @@ pub fn run() {
             commands::stop_realtime,
             commands::get_traffic_trend,
             commands::get_traffic_top,
+            commands::export_config,
+            commands::import_config,
+            commands::config_backup_dir,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");
