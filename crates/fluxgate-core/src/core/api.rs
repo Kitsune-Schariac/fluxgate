@@ -148,6 +148,12 @@ pub struct Metadata {
     pub remote_destination: String,
     /// 进程名；`find-process-mode: strict` 且没有 PROCESS-NAME 规则时为空串
     pub process: String,
+    /// 本机端口 / 远端端口。内核给的是字符串；Android 反查应用归属要用（V5）
+    pub source_port: String,
+    pub destination_port: String,
+    /// `normal` / `fake-ip`（内核字段名是 `dnsMode`）。fake-ip 时应用连的是假 IP，
+    /// `destinationIP` 拼不出归属查询的四元组，要以 `host` 回问内核的 DNS（design §6）
+    pub dns_mode: String,
 }
 
 /// 订阅 `/connections?interval=1000`，每秒一份全量快照。
@@ -564,6 +570,8 @@ mod tests {
         assert_eq!(c.metadata.destination_ip, "");
         assert_eq!(c.metadata.remote_destination, "36.136.90.155");
         assert_eq!(c.metadata.network, "tcp");
+        assert_eq!(c.metadata.source_port, "6654");
+        assert_eq!(c.metadata.destination_port, "443");
     }
 
     #[test]

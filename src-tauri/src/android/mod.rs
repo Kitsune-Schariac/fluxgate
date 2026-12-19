@@ -9,6 +9,7 @@
 
 pub mod commands;
 mod kernel;
+mod owners;
 mod platform;
 
 pub use platform::AndroidPlatform;
@@ -16,10 +17,13 @@ pub use platform::AndroidPlatform;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use fluxgate_core::core::{CoreManager, Mode, SettingsPatch};
+use fluxgate_core::engine::EngineManager;
 use fluxgate_core::error::{AppError, AppResult};
+use fluxgate_core::runtime;
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::jint;
+use jni::sys::{jboolean, jint};
 use tauri::plugin::PluginHandle;
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
@@ -119,6 +123,10 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeInit(
     tracing::info!(dir = %files.display(), "Android 数据目录");
     let _ = FILES_DIR.set(files);
     let _ = NATIVE_LIB_DIR.set(PathBuf::from(libs));
+    // 后台线程不能 `FindClass` 应用自己的类：趁现在在主线程把 OwnerResolver 和 JavaVM 存下来（V5）
+    if let Err(e) = owners::init(&mut env) {
+        tracing::error!(error = %e, "初始化连接归属查询失败");
+    }
 }
 
 /// `MainActivity.onCreate` 在 Tauri 初始化之后（Activity 重建时）通知这里。
@@ -167,6 +175,83 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnTunClosed(
     if let Some(platform) = platform() {
         platform.on_tun_closed();
     }
+}
+
+/// `NativeBridge.nativeOnScreen(on)`：服务的熄屏 / 亮屏广播（M9）。
+///
+/// 只改引擎里的一个布尔，只做内存操作，可以在 Kotlin 主线程上直接跑。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnScreen(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    on: jboolean,
+) {
+    if let Some(app) = APP_HANDLE.get() {
+        app.state::<Arc<EngineManager>>().set_screen(on != 0);
+    }
+}
+
+/// `NativeBridge.nativeSetMode(mode)`：通知栏「切换模式」按钮回到 Rust 改设置。
+///
+/// 设置变更要重新编译、下发配置并热重载内核，所以投到 tokio 上，不在 Kotlin 主线程上等。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeSetMode(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    mode: JString<'_>,
+) {
+    let Some(mode) = jstring(&mut env, &mode) else {
+        return;
+    };
+    let Ok(mode) = serde_json::from_value::<Mode>(serde_json::Value::String(mode)) else {
+        tracing::warn!("通知栏传来的出站模式不认识");
+        return;
+    };
+    let Some(app) = APP_HANDLE.get() else {
+        return;
+    };
+    let core = app.state::<Arc<CoreManager>>().inner().clone();
+    runtime().spawn(async move {
+        let patch = SettingsPatch {
+            mode: Some(mode),
+            ..SettingsPatch::default()
+        };
+        if let Err(e) = core.update_settings(patch).await {
+            tracing::warn!(error = %e, "通知栏切换出站模式失败");
+        }
+    });
+}
+
+/// 出站模式变化后刷新通知栏（父任务 design §7）：订阅内核状态，`mode` 变了就告诉 Kotlin。
+///
+/// 界面里改设置、通知栏按钮触发都走这里，Kotlin 不用自己猜当前模式。
+pub fn watch_mode(app: &AppHandle, core: &Arc<CoreManager>) {
+    let app = app.clone();
+    let mut rx = core.subscribe_status();
+    runtime().spawn(async move {
+        let mut last = None;
+        loop {
+            let mode = rx.borrow_and_update().clone().settings.mode;
+            if last != Some(mode) {
+                last = Some(mode);
+                if let Err(e) = call_vpn_plugin::<serde_json::Value>(
+                    &app,
+                    "vpn_notify",
+                    serde_json::json!({ "mode": mode }),
+                )
+                .await
+                {
+                    // 服务没在跑、插件还没就绪时会失败，不影响别的东西
+                    tracing::debug!(error = %e, "刷新 VPN 通知失败");
+                }
+            }
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
+    });
 }
 
 /// 服务里的失败（授权被撤销、`establish` 返回 null、被别的 VPN 抢占）走这里告诉界面。

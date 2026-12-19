@@ -121,6 +121,9 @@ pub fn run() {
             let core = Core::start(data_dir, platform, Some(sink)).inspect_err(|e| {
                 tracing::error!(error = %e, "初始化失败");
             })?;
+            // 出站模式变化后刷新通知栏的文案（R3）：界面上改设置与通知栏按钮都走这条
+            #[cfg(target_os = "android")]
+            android::watch_mode(app.handle(), core.core());
             // 命令按类型从 managed state 取：各 Manager 自己，再加上 Core（应用信息要读数据目录）
             app.manage(Arc::clone(core.compiler()));
             app.manage(Arc::clone(core.core()));
@@ -208,6 +211,28 @@ pub fn run() {
             android::commands::vpn_disconnect,
             #[cfg(target_os = "android")]
             android::commands::vpn_status,
+            #[cfg(target_os = "android")]
+            android::commands::per_app_get,
+            #[cfg(target_os = "android")]
+            android::commands::per_app_set,
+            #[cfg(target_os = "android")]
+            android::commands::list_apps,
+            #[cfg(target_os = "android")]
+            android::commands::app_icon,
+            #[cfg(target_os = "android")]
+            android::commands::app_list_permission,
+            #[cfg(target_os = "android")]
+            android::commands::request_app_list_permission,
+            #[cfg(target_os = "android")]
+            android::commands::notification_permission,
+            #[cfg(target_os = "android")]
+            android::commands::request_notification_permission,
+            #[cfg(target_os = "android")]
+            android::commands::battery_optimization,
+            #[cfg(target_os = "android")]
+            android::commands::request_ignore_battery_optimization,
+            #[cfg(target_os = "android")]
+            android::commands::screen_state,
             #[cfg(target_os = "android")]
             android::commands::import_config_text,
         ])

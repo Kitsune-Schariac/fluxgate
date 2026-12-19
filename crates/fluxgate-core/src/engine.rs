@@ -69,6 +69,23 @@ struct State {
     pending: Vec<PendingSample>,
 }
 
+/// 屏幕状态与它带来的调度变化（M9）。单独拆出来是为了能把整块逻辑当纯函数测。
+struct Screen {
+    on: bool,
+    /// 熄屏时「当前节点刚探测失败」的组：下一轮要把它们的全部节点都探一遍
+    full_probe: HashSet<String>,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        // 默认亮屏：桌面上没人调 `set_screen`，行为与以前完全一致
+        Self {
+            on: true,
+            full_probe: HashSet::new(),
+        }
+    }
+}
+
 struct GroupSnapshot {
     plan: SmartPlan,
     scorer: Result<Arc<Scorer>, String>,
@@ -105,6 +122,7 @@ struct Snapshot<'a> {
 pub struct EngineManager {
     ctx: Arc<Core>,
     state: Mutex<State>,
+    screen: Mutex<Screen>,
     client: reqwest::Client,
     probes: Arc<Semaphore>,
 }
@@ -114,6 +132,7 @@ impl EngineManager {
         Ok(Arc::new(Self {
             ctx,
             state: Mutex::new(State::default()),
+            screen: Mutex::new(Screen::default()),
             client: api::controller_client().map_err(AppError::Internal)?,
             probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         }))
@@ -157,6 +176,28 @@ impl EngineManager {
     fn lock(&self) -> MutexGuard<'_, State> {
         // 锁内只有内存操作，中毒只可能来自某次 panic；继续用里面的数据比让引擎停摆好
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn screen(&self) -> MutexGuard<'_, Screen> {
+        self.screen.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Kotlin 的熄屏 / 亮屏广播（M9）。桌面不调它，`on` 一直是 true。
+    pub fn set_screen(&self, on: bool) {
+        // 锁顺序固定为「单位表 → 屏幕状态」，与 tick / record 一致，避免彼此等锁
+        let mut st = self.lock();
+        let mut screen = self.screen();
+        if screen.on == on {
+            return;
+        }
+        let now = now();
+        apply_screen_state(&mut st, &mut screen, on, now);
+        tracing::info!(screen_on = on, "屏幕状态变化");
+    }
+
+    /// 调试页要看当前是不是熄屏模式。
+    pub fn screen_on(&self) -> bool {
+        self.screen().on
     }
 
     /// 按新计划重建单位表和组运行态。已有单位保留缓冲区，新单位从库里恢复最近 1 小时。
@@ -297,10 +338,17 @@ impl EngineManager {
         let now = now();
         let (units, groups) = {
             let mut st = self.lock();
+            let mut screen = self.screen();
+            // 熄屏时只探各组的当前节点（以及「当前节点刚失败」的组的全量）
+            let wanted = (!screen.on).then(|| screen_off_targets(&mut st, &mut screen));
             let units: Vec<(UnitKey, String, u32)> = st
                 .units
                 .iter_mut()
-                .filter(|(_, u)| !u.in_flight && u.next_due <= now)
+                .filter(|(key, u)| {
+                    !u.in_flight
+                        && u.next_due <= now
+                        && wanted.as_ref().is_none_or(|wanted| wanted.contains(*key))
+                })
                 .map(|(k, u)| {
                     u.in_flight = true;
                     (k.clone(), u.name.clone(), u.timeout_ms)
@@ -340,6 +388,8 @@ impl EngineManager {
     fn record(&self, key: UnitKey, result: Result<Option<u32>, String>) {
         let now = now();
         let mut guard = self.lock();
+        let mut screen = self.screen();
+        let screen_on = screen.on;
         let State {
             units,
             groups,
@@ -358,7 +408,8 @@ impl EngineManager {
                 return;
             }
         };
-        unit.next_due = now + i64::from(unit.interval_sec);
+        unit.next_due = now + i64::from(interval_for(screen_on, unit.interval_sec));
+        let name = unit.name.clone();
         let sample = Sample { at: now, delay };
         unit.ring.push(sample, now);
         pending.push(PendingSample {
@@ -367,17 +418,19 @@ impl EngineManager {
             sample,
         });
         tracing::debug!(node_id = key.0, delay = ?delay, "探测完成");
-        if delay.is_none() {
-            // 故障快速通道：以它为当前节点的组下一秒就决策，故障切换的延迟不再叠加一个决策周期
-            for g in groups.values_mut() {
-                if g.plan.probe_url == key.1
-                    && g.current.as_deref() == Some(unit.name.as_str())
-                    && g.plan.nodes.iter().any(|(id, _)| *id == key.0)
-                {
-                    g.next_decision = now;
-                }
-            }
+        if delay.is_some() {
+            return;
         }
+        // 故障快速通道：以它为当前节点的组下一秒就决策，故障切换的延迟不再叠加一个决策周期
+        mark_after_failure(
+            units,
+            groups,
+            &mut screen.full_probe,
+            &key,
+            &name,
+            now,
+            !screen_on,
+        );
     }
 
     /// 锁内拷出决策需要的一切。组已不存在时返回 None。
@@ -642,4 +695,258 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or_default()
+}
+
+/// 熄屏时的探测间隔：放大 6 倍且不低于 5 分钟（父任务 design §6 / M9）。
+/// 熄屏后 CPU 也会休眠，定时器本来就停，真正决定耗电的是「有流量把 CPU 唤醒」时探得多勤。
+fn screen_off_interval(interval_sec: u32) -> u32 {
+    interval_sec.saturating_mul(6).max(300)
+}
+
+fn interval_for(screen_on: bool, interval_sec: u32) -> u32 {
+    if screen_on {
+        interval_sec
+    } else {
+        screen_off_interval(interval_sec)
+    }
+}
+
+/// 熄屏时这一轮只能探这些单位：各组的当前节点，加上「当前节点刚失败」的组的全部节点。
+fn screen_off_targets(st: &mut State, screen: &mut Screen) -> HashSet<UnitKey> {
+    let mut wanted = HashSet::new();
+    for g in st.groups.values() {
+        let Some(current) = g.current.as_deref() else {
+            continue;
+        };
+        if let Some((id, _)) = g.plan.nodes.iter().find(|(_, name)| name == current) {
+            wanted.insert((*id, g.plan.probe_url.clone()));
+        }
+    }
+    // tick 取走标记：一轮全量就够，下一轮回到只探当前节点
+    let full: Vec<String> = screen.full_probe.drain().collect();
+    for name in full {
+        let Some(g) = st.groups.get(&name) else {
+            continue;
+        };
+        for (id, _) in &g.plan.nodes {
+            wanted.insert((*id, g.plan.probe_url.clone()));
+        }
+    }
+    wanted
+}
+
+/// 探测失败：以它为当前节点的组马上决策（故障快速通道）。
+/// 熄屏时还要把该组的全部节点标成立刻到期，因为平时只探当前节点，不拉全量就看不出还有哪个能用（M9）。
+fn mark_after_failure(
+    units: &mut HashMap<UnitKey, Unit>,
+    groups: &mut HashMap<String, GroupRun>,
+    full_probe: &mut HashSet<String>,
+    key: &UnitKey,
+    name: &str,
+    now: i64,
+    screen_off: bool,
+) {
+    for (group_name, g) in groups.iter_mut() {
+        let hit = g.plan.probe_url == key.1
+            && g.current.as_deref() == Some(name)
+            && g.plan.nodes.iter().any(|(id, _)| *id == key.0);
+        if !hit {
+            continue;
+        }
+        if !screen_off {
+            g.next_decision = now;
+            continue;
+        }
+        let mut settle_ms = 0;
+        for (id, _) in &g.plan.nodes {
+            if let Some(unit) = units.get_mut(&(*id, key.1.clone())) {
+                unit.next_due = now;
+                settle_ms = settle_ms.max(unit.timeout_ms);
+            }
+        }
+        full_probe.insert(group_name.clone());
+        // 熄屏时其他节点的样本可能是很久以前的：等这一轮全量探测出结果（最长超时 + 1 秒）再决策，
+        // 不拿旧数据挑节点。亮屏时样本一直是新的，照旧立刻决策
+        g.next_decision = now + i64::from(settle_ms.div_ceil(1000)) + 1;
+    }
+}
+
+/// 亮屏：所有单位立刻到期，下一次 tick 就是一轮全量探测（M9）。
+/// 熄屏不用做别的：tick 按 `screen_off_targets` 只放行当前节点。
+fn apply_screen_state(st: &mut State, screen: &mut Screen, on: bool, now: i64) {
+    screen.on = on;
+    if on {
+        for unit in st.units.values_mut() {
+            unit.next_due = now;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compiler::Select;
+
+    fn plan(name: &str, probe_url: &str, nodes: &[(i64, &str)]) -> SmartPlan {
+        SmartPlan {
+            name: name.into(),
+            nodes: nodes.iter().map(|(id, n)| (*id, (*n).to_owned())).collect(),
+            probe_url: probe_url.into(),
+            interval_sec: 60,
+            timeout_ms: 5000,
+            score: "latency_p50".into(),
+            select: Select::default(),
+            failover_only: false,
+        }
+    }
+
+    fn group(plan: SmartPlan, current: Option<&str>) -> GroupRun {
+        GroupRun {
+            scorer: Scorer::new(&plan.score).map(Arc::new),
+            plan,
+            since: 0,
+            next_decision: 0,
+            deciding: false,
+            current: current.map(str::to_owned),
+            last_switch_at: None,
+            last_decision_at: None,
+            state: GroupState::Running,
+        }
+    }
+
+    fn unit(name: &str, interval_sec: u32) -> Unit {
+        Unit {
+            name: name.into(),
+            ring: Ring::default(),
+            interval_sec,
+            timeout_ms: 5000,
+            next_due: 0,
+            in_flight: false,
+        }
+    }
+
+    fn key(node_id: i64, url: &str) -> UnitKey {
+        (node_id, url.to_owned())
+    }
+
+    /// 一个两份名单都一样的切换引擎：A 组两个节点、当前是第二个，B 组一个节点、还没有当前选择。
+    fn state() -> State {
+        let mut st = State::default();
+        st.groups.insert(
+            "A".into(),
+            group(plan("A", "u", &[(1, "n1"), (2, "n2")]), Some("n2")),
+        );
+        st.groups
+            .insert("B".into(), group(plan("B", "u", &[(3, "n3")]), None));
+        st.units.insert(key(1, "u"), unit("n1", 60));
+        st.units.insert(key(2, "u"), unit("n2", 60));
+        st.units.insert(key(3, "u"), unit("n3", 60));
+        st
+    }
+
+    #[test]
+    fn screen_off_interval_is_six_times_with_a_five_minute_floor() {
+        assert_eq!(screen_off_interval(10), 300);
+        assert_eq!(screen_off_interval(0), 300);
+        assert_eq!(screen_off_interval(60), 360);
+        assert_eq!(screen_off_interval(300), 1800);
+        // 机场把间隔设得很大时不能溢出
+        assert_eq!(screen_off_interval(u32::MAX), u32::MAX);
+        assert_eq!(interval_for(true, 10), 10, "亮屏照旧");
+        assert_eq!(interval_for(false, 10), 300);
+    }
+
+    #[test]
+    fn screen_off_only_probes_the_current_node_of_each_group() {
+        let mut st = state();
+        let mut screen = Screen {
+            on: false,
+            full_probe: HashSet::new(),
+        };
+        let wanted = screen_off_targets(&mut st, &mut screen);
+        // A 组只探当前节点 n2；B 组还没有当前选择，什么都不探
+        assert_eq!(wanted, HashSet::from([key(2, "u")]));
+    }
+
+    #[test]
+    fn a_failing_current_node_pulls_the_whole_group_and_decides_after_it() {
+        let mut st = state();
+        let mut screen = Screen {
+            on: false,
+            full_probe: HashSet::new(),
+        };
+        // 不受关注的节点先推到很远的将来，证明它是被这次失败拉起来的
+        st.units.get_mut(&key(1, "u")).expect("unit").next_due = 10_000;
+        mark_after_failure(
+            &mut st.units,
+            &mut st.groups,
+            &mut screen.full_probe,
+            &key(2, "u"),
+            "n2",
+            500,
+            true,
+        );
+        assert_eq!(st.units[&key(1, "u")].next_due, 500);
+        assert!(screen.full_probe.contains("A"));
+        assert!(
+            st.groups["A"].next_decision > 500,
+            "熄屏时要等全量探测出结果再决策，不能拿旧样本立刻切"
+        );
+        // 下一轮 tick 把该组所有节点都放行，标记随即清掉
+        let wanted = screen_off_targets(&mut st, &mut screen);
+        assert_eq!(wanted, HashSet::from([key(1, "u"), key(2, "u")]));
+        assert!(screen.full_probe.is_empty());
+    }
+
+    #[test]
+    fn a_failure_on_another_node_changes_nothing() {
+        let mut st = state();
+        let mut screen = Screen {
+            on: false,
+            full_probe: HashSet::new(),
+        };
+        st.units.get_mut(&key(1, "u")).expect("unit").next_due = 10_000;
+        // n1 不是任何组的当前节点：只按它自己的间隔重排，不拉全量
+        mark_after_failure(
+            &mut st.units,
+            &mut st.groups,
+            &mut screen.full_probe,
+            &key(1, "u"),
+            "n1",
+            500,
+            true,
+        );
+        assert_eq!(st.units[&key(1, "u")].next_due, 10_000);
+        assert!(screen.full_probe.is_empty());
+        assert_eq!(st.groups["A"].next_decision, 0);
+    }
+
+    #[test]
+    fn turning_the_screen_on_makes_every_unit_due_again() {
+        let mut st = state();
+        let mut screen = Screen {
+            on: false,
+            full_probe: HashSet::new(),
+        };
+        st.units.get_mut(&key(1, "u")).expect("unit").next_due = 10_000;
+        apply_screen_state(&mut st, &mut screen, true, 42);
+        assert!(screen.on);
+        for k in [key(1, "u"), key(2, "u"), key(3, "u")] {
+            assert_eq!(st.units[&k].next_due, 42, "亮屏后下一轮就全量探测");
+        }
+
+        // 熄屏本身不改单位：由 tick 按 screen_off_targets 过滤
+        st.units.get_mut(&key(1, "u")).expect("unit").next_due = 7;
+        apply_screen_state(&mut st, &mut screen, false, 100);
+        assert!(!screen.on);
+        assert_eq!(st.units[&key(1, "u")].next_due, 7);
+    }
+
+    #[test]
+    fn screen_defaults_to_on_so_desktop_keeps_the_old_schedule() {
+        let st = State::default();
+        assert!(Screen::default().on);
+        assert!(Screen::default().full_probe.is_empty());
+        assert!(st.units.is_empty());
+    }
 }

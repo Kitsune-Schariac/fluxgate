@@ -1084,15 +1084,17 @@ fn base_config(
     cfg.insert("mode".into(), json!(core.mode));
     cfg.insert("log-level".into(), json!("info"));
     cfg.insert("ipv6".into(), json!(settings.ipv6));
-    // 默认的 strict 在没有 PROCESS-NAME 规则时不查进程，连接的 process 字段为空，统计页就没有进程维度（V1 实测）
-    cfg.insert(
-        "find-process-mode".into(),
-        json!(if settings.find_process {
-            "always"
-        } else {
-            "strict"
-        }),
-    );
+    // 默认的 strict 在没有 PROCESS-NAME 规则时不查进程，连接的 process 字段为空，统计页就没有进程维度（V1 实测）。
+    // Android 上内核根本认不出应用（linux 实现要 netlink SOCK_DIAG，普通应用没权限，V5），查了也全是空：
+    // 固定 off，归属改由 Rust 侧的 `Platform::resolve_owners` 补齐
+    let find_process = if target == TargetOs::Android {
+        "off"
+    } else if settings.find_process {
+        "always"
+    } else {
+        "strict"
+    };
+    cfg.insert("find-process-mode".into(), json!(find_process));
     // 手动组的选择由内核记住（按组名存在 cache.db），热重载和重启后保持
     cfg.insert("profile".into(), json!({ "store-selected": true }));
 
@@ -2445,6 +2447,16 @@ mod tests {
         // 关闭时回到 strict 而不是 off：off 会让 PROCESS-NAME 规则失效
         f.settings.find_process = false;
         assert_eq!(f.value()["find-process-mode"], "strict");
+    }
+
+    #[test]
+    fn android_turns_process_lookup_off() {
+        // V5：内核在 Android 上一个应用的连接也认不出，开着只是白花力气；归属由 Rust 经 JNI 补
+        let mut f = Fixture::template();
+        f.target = TargetOs::Android;
+        assert_eq!(f.value()["find-process-mode"], "off");
+        f.settings.find_process = false;
+        assert_eq!(f.value()["find-process-mode"], "off");
     }
 
     #[test]

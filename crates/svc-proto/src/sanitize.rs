@@ -39,6 +39,12 @@ pub struct Policy {
     /// Android 上本机任何应用都能连 127.0.0.1 的 mixed-port，必须加鉴权（父任务 design §4、V11）；
     /// 桌面没有这个暴露面，服务传 None，输出与加这个字段之前逐字节一致。
     pub proxy_auth: Option<String>,
+    /// Android 上给连接归属反查用的本机 DNS 监听端口（`127.0.0.1:<port>`）。
+    ///
+    /// fake-ip 模式下应用连的是假 IP，`/connections` 里的 `destinationIP` 要么为空要么是真实地址，
+    /// 拼不出 `getConnectionOwnerUid` 要的四元组；App 向这个监听问 host 的 A 记录才能拿到假 IP（design §6）。
+    /// 端口每次启动内核重新挑，所以由平台生成后传进来。桌面不需要，服务传 None，输出与加这个字段之前逐字节一致。
+    pub dns_listen: Option<u16>,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -85,6 +91,15 @@ pub fn sanitize(yaml: &str, policy: &Policy) -> Result<String, SanitizeError> {
         );
         // 机场可能自带 skip-auth-prefixes；对 Android 而言这等于把本机 mixed-port 对全机开放
         map.shift_remove("skip-auth-prefixes");
+    }
+
+    // 只改机场自己的 DNS，不凭空建一个：没有 dns 段或没开 enable 时内核根本不会监听，
+    // 写进去只会让人以为它在工作。listen 是纯字符串键，insert 不改变它原来的位置。
+    if let Some(port) = policy.dns_listen
+        && let Some(Value::Object(dns)) = map.get_mut("dns")
+        && dns.get("enable").and_then(Value::as_bool) == Some(true)
+    {
+        dns.insert("listen".into(), Value::String(format!("127.0.0.1:{port}")));
     }
 
     if policy.force_tun_off {
@@ -253,11 +268,16 @@ mod tests {
             secret: "s3cr3t".into(),
             force_tun_off: false,
             proxy_auth: None,
+            dns_listen: None,
         }
     }
 
     fn run(yaml: &str) -> Value {
-        let out = sanitize(yaml, &policy()).expect("sanitize");
+        run_with(yaml, &policy())
+    }
+
+    fn run_with(yaml: &str, policy: &Policy) -> Value {
+        let out = sanitize(yaml, policy).expect("sanitize");
         serde_json::from_str(&out).expect("output is json")
     }
 
@@ -468,6 +488,52 @@ mixed-port: 7890
         let v = run("authentication: [\"airport:creds\"]\nskip-auth-prefixes: [\"10.0.0.0/8\"]\n");
         assert_eq!(v["authentication"], serde_json::json!(["airport:creds"]));
         assert_eq!(v["skip-auth-prefixes"], serde_json::json!(["10.0.0.0/8"]));
+    }
+
+    /// Android 上给连接归属反查用的 DNS 监听：端口写进 `dns.listen`，机场自带的值被覆盖。
+    #[test]
+    fn dns_listen_overrides_airport_value_when_dns_is_enabled() {
+        let p = Policy {
+            dns_listen: Some(53535),
+            ..policy()
+        };
+        let out = sanitize(
+            "dns:\n  enable: true\n  listen: 0.0.0.0:1053\n  nameserver: [1.1.1.1]\n",
+            &p,
+        )
+        .expect("sanitize");
+        let v: Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(v["dns"]["listen"], "127.0.0.1:53535");
+        assert_eq!(v["dns"]["nameserver"], serde_json::json!(["1.1.1.1"]));
+        // 只改 listen，不碰其他键
+        assert_eq!(v["dns"]["enable"], true);
+    }
+
+    /// 没有 dns 段、或 dns.enable 不为 true 时不能凭空加 listen：内核此时不会监听任何端口，
+    /// 写进去只会让人误以为归属查询能用。
+    #[test]
+    fn dns_listen_is_not_added_without_an_enabled_dns_section() {
+        let p = Policy {
+            dns_listen: Some(53535),
+            ..policy()
+        };
+        assert!(run_with("mode: rule\n", &p).get("dns").is_none());
+        let off = run_with("dns:\n  enable: false\n", &p);
+        assert!(off["dns"].get("listen").is_none());
+        // enable 写成字符串也不能算开了（内核只认布尔）
+        let stringy = run_with("dns:\n  enable: 'true'\n", &p);
+        assert!(stringy["dns"].get("listen").is_none());
+    }
+
+    /// 桌面服务传 None：机场自带的 listen 原样保留，输出与加 `dns_listen` 字段之前逐字节一致。
+    #[test]
+    fn dns_listen_none_keeps_airport_value_byte_for_byte() {
+        let out = sanitize("dns:\n  enable: true\n  listen: 0.0.0.0:1053\n", &policy())
+            .expect("sanitize");
+        assert_eq!(
+            out,
+            "{\n  \"dns\": {\n    \"enable\": true,\n    \"listen\": \"0.0.0.0:1053\"\n  },\n  \"external-controller\": \"127.0.0.1:50123\",\n  \"secret\": \"s3cr3t\"\n}"
+        );
     }
 
     #[test]
