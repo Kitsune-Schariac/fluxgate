@@ -17,6 +17,10 @@ desktop.ini
 .idea/
 *.log
 
+# release 签名密钥绝不入库（design §8）：keystore 只放在仓库外的目录，由 FLUXGATE_KEYSTORE 指过去
+*.jks
+*.keystore
+
 # 构建产物
 /target/
 /dist/
