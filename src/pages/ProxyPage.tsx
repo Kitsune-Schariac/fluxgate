@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   Check,
   CircleAlert,
   Gauge,
@@ -12,12 +13,13 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import { LatencyDot } from '../components/LatencyDot';
 import { DialogActions, Modal } from '../components/Modal';
 import { RegionBadge } from '../components/RegionBadge';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
+import { useBackStack } from '../hooks/useBackStack';
 import type { DelaysController } from '../hooks/useDelays';
 import type { MainExitController } from '../hooks/useMainExit';
 import { useRouting } from '../hooks/useRouting';
@@ -35,7 +37,8 @@ import {
   type SmartGroupView,
 } from '../lib/ipc';
 import { compareByLatency } from '../lib/latency';
-import { BUTTON, INPUT } from '../lib/styles';
+import { IS_ANDROID } from '../lib/platform';
+import { BUTTON, BUTTON_TALL, ICON_BUTTON_TALL, INPUT } from '../lib/styles';
 import { regionName } from '../lib/subscription';
 import { ChainPanel } from './proxy/ChainPanel';
 import { SmartGroupDialog } from './proxy/SmartGroupDialog';
@@ -113,6 +116,17 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
   const [sortBy, setSortBy] = useState<SortBy>('latency');
   const searchId = useId();
   const sortLabelId = useId();
+  const { push, back } = useBackStack();
+
+  // 手机上组列表和成员是两级：进了二级页就压一层历史，系统返回键回到组列表（design §5 代理）
+  const detailOpen = IS_ANDROID && selectedKey !== null;
+  useEffect(() => {
+    if (!detailOpen) return;
+    push(() => {
+      setSelectedKey(null);
+      setActionError(null);
+    });
+  }, [detailOpen, push]);
 
   // 已经在这一页时又点了一次「定位」：页面不会重新挂载，要跟着新的定位换选中项
   if (focusKey !== seenFocus) {
@@ -264,257 +278,312 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
     </li>
   );
 
-  return (
-    <>
-      <SourceNotice source={routing.source} />
-      <div className="flex flex-wrap items-start gap-4">
-        <section
-          aria-label="代理组"
-          className="flex w-full flex-col rounded-xl bg-surface p-2 shadow-sm md:w-60 md:shrink-0"
-        >
-          {routing.groups.length === 0 && inactiveSmart.length === 0 && !showGlobal ? (
-            <p className="p-2 text-sm text-fg-muted">当前配置里没有代理组。</p>
-          ) : (
-            <ul className="flex flex-col gap-0.5" aria-label="代理组列表">
-              {showGlobal &&
-                listItem(GLOBAL_KEY, 'GLOBAL', main.current ?? '全局模式的出口', '全局', main.current)}
-              {routing.groups.map((group) => {
-                const current = selections[group.name] ?? null;
-                const detail =
-                  group.smartId !== null && !group.takenOver
-                    ? '智能组 · 节点池为空'
-                    : (current ??
-                      (group.smartId !== null
-                        ? `智能组 · ${String(group.members.length)} 个节点`
-                        : `${group.type} · ${String(group.members.length)} 个成员`));
-                const badge = group.smartId !== null ? '自建' : group.takenOver ? '智能' : null;
-                return listItem(groupKey(group), group.name, detail, badge, current);
-              })}
-              {inactiveSmart.map((smart) =>
-                listItem(smartKey(smart.id), smart.name, '智能组 · 未生效', '自建', null),
-              )}
-            </ul>
+  const allNodesItem = listItem(
+    ALL_KEY,
+    '全部节点',
+    `${String(nodes.length)} 个，来自启用的订阅`,
+    null,
+    null,
+  );
+  const chainItem = listItem(
+    CHAIN_KEY,
+    '链式代理',
+    routing.chains.length === 0 ? '未设置' : `${String(routing.chains.length)} 条链`,
+    null,
+    null,
+  );
+
+  // 组列表：桌面上是左栏，手机上就是标签页本身。手机把「链式代理」入口提到最上面（design §5 代理）
+  const groupList = (
+    <section
+      aria-label="代理组"
+      className={[
+        'flex w-full flex-col rounded-xl bg-surface p-2 shadow-sm',
+        IS_ANDROID ? '' : 'md:w-60 md:shrink-0',
+      ].join(' ')}
+    >
+      {IS_ANDROID && <ul aria-label="链式代理入口">{chainItem}</ul>}
+      {routing.groups.length === 0 && inactiveSmart.length === 0 && !showGlobal ? (
+        <p className="p-2 text-sm text-fg-muted">当前配置里没有代理组。</p>
+      ) : (
+        <ul className="flex flex-col gap-0.5" aria-label="代理组列表">
+          {showGlobal &&
+            listItem(GLOBAL_KEY, 'GLOBAL', main.current ?? '全局模式的出口', '全局', main.current)}
+          {routing.groups.map((group) => {
+            const current = selections[group.name] ?? null;
+            const detail =
+              group.smartId !== null && !group.takenOver
+                ? '智能组 · 节点池为空'
+                : (current ??
+                  (group.smartId !== null
+                    ? `智能组 · ${String(group.members.length)} 个节点`
+                    : `${group.type} · ${String(group.members.length)} 个成员`));
+            const badge = group.smartId !== null ? '自建' : group.takenOver ? '智能' : null;
+            return listItem(groupKey(group), group.name, detail, badge, current);
+          })}
+          {inactiveSmart.map((smart) =>
+            listItem(smartKey(smart.id), smart.name, '智能组 · 未生效', '自建', null),
           )}
-          <div className="mt-1 flex flex-col gap-0.5 border-t border-line pt-1">
-            <ul aria-label="节点库">
-              {listItem(ALL_KEY, '全部节点', `${String(nodes.length)} 个，来自启用的订阅`, null, null)}
-              {listItem(
-                CHAIN_KEY,
-                '链式代理',
-                routing.chains.length === 0 ? '未设置' : `${String(routing.chains.length)} 条链`,
-                null,
-                null,
-              )}
-            </ul>
+        </ul>
+      )}
+      <div className="mt-1 flex flex-col gap-0.5 border-t border-line pt-1">
+        <ul aria-label="节点库">
+          {allNodesItem}
+          {!IS_ANDROID && chainItem}
+        </ul>
+        <button
+          type="button"
+          className="flex h-8 items-center gap-2 rounded-lg px-2.5 text-sm text-fg-muted outline-none hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent"
+          onClick={() => {
+            setDialog({ kind: 'edit', group: null });
+          }}
+        >
+          <Plus aria-hidden size={15} />
+          新建智能组
+        </button>
+      </div>
+    </section>
+  );
+
+  const detail = (
+    <>
+      {/* 选中智能组时先定义面板；链式面板下 selectedSmart 恒为 null，不影响 */}
+      {selectedSmart !== null && (
+        <SmartDefinition
+          smart={selectedSmart}
+          onEdit={() => {
+            setDialog({ kind: 'edit', group: selectedSmart });
+          }}
+          onDelete={() => {
+            setDialog({ kind: 'delete', group: selectedSmart });
+          }}
+        />
+      )}
+      {activeKey === CHAIN_KEY ? (
+        <ChainPanel
+          chains={routing.chains}
+          nodes={nodes}
+          groups={routing.groups}
+          onChanged={reload}
+        />
+      ) : activeKey === null ||
+        (selected === null &&
+          activeKey !== ALL_KEY &&
+          activeKey !== GLOBAL_KEY) ? (
+        selectedSmart === null && (
+          <section className="rounded-xl bg-surface p-5 text-sm text-fg-muted shadow-sm">
+            {IS_ANDROID ? '这个组已经不在当前配置里。' : '从左侧选择一个代理组。'}
+          </section>
+        )
+      ) : (
+        <section
+          aria-label={activeKey === ALL_KEY ? '全部节点' : activeKey === GLOBAL_KEY ? 'GLOBAL' : selected?.name}
+          className="flex flex-col gap-3 rounded-xl bg-surface p-4 shadow-sm"
+        >
+          <header className="flex flex-wrap items-start gap-x-3 gap-y-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold">
+                  {activeKey === ALL_KEY ? '全部节点' : activeKey === GLOBAL_KEY ? 'GLOBAL' : selected?.name}
+                </h2>
+                {selected !== null && selected.name === exitName && (
+                  <span className="rounded-md bg-accent px-1.5 text-xs leading-5 font-semibold text-accent-fg">
+                    首页出口
+                  </span>
+                )}
+                {selected?.takenOver && (
+                  <span className="flex items-center gap-1 rounded-md bg-surface-2 px-1.5 text-xs leading-5 text-fg-muted">
+                    <Gauge aria-hidden size={13} />
+                    {selected.smartId === null ? '由 FluxGate 引擎接管' : '由 FluxGate 引擎选节点'}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-xs text-fg-muted">
+                {activeKey === ALL_KEY
+                  ? '启用的订阅里的全部节点，只能查看和测速'
+                  : activeKey === GLOBAL_KEY
+                    ? '全局模式下所有流量都走这个组'
+                    : selected === null
+                      ? ''
+                      : `${selected.smartId === null ? selected.type : '智能组'} · ${String(selected.members.length)} 个成员`}
+              </p>
+            </div>
+            {selected !== null && selected.smartId === null && selected.type === 'select' && (
+              <PinButton group={selected.name} main={main} />
+            )}
+          </header>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor={searchId}
+              className={IS_ANDROID ? 'relative w-full' : 'relative min-w-40 flex-1'}
+            >
+              <span className="sr-only">搜索节点</span>
+              <Search
+                aria-hidden
+                size={14}
+                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-muted"
+              />
+              <input
+                id={searchId}
+                type="search"
+                placeholder="名称或地区，例如 日本"
+                className={[INPUT, 'h-7 pl-8'].join(' ')}
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                }}
+              />
+            </label>
+            <span id={sortLabelId} className="sr-only">
+              排序
+            </span>
+            <SegmentedControl
+              labelledBy={sortLabelId}
+              options={SORT_OPTIONS}
+              value={sortBy}
+              compact
+              onChange={setSortBy}
+            />
             <button
               type="button"
-              className="flex h-8 items-center gap-2 rounded-lg px-2.5 text-sm text-fg-muted outline-none hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent"
-              onClick={() => {
-                setDialog({ kind: 'edit', group: null });
-              }}
+              className={IS_ANDROID ? BUTTON_TALL : BUTTON}
+              disabled={testable.length === 0 || testingCount > 0}
+              onClick={test}
             >
-              <Plus aria-hidden size={15} />
-              新建智能组
+              {testingCount > 0 ? (
+                <RotateCw aria-hidden size={14} className="motion-safe:animate-spin" />
+              ) : (
+                <Zap aria-hidden size={14} />
+              )}
+              {testingCount > 0
+                ? `测速中 ${String(testable.length - testingCount)} / ${String(testable.length)}`
+                : '测速'}
             </button>
           </div>
-        </section>
 
-        <div className="flex min-w-0 flex-[999_1_22rem] flex-col gap-4">
-          {/* 选中智能组时先定义面板；链式面板下 selectedSmart 恒为 null，不影响 */}
-          {selectedSmart !== null && (
-            <SmartDefinition
-              smart={selectedSmart}
-              onEdit={() => {
-                setDialog({ kind: 'edit', group: selectedSmart });
-              }}
-              onDelete={() => {
-                setDialog({ kind: 'delete', group: selectedSmart });
-              }}
-            />
+          {selected?.dynamic && (
+            <p className="flex items-start gap-1.5 text-xs text-fg-muted">
+              <ListChecks aria-hidden size={13} className="mt-0.5 shrink-0" />
+              成员由内核按 use / include-all* 动态展开，下面列出的可能不全。
+            </p>
           )}
-          {activeKey === CHAIN_KEY ? (
-            <ChainPanel
-              chains={routing.chains}
-              nodes={nodes}
-              groups={routing.groups}
-              onChanged={reload}
-            />
-          ) : activeKey === null ||
-            (selected === null &&
-              activeKey !== ALL_KEY &&
-              activeKey !== GLOBAL_KEY) ? (
-            selectedSmart === null && (
-              <section className="rounded-xl bg-surface p-5 text-sm text-fg-muted shadow-sm">
-                从左侧选择一个代理组。
-              </section>
-            )
-          ) : (
-            <section
-              aria-label={activeKey === ALL_KEY ? '全部节点' : activeKey === GLOBAL_KEY ? 'GLOBAL' : selected?.name}
-              className="flex flex-col gap-3 rounded-xl bg-surface p-4 shadow-sm"
-            >
-              <header className="flex flex-wrap items-start gap-x-3 gap-y-2">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-base font-semibold">
-                      {activeKey === ALL_KEY ? '全部节点' : activeKey === GLOBAL_KEY ? 'GLOBAL' : selected?.name}
-                    </h2>
-                    {selected !== null && selected.name === exitName && (
-                      <span className="rounded-md bg-accent px-1.5 text-xs leading-5 font-semibold text-accent-fg">
-                        首页出口
-                      </span>
-                    )}
-                    {selected?.takenOver && (
-                      <span className="flex items-center gap-1 rounded-md bg-surface-2 px-1.5 text-xs leading-5 text-fg-muted">
-                        <Gauge aria-hidden size={13} />
-                        {selected.smartId === null ? '由 FluxGate 引擎接管' : '由 FluxGate 引擎选节点'}
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-0.5 text-xs text-fg-muted">
-                    {activeKey === ALL_KEY
-                      ? '启用的订阅里的全部节点，只能查看和测速'
-                      : activeKey === GLOBAL_KEY
-                        ? '全局模式下所有流量都走这个组'
-                        : selected === null
-                          ? ''
-                          : `${selected.smartId === null ? selected.type : '智能组'} · ${String(selected.members.length)} 个成员`}
-                  </p>
-                </div>
-                {selected !== null && selected.smartId === null && selected.type === 'select' && (
-                  <PinButton group={selected.name} main={main} />
-                )}
-              </header>
+          {selected?.takenOver && (
+            <p className="text-xs text-fg-muted">
+              {selected.smartId !== null
+                ? '这个智能组由引擎在池内按打分选节点，不受「接管自动组」开关影响。'
+                : selected.type === 'fallback'
+                  ? '这个 fallback 组由引擎按打分选节点，不再按成员顺序取第一个可用的；关闭接管后退回内核原生行为。'
+                  : '这个自动选择组由引擎按打分选节点，关闭接管后退回内核原生行为。'}
+            </p>
+          )}
 
-              <div className="flex flex-wrap items-center gap-2">
-                <label htmlFor={searchId} className="relative min-w-40 flex-1">
-                  <span className="sr-only">搜索节点</span>
-                  <Search
-                    aria-hidden
-                    size={14}
-                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-muted"
-                  />
-                  <input
-                    id={searchId}
-                    type="search"
-                    placeholder="名称或地区，例如 日本"
-                    className={[INPUT, 'h-7 pl-8'].join(' ')}
-                    value={query}
-                    onChange={(e) => {
-                      setQuery(e.target.value);
-                    }}
-                  />
-                </label>
-                <span id={sortLabelId} className="sr-only">
-                  排序
-                </span>
-                <SegmentedControl
-                  labelledBy={sortLabelId}
-                  options={SORT_OPTIONS}
-                  value={sortBy}
-                  compact
-                  onChange={setSortBy}
-                />
-                <button
-                  type="button"
-                  className={BUTTON}
-                  disabled={testable.length === 0 || testingCount > 0}
-                  onClick={test}
-                >
-                  {testingCount > 0 ? (
-                    <RotateCw aria-hidden size={14} className="motion-safe:animate-spin" />
-                  ) : (
-                    <Zap aria-hidden size={14} />
-                  )}
-                  {testingCount > 0
-                    ? `测速中 ${String(testable.length - testingCount)} / ${String(testable.length)}`
-                    : '测速'}
-                </button>
-              </div>
-
-              {selected?.dynamic && (
-                <p className="flex items-start gap-1.5 text-xs text-fg-muted">
-                  <ListChecks aria-hidden size={13} className="mt-0.5 shrink-0" />
-                  成员由内核按 use / include-all* 动态展开，下面列出的可能不全。
-                </p>
-              )}
-              {selected?.takenOver && (
-                <p className="text-xs text-fg-muted">
-                  {selected.smartId !== null
-                    ? '这个智能组由引擎在池内按打分选节点，不受「接管自动组」开关影响。'
-                    : selected.type === 'fallback'
-                      ? '这个 fallback 组由引擎按打分选节点，不再按成员顺序取第一个可用的；关闭接管后退回内核原生行为。'
-                      : '这个自动选择组由引擎按打分选节点，关闭接管后退回内核原生行为。'}
-                </p>
-              )}
-
-              <MemberList
-                label={
-                  activeKey === ALL_KEY
-                    ? '全部节点'
-                    : `${activeKey === GLOBAL_KEY ? 'GLOBAL' : (selected?.name ?? '')} 的成员`
-                }
-                rows={visible}
-                total={rows.length}
-                query={query}
-                current={
-                  activeKey === GLOBAL_KEY
-                    ? main.current
-                    : selected !== null
-                      ? (selections[selected.name] ?? null)
-                      : null
-                }
-                selectable={
-                  activeKey === GLOBAL_KEY
-                    ? selectionsReady
-                    : selected !== null &&
-                      selected.type === 'select' &&
-                      !selected.takenOver &&
-                      selected.smartId === null &&
-                      selectionsReady
-                }
-                blockedReason={
-                  selected !== null &&
+          <MemberList
+            label={
+              activeKey === ALL_KEY
+                ? '全部节点'
+                : `${activeKey === GLOBAL_KEY ? 'GLOBAL' : (selected?.name ?? '')} 的成员`
+            }
+            rows={visible}
+            total={rows.length}
+            query={query}
+            current={
+              activeKey === GLOBAL_KEY
+                ? main.current
+                : selected !== null
+                  ? (selections[selected.name] ?? null)
+                  : null
+            }
+            selectable={
+              activeKey === GLOBAL_KEY
+                ? selectionsReady
+                : selected !== null &&
                   selected.type === 'select' &&
                   !selected.takenOver &&
                   selected.smartId === null &&
-                  !selectionsReady
-                    ? '内核未运行，或配置还没有下发，暂时不能切换。'
-                    : null
-                }
-                emptyText={
-                  selected?.dynamic ? '成员由内核展开，这里没有固定成员。' : '这个组没有成员。'
-                }
-                showSubscription={activeKey === ALL_KEY}
-                chains={chainsByName}
-                busy={busyMember !== null}
-                delays={delays}
-                onSelect={(member) => {
-                  select(activeKey === GLOBAL_KEY ? 'GLOBAL' : (selected?.name ?? ''), member);
+                  selectionsReady
+            }
+            blockedReason={
+              selected !== null &&
+              selected.type === 'select' &&
+              !selected.takenOver &&
+              selected.smartId === null &&
+              !selectionsReady
+                ? '内核未运行，或配置还没有下发，暂时不能切换。'
+                : null
+            }
+            emptyText={
+              selected?.dynamic ? '成员由内核展开，这里没有固定成员。' : '这个组没有成员。'
+            }
+            showSubscription={activeKey === ALL_KEY && !IS_ANDROID}
+            chains={chainsByName}
+            busy={busyMember !== null}
+            delays={delays}
+            onSelect={(member) => {
+              select(activeKey === GLOBAL_KEY ? 'GLOBAL' : (selected?.name ?? ''), member);
+            }}
+          />
+
+          {actionError !== null && (
+            <p role="alert" className="flex items-start gap-1.5 text-xs text-danger">
+              <CircleAlert aria-hidden size={13} className="mt-0.5 shrink-0" />
+              <span className="min-w-0 break-words">切换失败：{actionError}</span>
+            </p>
+          )}
+          {busyMember !== null && (
+            <p className="flex items-center gap-1.5 text-xs text-fg-muted" role="status">
+              <RotateCw aria-hidden size={13} className="motion-safe:animate-spin" />
+              正在切换到「{busyMember}」…
+            </p>
+          )}
+        </section>
+      )}
+
+      {selected !== null && selected.takenOver && (
+        // 换一个组就重建运行状态面板：不让上一个组的分数和切换记录多显示一瞬间
+        <SmartRuntimePanel key={selected.name} groupName={selected.name} />
+      )}
+    </>
+  );
+
+  const detailTitle =
+    activeKey === ALL_KEY
+      ? '全部节点'
+      : activeKey === GLOBAL_KEY
+        ? 'GLOBAL'
+        : activeKey === CHAIN_KEY
+          ? '链式代理'
+          : (selected?.name ?? selectedSmart?.name ?? '代理组');
+
+  return (
+    <>
+      <SourceNotice source={routing.source} />
+      {IS_ANDROID ? (
+        <div className="flex flex-col gap-3">
+          {selectedKey !== null && (
+            // 二级页标题放在页面里而不是外壳顶栏：这一层由代理页自己管（组列表 / 成员）
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="返回组列表"
+                className={ICON_BUTTON_TALL}
+                onClick={() => {
+                  back();
                 }}
-              />
-
-              {actionError !== null && (
-                <p role="alert" className="flex items-start gap-1.5 text-xs text-danger">
-                  <CircleAlert aria-hidden size={13} className="mt-0.5 shrink-0" />
-                  <span className="min-w-0 break-words">切换失败：{actionError}</span>
-                </p>
-              )}
-              {busyMember !== null && (
-                <p className="flex items-center gap-1.5 text-xs text-fg-muted" role="status">
-                  <RotateCw aria-hidden size={13} className="motion-safe:animate-spin" />
-                  正在切换到「{busyMember}」…
-                </p>
-              )}
-            </section>
+              >
+                <ArrowLeft aria-hidden size={20} />
+              </button>
+              <h2 className="min-w-0 flex-1 truncate px-1 text-base font-semibold">{detailTitle}</h2>
+            </div>
           )}
-
-          {selected !== null && selected.takenOver && (
-            // 换一个组就重建运行状态面板：不让上一个组的分数和切换记录多显示一瞬间
-            <SmartRuntimePanel key={selected.name} groupName={selected.name} />
-          )}
+          {selectedKey === null ? groupList : detail}
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-wrap items-start gap-4">
+          {groupList}
+          <div className="flex min-w-0 flex-[999_1_22rem] flex-col gap-4">{detail}</div>
+        </div>
+      )}
 
       {dialog?.kind === 'edit' && (
         <SmartGroupDialog
@@ -581,9 +650,12 @@ function MemberList({
   if (rows.length === 0) return <p className="text-sm text-fg-muted">没有符合「{query}」的成员。</p>;
   if (blockedReason !== null) return <p className="text-sm text-fg-muted">{blockedReason}</p>;
 
-  const grid = showSubscription
-    ? 'grid grid-cols-[2.5rem_minmax(0,1fr)_5.5rem_minmax(0,8rem)_5rem] items-center gap-3'
-    : 'grid grid-cols-[1rem_2.5rem_minmax(0,1fr)_5.5rem_5rem] items-center gap-3';
+  // 手机上少两列（协议、订阅）：360px 宽度下五列会挤出横向滚动
+  const grid = IS_ANDROID
+    ? 'grid grid-cols-[1rem_2.25rem_minmax(0,1fr)_4rem] items-center gap-2'
+    : showSubscription
+      ? 'grid grid-cols-[2.5rem_minmax(0,1fr)_5.5rem_minmax(0,8rem)_5rem] items-center gap-3'
+      : 'grid grid-cols-[1rem_2.5rem_minmax(0,1fr)_5.5rem_5rem] items-center gap-3';
 
   const cells = (row: Row, isCurrent: boolean) => (
     <>
@@ -598,9 +670,11 @@ function MemberList({
         <ChainMark chain={chains.get(row.name)} />
         {isCurrent && !selectable && <span className="ml-2 text-xs text-accent-text">当前</span>}
       </span>
-      <span className="truncate font-mono text-xs text-fg-muted">
-        {row.node?.type ?? MEMBER_KIND_TEXT[row.kind]}
-      </span>
+      {!IS_ANDROID && (
+        <span className="truncate font-mono text-xs text-fg-muted">
+          {row.node?.type ?? MEMBER_KIND_TEXT[row.kind]}
+        </span>
+      )}
       {showSubscription && (
         <span className="truncate text-xs text-fg-muted">{row.node?.subscriptionName}</span>
       )}
@@ -633,7 +707,9 @@ function MemberList({
               }}
               className={[
                 grid,
-                'h-9 shrink-0 rounded-lg px-2.5 text-left text-sm outline-none',
+                IS_ANDROID
+                  ? 'min-h-11 shrink-0 rounded-lg px-2 text-left text-sm outline-none'
+                  : 'h-9 shrink-0 rounded-lg px-2.5 text-left text-sm outline-none',
                 'focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 motion-safe:transition-colors',
                 checked ? 'bg-accent-soft' : 'hover:bg-surface-2',
               ].join(' ')}
@@ -648,7 +724,7 @@ function MemberList({
   return (
     <ul aria-label={label} className={box}>
       {rows.map((row) => (
-        <li key={row.name} className={[grid, 'h-9 shrink-0 rounded-lg px-2.5 text-sm select-text'].join(' ')}>
+        <li key={row.name} className={[grid, IS_ANDROID ? 'min-h-11 shrink-0 rounded-lg px-2 text-sm select-text' : 'h-9 shrink-0 rounded-lg px-2.5 text-sm select-text'].join(' ')}>
           {cells(row, row.name === current)}
         </li>
       ))}
@@ -682,7 +758,7 @@ function PinButton({ group, main }: { group: string; main: MainExitController })
   return (
     <button
       type="button"
-      className={[BUTTON, 'ml-auto'].join(' ')}
+      className={IS_ANDROID ? [BUTTON_TALL, 'ml-auto'].join(' ') : [BUTTON, 'ml-auto'].join(' ')}
       aria-pressed={pinned}
       onClick={() => {
         main.pin(pinned ? null : group);

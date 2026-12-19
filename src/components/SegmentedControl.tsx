@@ -1,5 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 
+import { IS_ANDROID } from '../lib/platform';
+
 export interface SegmentOption<T extends string> {
   value: T;
   label: string;
@@ -45,9 +47,14 @@ export function SegmentedControl<T extends string>({
               if (!selected) onChange(optionValue);
             }}
             className={[
+              // 手机上的选项要够得着：单行高度按触控目标放大（紧凑版只用在工具栏里）
               compact
-                ? 'flex h-6 items-center gap-1 rounded-md px-2.5 text-xs outline-none'
-                : 'flex h-7 items-center gap-1.5 rounded-md px-3 text-sm outline-none',
+                ? IS_ANDROID
+                  ? 'flex h-9 items-center gap-1 rounded-md px-2.5 text-xs outline-none'
+                  : 'flex h-6 items-center gap-1 rounded-md px-2.5 text-xs outline-none'
+                : IS_ANDROID
+                  ? 'flex h-11 items-center gap-1.5 rounded-md px-3 text-sm outline-none'
+                  : 'flex h-7 items-center gap-1.5 rounded-md px-3 text-sm outline-none',
               'focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
               'disabled:cursor-not-allowed disabled:opacity-50',
               selected ? 'bg-surface font-medium text-fg shadow-sm' : 'text-fg-muted hover:text-fg',

@@ -1,5 +1,14 @@
-import { ChevronRight, CircleAlert, GripVertical, Pencil, Plus, Search, Trash2, Zap } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { ChevronRight, CircleAlert, GripVertical, Pencil, Plus, Search, Trash2, TriangleAlert, Zap } from 'lucide-react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type SyntheticEvent,
+} from 'react';
 
 import { Field } from '../components/Field';
 import { DialogActions, Modal } from '../components/Modal';
@@ -25,6 +34,8 @@ import {
   type Target,
 } from '../lib/ipc';
 import { parseMatch } from '../lib/quickRule';
+import { IS_ANDROID } from '../lib/platform';
+import { indexAtCenters } from '../lib/reorder';
 import {
   defaultRule,
   parseBaseRule,
@@ -33,7 +44,15 @@ import {
   targetLabel,
   type RulePrefill,
 } from '../lib/routing';
-import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
+import {
+  BUTTON,
+  CONTROL,
+  ICON_BUTTON,
+  ICON_BUTTON_TALL,
+  INPUT,
+  PRIMARY_BUTTON,
+  PRIMARY_BUTTON_TALL,
+} from '../lib/styles';
 import { QuickRuleDialog } from './rules/QuickRuleDialog';
 import { TargetPicker } from './rules/TargetPicker';
 
@@ -45,6 +64,26 @@ interface RulesPageProps {
 
 type DialogState = { kind: 'service' } | { kind: 'rule'; rule: OverrideRule | null } | null;
 
+/** 长按多久算拖动：太短会和普通滑动抢 */
+const LONG_PRESS_MS = 400;
+/** 拖动中手指靠近内容区上下边缘多少像素时开始自动滚动 */
+const AUTOSCROLL_EDGE = 56;
+const AUTOSCROLL_STEP = 12;
+
+/** 手机上的长按拖动状态：timer 未触发时 active 还是 false，一滑动就当作滚动取消 */
+interface Press {
+  timer: number;
+  id: number;
+  startY: number;
+  y: number;
+  /** 当前落点下标：每次移动更新，松手时提交它 */
+  index: number;
+  active: boolean;
+  /** 按下时各行的中心 y（不含后来的平移），滚动时按 scrollTop 差修正 */
+  centers: number[];
+  startScrollTop: number;
+}
+
 export function RulesPage({ focus, prefill = null }: RulesPageProps) {
   const { state, reload } = useRouting();
   const toast = useToast();
@@ -54,7 +93,26 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
   const [dragOrder, setDragOrder] = useState<number[] | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
   const droppedRef = useRef(false);
+  // 手机上的长按拖动：HTML5 拖放在触摸屏上不触发，改用 pointer 事件自己跟手（design §5 规则）
+  const listRef = useRef<HTMLOListElement>(null);
+  const pressRef = useRef<Press | null>(null);
+  const frameRef = useRef<number | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [dragOffset, setDragOffset] = useState(0);
+  // 减弱动态效果时不挪动行，只高亮落点
+  const [reduceMotion] = useState(
+    () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
   const focusKey = focus?.kind === 'rule' && focus.id !== null ? `rule-${String(focus.id)}` : null;
+
+  // 页面随时可能被切走：停掉还在跑的跟手循环和长按计时
+  useEffect(
+    () => () => {
+      if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
+      if (pressRef.current !== null) window.clearTimeout(pressRef.current.timer);
+    },
+    [],
+  );
 
   // 从状态栏定位过来：滚动到对应的覆盖规则（只操作 DOM，不改状态）
   useEffect(() => {
@@ -115,6 +173,110 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
     setDragOrder(null);
   };
 
+  // ---- 手机上的长按拖动 ----
+  // 行不参与换位：被找的那一行跟着手指平移（只改 transform），落点用高亮行表示，松手才一次性落库
+  const resetPress = () => {
+    if (pressRef.current !== null) window.clearTimeout(pressRef.current.timer);
+    pressRef.current = null;
+    if (frameRef.current !== null) {
+      window.cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+    setDragId(null);
+    setDropIndex(null);
+    setDragOffset(0);
+  };
+
+  const trackPress = () => {
+    frameRef.current = window.requestAnimationFrame(trackPress);
+    const press = pressRef.current;
+    const list = listRef.current;
+    if (press === null || !press.active || list === null) return;
+    const container = scrollParentOf(list);
+    // 用按下时的行位置算落点：被拖的那一行跟着手指平移，实时量会把它的新位置当成落点
+    const shift = (container?.scrollTop ?? 0) - press.startScrollTop;
+    const next = indexAtCenters(
+      press.centers.map((center) => center - shift),
+      press.y,
+    );
+    if (next !== press.index) {
+      press.index = next;
+      setDropIndex(next);
+    }
+    setDragOffset(press.y - press.startY);
+    // 手指靠近上下边缘时自动滚动：长列表里拖动时目标行常常在屏幕外
+    if (container !== null) {
+      const rect = container.getBoundingClientRect();
+      if (press.y < rect.top + AUTOSCROLL_EDGE) container.scrollTop -= AUTOSCROLL_STEP;
+      else if (press.y > rect.bottom - AUTOSCROLL_EDGE) container.scrollTop += AUTOSCROLL_STEP;
+    }
+  };
+
+  const startPress = (id: number) => {
+    const press = pressRef.current;
+    if (press === null) return;
+    const list = listRef.current;
+    press.centers =
+      list === null
+        ? []
+        : [...list.children].map((item) => {
+            const rect = item.getBoundingClientRect();
+            return rect.top + rect.height / 2;
+          });
+    press.startScrollTop = list === null ? 0 : (scrollParentOf(list)?.scrollTop ?? 0);
+    press.active = true;
+    setDragId(id);
+    setDropIndex(press.index);
+    setDragOffset(press.y - press.startY);
+    frameRef.current = window.requestAnimationFrame(trackPress);
+  };
+
+  const beginPress = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+    rule: OverrideRule,
+    index: number,
+  ) => {
+    if (e.button !== 0) return;
+    resetPress();
+    const id = rule.id;
+    pressRef.current = {
+      id,
+      startY: e.clientY,
+      y: e.clientY,
+      index,
+      active: false,
+      centers: [],
+      startScrollTop: 0,
+      timer: window.setTimeout(() => {
+        startPress(id);
+      }, LONG_PRESS_MS),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const movePress = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const press = pressRef.current;
+    if (press === null) return;
+    press.y = e.clientY;
+    // 还没进入拖动就滑动：这是滚动列表，不是拖排序
+    if (!press.active && Math.abs(e.clientY - press.startY) > 8) resetPress();
+  };
+
+  const finishPress = () => {
+    const press = pressRef.current;
+    if (press === null) return;
+    const { active, id, index } = press;
+    resetPress();
+    const from = rules.findIndex((r) => r.id === id);
+    if (!active || index === from) return;
+    setError(null);
+    moveRuleTo(id, index)
+      .then(reload)
+      .catch((err: unknown) => {
+        setError(errorMessage(err));
+      });
+  };
+
   return (
     <>
       {error !== null && (
@@ -142,7 +304,9 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
             <span className="text-xs text-fg-muted">
               {rules.length === 0
                 ? '排在机场规则之前，命中后走指定的代理组或节点'
-                : `${String(rules.length)} 条 · 拖动左侧手柄或按 Alt+↑/↓ 调整顺序，越靠上越先匹配`}
+                : IS_ANDROID
+                  ? `${String(rules.length)} 条 · 长按左侧手柄拖动排序，越靠上越先匹配`
+                  : `${String(rules.length)} 条 · 拖动左侧手柄或按 Alt+↑/↓ 调整顺序，越靠上越先匹配`}
             </span>
             <span className="flex-1" />
             <button
@@ -161,11 +325,16 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
               还没有覆盖规则。在上面输入域名，选好出口就能添加。
             </p>
           ) : (
-            <ol className="flex flex-col gap-0.5" aria-label="覆盖规则列表">
+            <ol ref={listRef} className="flex flex-col gap-0.5" aria-label="覆盖规则列表">
               {shown.map((rule, index) => {
                 const invalid = rule.invalid;
                 const muted = !rule.enabled || invalid !== null;
                 const label = `第 ${String(index + 1)} 条规则`;
+                const dragging = dragId === rule.id;
+                const dropTarget = dragId !== null && dropIndex === index;
+                const toggle = (enabled: boolean) => {
+                  run(updateRule(rule.id, { ...inputOf(rule), enabled }));
+                };
                 return (
                   <li
                     key={rule.id}
@@ -198,19 +367,28 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
                         })
                         .finally(endDrag);
                     }}
+                    style={
+                      // 只动 transform：不触发重排，滚动和绘制都稳
+                      IS_ANDROID && dragging && !reduceMotion
+                        ? { transform: `translateY(${String(dragOffset)}px) scale(0.98)` }
+                        : undefined
+                    }
                     className={[
                       'flex flex-col gap-1 rounded-lg px-2 py-1',
                       focusKey === `rule-${String(rule.id)}` ? 'ring-2 ring-accent' : '',
-                      dragId === rule.id ? 'opacity-40' : '',
+                      // 桌面拖拽用半透明表示原件；手机上是浮起来的一张卡片，不能透出下面的行
+                      !IS_ANDROID && dragging ? 'opacity-40' : '',
+                      IS_ANDROID && dropTarget ? 'ring-2 ring-accent' : '',
+                      IS_ANDROID && dragging ? 'relative z-10 rounded-lg bg-surface shadow-lg' : '',
                       muted ? 'text-fg-muted' : '',
                     ].join(' ')}
                   >
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 sm:flex-nowrap">
+                    <div className={IS_ANDROID ? 'flex items-start gap-1' : 'flex flex-wrap items-center gap-x-2 gap-y-1 sm:flex-nowrap'}>
                       <button
                         type="button"
-                        draggable
+                        draggable={!IS_ANDROID}
                         aria-label={`调整${label}的顺序`}
-                        title="拖动调整顺序，或按 Alt+↑ / Alt+↓"
+                        title={IS_ANDROID ? '长按拖动调整顺序' : '拖动调整顺序，或按 Alt+↑ / Alt+↓'}
                         onDragStart={(e) => {
                           e.dataTransfer.effectAllowed = 'move';
                           e.dataTransfer.setData('text/plain', String(rule.id));
@@ -229,60 +407,142 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
                           if (index + delta < 0 || index + delta >= rules.length) return;
                           run(moveRule(rule.id, delta));
                         }}
-                        className={[ICON_BUTTON, 'cursor-grab active:cursor-grabbing'].join(' ')}
+                        onPointerDown={
+                          IS_ANDROID
+                            ? (e) => {
+                                beginPress(e, rule, index);
+                              }
+                            : undefined
+                        }
+                        onPointerMove={IS_ANDROID ? movePress : undefined}
+                        onPointerUp={IS_ANDROID ? finishPress : undefined}
+                        onPointerCancel={IS_ANDROID ? resetPress : undefined}
+                        className={
+                          IS_ANDROID
+                            ? [
+                                'flex h-11 w-8 shrink-0 touch-none items-center justify-center rounded-md text-fg-muted outline-none',
+                                'focus-visible:ring-2 focus-visible:ring-accent',
+                              ].join(' ')
+                            : [ICON_BUTTON, 'cursor-grab active:cursor-grabbing'].join(' ')
+                        }
                       >
                         <GripVertical aria-hidden size={15} />
                       </button>
-                      <span className="w-5 shrink-0 text-right text-xs text-fg-muted tabular-nums">
-                        {index + 1}
-                      </span>
-                      <Switch
-                        label={`启用${label}`}
-                        checked={rule.enabled}
-                        onChange={(enabled) => {
-                          run(updateRule(rule.id, { ...inputOf(rule), enabled }));
-                        }}
-                      />
-                      <span
-                        className={[
-                          'min-w-0 flex-1 truncate text-sm',
-                          rule.enabled ? '' : 'line-through',
-                        ].join(' ')}
-                      >
-                        <span className="mr-2 text-xs text-fg-muted">
-                          {ruleTypeInfo(rule.ruleType).label}
-                        </span>
-                        <span className="font-mono text-xs select-text">{rule.payload}</span>
-                        {rule.noResolve && <span className="ml-2 text-xs text-fg-muted">不解析域名</span>}
-                      </span>
-                      <span className="max-w-40 shrink-0 truncate text-sm">
-                        <span className="text-fg-muted">→ </span>
-                        {targetLabel(rule.target)}
-                      </span>
-                      <span className="flex shrink-0">
-                        <button
-                          type="button"
-                          aria-label={`编辑${label}`}
-                          className={ICON_BUTTON}
-                          onClick={() => {
-                            setDialog({ kind: 'rule', rule });
-                          }}
-                        >
-                          <Pencil aria-hidden size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`删除${label}`}
-                          className={ICON_BUTTON}
-                          onClick={() => {
-                            remove(rule, index);
-                          }}
-                        >
-                          <Trash2 aria-hidden size={15} />
-                        </button>
-                      </span>
+
+                      {IS_ANDROID ? (
+                        <>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex items-center gap-2 pt-2">
+                              <span className="shrink-0 text-xs text-fg-muted tabular-nums">
+                                {index + 1}
+                              </span>
+                              <span className="shrink-0 text-xs text-fg-muted">
+                                {ruleTypeInfo(rule.ruleType).label}
+                              </span>
+                              <span
+                                className={[
+                                  'min-w-0 flex-1 truncate font-mono text-xs select-text',
+                                  rule.enabled ? '' : 'line-through',
+                                ].join(' ')}
+                              >
+                                {rule.payload}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="min-w-0 flex-1 truncate text-xs">
+                                <span className="text-fg-muted">→ </span>
+                                {targetLabel(rule.target)}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`编辑${label}`}
+                                className={ICON_BUTTON_TALL}
+                                onClick={() => {
+                                  setDialog({ kind: 'rule', rule });
+                                }}
+                              >
+                                <Pencil aria-hidden size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`删除${label}`}
+                                className={ICON_BUTTON_TALL}
+                                onClick={() => {
+                                  remove(rule, index);
+                                }}
+                              >
+                                <Trash2 aria-hidden size={15} />
+                              </button>
+                            </div>
+                            {rule.noResolve && <p className="text-xs text-fg-muted">不解析域名</p>}
+                            {invalid !== null && (
+                              <p className="flex items-start gap-1.5 text-xs">
+                                <CircleAlert aria-hidden size={13} className="mt-0.5 shrink-0 text-danger" />
+                                <span className="min-w-0 break-words">{invalid}</span>
+                              </p>
+                            )}
+                            {isProcessRule(rule.ruleType) && (
+                              // 内核在 Android 上识别不了连接属于哪个应用（prd 对齐表 V5）
+                              <p className="flex items-start gap-1.5 text-xs text-warn">
+                                <TriangleAlert aria-hidden size={13} className="mt-0.5 shrink-0" />
+                                <span className="min-w-0 break-words">
+                                  Android 上不生效，按应用分流请用分应用代理
+                                </span>
+                              </p>
+                            )}
+                          </div>
+                          <div className="pt-2.5">
+                            <Switch label={`启用${label}`} checked={rule.enabled} onChange={toggle} />
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <span className="w-5 shrink-0 text-right text-xs text-fg-muted tabular-nums">
+                            {index + 1}
+                          </span>
+                          <Switch label={`启用${label}`} checked={rule.enabled} onChange={toggle} />
+                          <span
+                            className={[
+                              'min-w-0 flex-1 truncate text-sm',
+                              rule.enabled ? '' : 'line-through',
+                            ].join(' ')}
+                          >
+                            <span className="mr-2 text-xs text-fg-muted">
+                              {ruleTypeInfo(rule.ruleType).label}
+                            </span>
+                            <span className="font-mono text-xs select-text">{rule.payload}</span>
+                            {rule.noResolve && <span className="ml-2 text-xs text-fg-muted">不解析域名</span>}
+                          </span>
+                          <span className="max-w-40 shrink-0 truncate text-sm">
+                            <span className="text-fg-muted">→ </span>
+                            {targetLabel(rule.target)}
+                          </span>
+                          <span className="flex shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`编辑${label}`}
+                              className={ICON_BUTTON}
+                              onClick={() => {
+                                setDialog({ kind: 'rule', rule });
+                              }}
+                            >
+                              <Pencil aria-hidden size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`删除${label}`}
+                              className={ICON_BUTTON}
+                              onClick={() => {
+                                remove(rule, index);
+                              }}
+                            >
+                              <Trash2 aria-hidden size={15} />
+                            </button>
+                          </span>
+                        </>
+                      )}
                     </div>
-                    {invalid !== null && (
+                    {!IS_ANDROID && invalid !== null && (
                       <p className="flex items-start gap-1.5 pl-16 text-xs">
                         <CircleAlert aria-hidden size={13} className="mt-0.5 shrink-0 text-danger" />
                         <span className="min-w-0 break-words">{invalid}</span>
@@ -322,6 +582,22 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
       )}
     </>
   );
+}
+
+/** 内核在 Android 上识别不了连接属于哪个应用：这两类规则在手机上是无效的（prd 对齐表 V5） */
+function isProcessRule(type: RuleType): boolean {
+  return type === 'PROCESS-NAME' || type === 'PROCESS-PATH';
+}
+
+/** 拖动时自动滚动要找到真正在滚的容器：移动端是外壳的内容区，桌面是 main */
+function scrollParentOf(el: HTMLElement): HTMLElement | null {
+  let node = el.parentElement;
+  while (node !== null) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === 'auto' || overflowY === 'scroll') return node;
+    node = node.parentElement;
+  }
+  return null;
 }
 
 function inputOf(rule: OverrideRule): RuleInput {
@@ -450,7 +726,12 @@ function QuickAdd({
         </label>
         <input
           id={inputId}
-          className={[INPUT, 'h-9 min-w-48 flex-1 font-mono text-xs'].join(' ')}
+          className={
+            // 手机上输入框独占一行，否则「走」会被挤到行尾、和下拉框分开
+            IS_ANDROID
+              ? [INPUT, 'h-11 font-mono text-xs'].join(' ')
+              : [INPUT, 'h-9 min-w-48 flex-1 font-mono text-xs'].join(' ')
+          }
           placeholder="openai.com"
           spellCheck={false}
           autoFocus={prefill !== null}
@@ -468,7 +749,7 @@ function QuickAdd({
         </label>
         <select
           id={targetId}
-          className={[CONTROL, 'h-9 max-w-48'].join(' ')}
+          className={[CONTROL, IS_ANDROID ? 'h-11 max-w-48' : 'h-9 max-w-48'].join(' ')}
           value={targetKey(target)}
           disabled={busy}
           onChange={(e) => {
@@ -499,7 +780,11 @@ function QuickAdd({
             <option value="reject">拒绝</option>
           </optgroup>
         </select>
-        <button type="submit" className={[PRIMARY_BUTTON, 'h-9'].join(' ')} disabled={busy}>
+        <button
+          type="submit"
+          className={IS_ANDROID ? PRIMARY_BUTTON_TALL : [PRIMARY_BUTTON, 'h-9'].join(' ')}
+          disabled={busy}
+        >
           <Plus aria-hidden size={15} />
           添加
         </button>

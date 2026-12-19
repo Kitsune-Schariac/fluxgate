@@ -1,0 +1,167 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { ThemeController } from '../hooks/useTheme';
+import type { CompileStatus, Issue } from '../lib/ipc';
+import type { NavItem } from '../navigation';
+import { MobileShell } from './MobileShell';
+
+// 手机外壳只在 Android 上渲染；桌面布局的回归靠 App.test.tsx
+vi.mock('../lib/platform', () => ({ IS_ANDROID: true }));
+
+const theme: ThemeController = {
+  preference: 'light',
+  resolved: 'light',
+  setPreference: vi.fn(),
+  accent: { kind: 'preset', id: 'blue' },
+  setAccent: vi.fn(),
+};
+
+const OK: CompileStatus = {
+  state: 'ok',
+  issues: [],
+  warnings: [],
+  appliedAt: 1_700_000_000,
+  pending: false,
+};
+
+function renderShell({
+  page = 'home' as const,
+  compile = OK,
+  onLocate = vi.fn(),
+}: { page?: 'home' | 'settings'; compile?: CompileStatus; onLocate?: (location: Issue['location']) => void } = {}) {
+  const openGroup = vi.fn();
+  const addRule = vi.fn();
+  const view = render(
+    <MobileShell
+      page={page}
+      theme={theme}
+      compile={compile}
+      onLocate={onLocate}
+      renderPage={(item: NavItem, intents) => (
+        <div>
+          <p>{item.label} 页面</p>
+          <p>当前组：{intents.openGroup ?? '无'}</p>
+          <button
+            type="button"
+            onClick={() => {
+              intents.onOpenGroup('节点选择');
+              openGroup();
+            }}
+          >
+            打开组
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              intents.onAddRule({ host: 'a.example', group: null });
+              addRule();
+            }}
+          >
+            加规则
+          </button>
+        </div>
+      )}
+    />,
+  );
+  return { ...view, openGroup, addRule, onLocate };
+}
+
+// jsdom 的 history.back() 是异步遍历：换成同步派发 popstate，返回流程才可断言
+function spySyncBack() {
+  return vi.spyOn(window.history, 'back').mockImplementation(() => {
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (let i = 0; i < 5; i += 1) window.dispatchEvent(new PopStateEvent('popstate'));
+});
+
+describe('MobileShell', () => {
+  it('starts on the tab of the page it was opened with', () => {
+    renderShell({ page: 'settings' });
+    expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeDefined();
+    expect(screen.getByRole('button', { name: '返回' })).toBeDefined();
+  });
+
+  it('switches tabs from the bottom bar', async () => {
+    const user = userEvent.setup();
+    renderShell();
+    expect(screen.getByRole('heading', { level: 1, name: '首页' })).toBeDefined();
+
+    await user.click(screen.getByRole('button', { name: '代理' }));
+    expect(screen.getByRole('heading', { level: 1, name: '代理' })).toBeDefined();
+    expect(screen.getByText('代理 页面')).toBeDefined();
+
+    await user.click(screen.getByRole('button', { name: '规则' }));
+    expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
+  });
+
+  it('opens the more list and a secondary page, then goes back to the list', async () => {
+    const user = userEvent.setup();
+    spySyncBack();
+    renderShell();
+
+    await user.click(screen.getByRole('button', { name: '更多' }));
+    const list = screen.getByRole('list', { name: '更多页面' });
+    expect(within(list).getByRole('button', { name: '订阅' })).toBeDefined();
+    expect(within(list).getByRole('button', { name: '设置' })).toBeDefined();
+
+    await user.click(within(list).getByRole('button', { name: '设置' }));
+    expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeDefined();
+    // 二级页用「更多」标签高亮
+    expect(screen.getByRole('button', { name: '更多' }).getAttribute('aria-current')).toBe('page');
+
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('heading', { level: 1, name: '更多' })).toBeDefined();
+    expect(screen.getByRole('list', { name: '更多页面' })).toBeDefined();
+  });
+
+  it('hands an open-group intent to the page and shows the group', async () => {
+    const user = userEvent.setup();
+    renderShell();
+
+    await user.click(screen.getByRole('button', { name: '打开组' }));
+    expect(screen.getByRole('heading', { level: 1, name: '代理' })).toBeDefined();
+    expect(screen.getByText('当前组：节点选择')).toBeDefined();
+  });
+
+  it('jumps to the rules tab when a connection asks for a new rule', async () => {
+    const user = userEvent.setup();
+    renderShell();
+
+    await user.click(screen.getByRole('button', { name: '加规则' }));
+    expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
+  });
+
+  it('shows compile warnings as a banner and locates them from the sheet', async () => {
+    const user = userEvent.setup();
+    const onLocate = vi.fn();
+    renderShell({
+      compile: {
+        ...OK,
+        warnings: [
+          { message: '第 3 条覆盖规则指向的节点不存在', location: { kind: 'rule', id: 3 } },
+          { message: '智能组「出海」池子为空', location: { kind: 'group', id: 7 } },
+        ],
+      },
+      onLocate,
+    });
+
+    await user.click(screen.getByRole('button', { name: /配置已生效 · 2 条提醒/ }));
+    const sheet = screen.getByRole('dialog', { name: '配置状态' });
+    expect(within(sheet).getByText('智能组「出海」池子为空')).toBeDefined();
+
+    await user.click(within(sheet).getAllByRole('button', { name: '定位' })[0] as HTMLElement);
+    expect(onLocate).toHaveBeenCalledWith({ kind: 'rule', id: 3 });
+    expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
+  });
+
+  it('keeps the banner off when the compile result is clean', () => {
+    renderShell();
+    expect(screen.queryByRole('button', { name: /配置已生效/ })).toBeNull();
+  });
+});

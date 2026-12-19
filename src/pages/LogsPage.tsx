@@ -11,6 +11,7 @@ import {
   type LogLevel,
 } from '../lib/ipc';
 import { appendCapped, atLeast, formatTime, MAX_LOG_ENTRIES } from '../lib/logs';
+import { IS_ANDROID } from '../lib/platform';
 
 const LEVEL_OPTIONS: readonly SegmentOption<LogLevel>[] = [
   { value: 'debug', label: '调试' },
@@ -70,8 +71,15 @@ export function LogsPage() {
   }, [rows, paused]);
 
   return (
-    // 撑满内容区：减去外壳的标题行（约 4rem）、底部状态栏（2.5rem）和内容区下边距（1.75rem）
-    <div className="flex h-[calc(100vh-8.5rem)] min-h-64 flex-col">
+    // 撑满内容区：桌面上减去外壳的标题行（约 4rem）、底部状态栏（2.5rem）和内容区下边距（1.75rem）；
+    // 手机上外壳的内容区本身就是定高滚动容器，直接吃满
+    <div
+      className={
+        IS_ANDROID
+          ? 'flex h-full min-h-64 flex-col'
+          : 'flex h-[calc(100vh-8.5rem)] min-h-64 flex-col'
+      }
+    >
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <span id="log-level-label" className="text-sm text-fg-muted">
           级别

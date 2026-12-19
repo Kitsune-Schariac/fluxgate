@@ -1,3 +1,5 @@
+import { IS_ANDROID } from '../lib/platform';
+
 interface SwitchProps {
   checked: boolean;
   onChange: (next: boolean) => void;
@@ -19,6 +21,8 @@ export function Switch({ checked, onChange, label, disabled = false }: SwitchPro
       }}
       className={[
         'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full outline-none',
+        // 手机上的热区比可视区域大：20px 高的开关直接点很难中，扩到 44px 而不改变外观
+        IS_ANDROID ? "before:absolute before:-inset-3 before:content-['']" : '',
         'focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
         'disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-colors',
         // 关闭态不用 bg-line：浅色主题下它与白色卡片几乎同色，开关轮廓看不清

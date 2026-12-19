@@ -2,6 +2,7 @@ import { Moon, Search, Sun } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
 import { CommandPalette } from './components/CommandPalette';
+import { MobileShell } from './components/MobileShell';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { ToastProvider } from './components/Toast';
@@ -13,6 +14,7 @@ import { useRealtimeTraffic, type RealtimeTraffic } from './hooks/useRealtimeTra
 import { useRouting } from './hooks/useRouting';
 import { useTheme, type ThemeController } from './hooks/useTheme';
 import type { Issue, Routing } from './lib/ipc';
+import { IS_ANDROID } from './lib/platform';
 import { readLastPage, writeLastPage } from './lib/prefs';
 import { pageOfIssue, type RulePrefill } from './lib/routing';
 import { ICON_BUTTON } from './lib/styles';
@@ -26,7 +28,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { StatsPage } from './pages/StatsPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
 
-interface Shared {
+export interface Shared {
   theme: ThemeController;
   core: CoreStatusController;
   traffic: RealtimeTraffic;
@@ -110,8 +112,10 @@ function Shell() {
     setFocus({ ...location });
   };
 
-  // Ctrl+K 打开命令面板（输入框里也生效），Ctrl+1…8 按侧边栏顺序切页
+  // Ctrl+K 打开命令面板（输入框里也生效），Ctrl+1…8 按侧边栏顺序切页。
+  // 手机上这两组快捷键都不做（对齐表「不做」）：命令面板也不在手机界面上
   useEffect(() => {
+    if (IS_ANDROID) return;
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.isComposing) return;
       // 对话框开着时不在它背后做任何事（命令面板自己也是 <dialog>）
@@ -136,6 +140,34 @@ function Shell() {
   }, [go]);
 
   const dark = theme.resolved === 'dark';
+
+  const shared: Shared = {
+    theme,
+    core,
+    traffic,
+    routing,
+    delays,
+    main,
+    focus,
+    openGroup,
+    onOpenGroup,
+    rulePrefill,
+    onAddRule,
+  };
+
+  // 手机端：底部标签 + 页面栈（components/MobileShell.tsx）。上面这些 hook 只调用一次，两边共用。
+  // 导航状态在手机外壳里自管（标签 + 二级页），这里的 page 只决定首屏落在哪里
+  if (IS_ANDROID) {
+    return (
+      <MobileShell
+        page={page}
+        theme={theme}
+        compile={compile}
+        onLocate={onLocate}
+        renderPage={(item, intents) => renderPage(item, { ...shared, ...intents })}
+      />
+    );
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -178,19 +210,7 @@ function Shell() {
           </header>
           {/* relative：让页面里 sr-only 这类绝对定位元素跟着滚动容器走，否则它们以 body 为包含块，会把整页撑出第二条滚动条 */}
           <div className="relative min-h-0 flex-1 overflow-y-auto px-7 pb-7">
-            {current && renderPage(current, {
-              theme,
-              core,
-              traffic,
-              routing,
-              delays,
-              main,
-              focus,
-              openGroup,
-              onOpenGroup,
-              rulePrefill,
-              onAddRule,
-            })}
+            {current && renderPage(current, shared)}
           </div>
         </main>
       </div>

@@ -29,6 +29,7 @@ import {
   type Subscription,
   type SubscriptionPatch,
 } from '../lib/ipc';
+import { IS_ANDROID } from '../lib/platform';
 import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import {
   expireText,
@@ -171,7 +172,9 @@ export function SubscriptionsPage() {
         <p className="min-w-0 flex-1 text-sm text-fg-muted">
           {subs.length > 1
             ? '主订阅决定代理组和规则的来源；其他订阅的节点并入节点库，可以在智能组和规则里使用。'
-            : '导入订阅链接，或直接粘贴分享链接。复制了链接？在这一页按 Ctrl+V 就能添加。'}
+            : IS_ANDROID
+              ? '导入订阅链接，或直接粘贴分享链接。'
+              : '导入订阅链接，或直接粘贴分享链接。复制了链接？在这一页按 Ctrl+V 就能添加。'}
         </p>
         <button type="button" className={PRIMARY_BUTTON} onClick={openAdd}>
           <Plus aria-hidden size={15} />
@@ -187,7 +190,9 @@ export function SubscriptionsPage() {
       )}
       {state.status === 'ready' && subs.length === 0 && (
         <section className={[CARD, 'p-6 text-sm text-fg-muted'].join(' ')}>
-          还没有订阅。点「添加订阅」导入订阅链接或粘贴分享链接；复制了链接也可以直接按 Ctrl+V。
+          {IS_ANDROID
+            ? '还没有订阅。点「添加订阅」导入订阅链接或粘贴分享链接。'
+            : '还没有订阅。点「添加订阅」导入订阅链接或粘贴分享链接；复制了链接也可以直接按 Ctrl+V。'}
         </section>
       )}
       {actionError !== null && (

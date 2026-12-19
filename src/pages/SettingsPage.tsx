@@ -43,6 +43,7 @@ import {
   type NetworkInterfacesView,
 } from '../lib/ipc';
 import { ACCENT_PRESETS, accentColor, readableOn } from '../lib/accent';
+import { IS_ANDROID } from '../lib/platform';
 import { SCORE_VARIABLES } from '../lib/routing';
 import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
@@ -78,6 +79,8 @@ export function SettingsPage({ theme, core, focus }: SettingsPageProps) {
   const [netReload, setNetReload] = useState(0);
 
   useEffect(() => {
+    // Android 上没有「TUN 出站网卡」这项设置，不必枚举网卡
+    if (IS_ANDROID) return;
     let cancelled = false;
     listNetworkInterfaces()
       .then((data) => {
@@ -118,25 +121,28 @@ export function SettingsPage({ theme, core, focus }: SettingsPageProps) {
           </div>
           <AccentPicker theme={theme} />
         </Panel>
-        <Panel title="启动">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm">开机自启</p>
-              <p className="mt-0.5 text-xs text-fg-muted">登录 Windows 后在后台启动，只显示托盘图标</p>
+        {/* Android 上没有开机自启（prd 对齐表），系统也不允许没有界面的自启拉起 VPN */}
+        {!IS_ANDROID && (
+          <Panel title="启动">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm">开机自启</p>
+                <p className="mt-0.5 text-xs text-fg-muted">登录 Windows 后在后台启动，只显示托盘图标</p>
+              </div>
+              <Switch
+                label="开机自启"
+                checked={autostart.enabled ?? false}
+                disabled={autostart.enabled === null || autostart.busy}
+                onChange={autostart.setEnabled}
+              />
             </div>
-            <Switch
-              label="开机自启"
-              checked={autostart.enabled ?? false}
-              disabled={autostart.enabled === null || autostart.busy}
-              onChange={autostart.setEnabled}
-            />
-          </div>
-          {autostart.error !== null && (
-            <p role="alert" className="mt-2 text-xs text-danger">
-              开机自启设置失败：{autostart.error}
-            </p>
-          )}
-        </Panel>
+            {autostart.error !== null && (
+              <p role="alert" className="mt-2 text-xs text-danger">
+                开机自启设置失败：{autostart.error}
+              </p>
+            )}
+          </Panel>
+        )}
         <Panel title="网络">
           {core.status === null ? (
             <p className="text-sm text-fg-muted">正在读取…</p>
@@ -209,7 +215,8 @@ export function SettingsPage({ theme, core, focus }: SettingsPageProps) {
             <p className="text-sm text-fg-muted">正在读取…</p>
           )}
         </Panel>
-        <ConfigTransferPanel onImported={routing.reload} />
+        {/* Android 的导出导入要走系统文档选择器（U2），先不显示桌面的文件对话框入口 */}
+        {!IS_ANDROID && <ConfigTransferPanel onImported={routing.reload} />}
         <AboutPanel core={core} />
       </div>
     </>
@@ -508,8 +515,12 @@ function AboutPanel({ core }: { core: CoreStatusController }) {
       <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-y-2 text-sm">
         <dt className="text-fg-muted">内核</dt>
         <dd>{status === null ? '读取中…' : coreStateText(status)}</dd>
-        <dt className="text-fg-muted">运行方式</dt>
-        <dd>{status === null ? '读取中…' : backendText(status)}</dd>
+        {!IS_ANDROID && (
+          <>
+            <dt className="text-fg-muted">运行方式</dt>
+            <dd>{status === null ? '读取中…' : backendText(status)}</dd>
+          </>
+        )}
         {info !== null && (
           <>
             <dt className="text-fg-muted">版本</dt>
@@ -806,66 +817,68 @@ function CompilerSettingsForm({
           }}
         />
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <label htmlFor="outbound-interface" className="text-sm">
-            TUN 出站网卡
-          </label>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            {settings.outboundInterface !== null
-              ? `仅在 TUN 模式下生效；已固定使用「${settings.outboundInterface}」，切换网络时不会自动更换`
-              : networkInterfaces?.detected != null
-                ? `仅在 TUN 模式下生效；当前自动选择「${networkInterfaces.detected}」，切换网络时会自动跟随`
-                : '仅在 TUN 模式下生效；自动选择在线且带默认路由的网卡，避免误选已断开的网卡'}
-          </p>
-          {networkError !== null && (
-            <p role="alert" className="mt-1 text-xs text-danger">
-              读取本机网卡列表失败：{networkError}
+      {!IS_ANDROID && (
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <label htmlFor="outbound-interface" className="text-sm">
+              TUN 出站网卡
+            </label>
+            <p className="mt-0.5 text-xs text-fg-muted">
+              {settings.outboundInterface !== null
+                ? `仅在 TUN 模式下生效；已固定使用「${settings.outboundInterface}」，切换网络时不会自动更换`
+                : networkInterfaces?.detected != null
+                  ? `仅在 TUN 模式下生效；当前自动选择「${networkInterfaces.detected}」，切换网络时会自动跟随`
+                  : '仅在 TUN 模式下生效；自动选择在线且带默认路由的网卡，避免误选已断开的网卡'}
             </p>
-          )}
-        </div>
-        <div className="flex items-center gap-1.5">
-          <select
-            id="outbound-interface"
-            className={[CONTROL, 'max-w-64'].join(' ')}
-            value={settings.outboundInterface ?? ''}
-            disabled={busy}
-            onChange={(e) => {
-              const next = e.target.value;
-              save({ ...settings, outboundInterface: next === '' ? null : next });
-            }}
-          >
-            <option value="">自动（推荐）</option>
-            {settings.outboundInterface !== null &&
-              !(networkInterfaces?.interfaces ?? []).some(
-                (iface) => iface.name === settings.outboundInterface,
-              ) && (
-                <option value={settings.outboundInterface}>
-                  {settings.outboundInterface}（当前不可用）
+            {networkError !== null && (
+              <p role="alert" className="mt-1 text-xs text-danger">
+                读取本机网卡列表失败：{networkError}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <select
+              id="outbound-interface"
+              className={[CONTROL, 'max-w-64'].join(' ')}
+              value={settings.outboundInterface ?? ''}
+              disabled={busy}
+              onChange={(e) => {
+                const next = e.target.value;
+                save({ ...settings, outboundInterface: next === '' ? null : next });
+              }}
+            >
+              <option value="">自动（推荐）</option>
+              {settings.outboundInterface !== null &&
+                !(networkInterfaces?.interfaces ?? []).some(
+                  (iface) => iface.name === settings.outboundInterface,
+                ) && (
+                  <option value={settings.outboundInterface}>
+                    {settings.outboundInterface}（当前不可用）
+                  </option>
+                )}
+              {(networkInterfaces?.interfaces ?? []).map((iface) => (
+                <option key={iface.name} value={iface.name} title={iface.description || undefined}>
+                  {formatInterfaceOption(iface)}
                 </option>
-              )}
-            {(networkInterfaces?.interfaces ?? []).map((iface) => (
-              <option key={iface.name} value={iface.name} title={iface.description || undefined}>
-                {formatInterfaceOption(iface)}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className={ICON_BUTTON}
-            aria-label="刷新网卡列表"
-            title="刷新网卡列表"
-            disabled={networkLoading}
-            onClick={onRefreshInterfaces}
-          >
-            <RotateCw
-              aria-hidden
-              size={15}
-              className={networkLoading ? 'motion-safe:animate-spin' : undefined}
-            />
-          </button>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={ICON_BUTTON}
+              aria-label="刷新网卡列表"
+              title="刷新网卡列表"
+              disabled={networkLoading}
+              onClick={onRefreshInterfaces}
+            >
+              <RotateCw
+                aria-hidden
+                size={15}
+                className={networkLoading ? 'motion-safe:animate-spin' : undefined}
+              />
+            </button>
+          </div>
         </div>
-      </div>
+        )}
       <form
         className="flex flex-col gap-1"
         onSubmit={(e) => {

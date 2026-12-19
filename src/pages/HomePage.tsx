@@ -1,7 +1,8 @@
-import { ArrowLeftRight, ChevronRight, Pin, TriangleAlert, Zap } from 'lucide-react';
+import { ArrowLeftRight, ChevronRight, Pin, Power, TriangleAlert, Zap } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 
 import { LatencyDot } from '../components/LatencyDot';
+import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { TimeSeriesChart, type ChartLine } from '../components/TimeSeriesChart';
 import type { CoreStatusController } from '../hooks/useCoreStatus';
 import type { DelaysController } from '../hooks/useDelays';
@@ -13,12 +14,14 @@ import { REASON_TEXT, formatTime } from '../lib/engine';
 import {
   getTrafficTrend,
   listSwitchEvents,
+  type CoreMode,
   type GroupView,
   type Node,
   type Routing,
   type Subscription,
   type SwitchEvent,
 } from '../lib/ipc';
+import { IS_ANDROID } from '../lib/platform';
 import { formatSpeed, rangeOf } from '../lib/stats';
 import { BUTTON, CONTROL, PRIMARY_BUTTON } from '../lib/styles';
 import { expireText, formatBytes, usageOf } from '../lib/subscription';
@@ -45,6 +48,12 @@ const COMMON_GROUP_LIMIT = 6;
 
 const CARD = 'rounded-xl bg-surface p-5 shadow-sm';
 
+const MODE_OPTIONS: readonly SegmentOption<CoreMode>[] = [
+  { value: 'rule', label: '规则' },
+  { value: 'global', label: '全局' },
+  { value: 'direct', label: '直连' },
+];
+
 export function HomePage({ core, traffic, routing, delays, main, onOpenGroup }: HomePageProps) {
   const { state: subs } = useSubscriptions();
   const running = core.status?.core.state === 'running';
@@ -52,6 +61,8 @@ export function HomePage({ core, traffic, routing, delays, main, onOpenGroup }: 
 
   return (
     <div className="flex flex-col gap-4">
+      {/* 手机上内核状态和速率只在首页这张卡片里，不常驻底部（design §2） */}
+      {IS_ANDROID && <VpnCard core={core} traffic={traffic} />}
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-4">
         <ExitCard
           running={running}
@@ -84,6 +95,102 @@ export function HomePage({ core, traffic, routing, delays, main, onOpenGroup }: 
         <SwitchEvents routing={routing} />
       </div>
     </div>
+  );
+}
+
+/**
+ * 手机首页的 VPN 卡片：开关 + 状态 + 实时上下行 + 出站模式。
+ * U1 先接现有的内核状态（这里的开关就是「内核接管全部流量」的 TUN 开关）；
+ * U2 拿到 VpnService 的命令后再换成真正启动 / 停止 VPN，并补上授权状态。
+ */
+function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: RealtimeTraffic }) {
+  const modeLabelId = useId();
+  const status = core.status;
+  const settings = status?.settings;
+  const on = settings?.tun ?? false;
+  const running = status?.core.state === 'running';
+  const disabled = status === null || core.busy;
+  const stateText =
+    core.busy || status?.core.state === 'restarting'
+      ? '连接中'
+      : status?.core.state === 'faulted'
+        ? '内核故障'
+        : running && on
+          ? '已连接'
+          : '未连接';
+  const stateTone =
+    stateText === '已连接' ? 'text-ok' : stateText === '内核故障' ? 'text-danger' : 'text-fg-muted';
+  const down = traffic.down.at(-1) ?? 0;
+  const up = traffic.up.at(-1) ?? 0;
+
+  return (
+    <section aria-label="VPN" className={[CARD, 'flex flex-col gap-3'].join(' ')}>
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-label="VPN"
+          disabled={disabled}
+          onClick={() => {
+            core.update({ tun: !on });
+          }}
+          className={[
+            'flex size-14 shrink-0 items-center justify-center rounded-full outline-none',
+            'focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+            'disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-colors',
+            on ? 'bg-accent text-accent-fg' : 'bg-surface-2 text-fg-muted',
+          ].join(' ')}
+        >
+          <Power aria-hidden size={26} strokeWidth={2} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <p className="text-base font-semibold">VPN</p>
+          <p className="mt-0.5 flex items-center gap-1.5 text-xs">
+            <span
+              aria-hidden
+              className={['size-1.5 rounded-full', running && on ? 'bg-ok' : 'bg-fg-muted'].join(' ')}
+            />
+            <span className={stateTone}>{stateText}</span>
+          </p>
+        </div>
+        <dl className="flex shrink-0 gap-4 text-right">
+          <div>
+            <dt className="text-xs text-fg-muted">下载</dt>
+            <dd className="text-sm font-semibold tabular-nums">
+              {running ? formatSpeed(down) : '—'}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-fg-muted">上传</dt>
+            <dd className="text-sm font-semibold tabular-nums">
+              {running ? formatSpeed(up) : '—'}
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+        <span id={modeLabelId} className="text-sm text-fg-muted">
+          出站模式
+        </span>
+        <SegmentedControl
+          labelledBy={modeLabelId}
+          options={MODE_OPTIONS}
+          value={settings?.mode ?? 'rule'}
+          disabled={disabled}
+          onChange={(mode) => {
+            core.update({ mode });
+          }}
+        />
+      </div>
+
+      {core.actionError !== null && (
+        <p role="alert" className="text-xs text-danger">
+          {core.actionError}
+        </p>
+      )}
+    </section>
   );
 }
 

@@ -22,6 +22,7 @@ import {
   type RangeId,
   type Series,
 } from '../lib/stats';
+import { IS_ANDROID } from '../lib/platform';
 import { BUTTON } from '../lib/styles';
 import { expireText, formatBytes, usageOf } from '../lib/subscription';
 
@@ -128,7 +129,12 @@ export function StatsPage() {
         </Panel>
 
         <Panel title="流量排行">
-          <div className="mb-3 flex items-center gap-3">
+          {/* 手机上只有这一行允许横向滚动：选项再多也不会把页面撑宽 */}
+          <div
+            className={
+              IS_ANDROID ? 'mb-3 flex items-center gap-3 overflow-x-auto' : 'mb-3 flex items-center gap-3'
+            }
+          >
             <span id="dimension-label" className="sr-only">
               排行维度
             </span>
@@ -210,6 +216,33 @@ function TopTable({ top, dimension }: { top: TrafficTop; dimension: Dimension })
 
   return (
     <>
+      {/* 手机上换成两列列表：名称 + 流量。表格要六列，360px 放不下（design §5 统计） */}
+      {IS_ANDROID ? (
+        <ul aria-label="流量排行" className="flex flex-col">
+          {rows.map((r) => {
+            const sum = r.upload + r.download;
+            return (
+              <li key={r.key} className="flex items-center gap-3 border-b border-line py-2 last:border-b-0">
+                <span className="min-w-0 flex-1">
+                  <span
+                    className={['block truncate text-sm select-text', r.muted ? 'text-fg-muted' : ''].join(' ')}
+                    title={r.label}
+                  >
+                    {r.label}
+                  </span>
+                  <span aria-hidden className="mt-1 block h-1 rounded-full bg-surface-2">
+                    <span
+                      className="block h-1 rounded-full bg-accent"
+                      style={{ width: `${String(Math.min(100, (sum / base) * 100))}%` }}
+                    />
+                  </span>
+                </span>
+                <span className="shrink-0 text-sm tabular-nums">{formatBytes(sum)}</span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
       <table className="w-full table-fixed text-left text-sm">
         <thead className="text-xs text-fg-muted">
           <tr className="border-b border-line">
@@ -254,6 +287,7 @@ function TopTable({ top, dimension }: { top: TrafficTop; dimension: Dimension })
           })}
         </tbody>
       </table>
+      )}
       <p className="mt-3 text-xs text-fg-muted">
         总量 {formatBytes(totalSum)}，取自内核的全局计数。1 秒内建立又关闭的短连接只计入总量、无法归到具体
         {DIMENSION_OPTIONS.find((o) => o.value === dimension)?.label ?? ''}，列为「未归属」。

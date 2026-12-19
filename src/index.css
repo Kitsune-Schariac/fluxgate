@@ -91,6 +91,42 @@
   --font-mono: 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace;
 }
 
+/* 手机安全区：MainActivity 把 WindowInsets 写成 --inset-*（design §4）。只靠 env() 不行——
+   国产 ROM 的旧 WebView 在 edge-to-edge 下常常报 0，两路取大的那个 */
+:root {
+  --sa-top: max(env(safe-area-inset-top, 0px), var(--inset-top, 0px));
+  --sa-right: max(env(safe-area-inset-right, 0px), var(--inset-right, 0px));
+  --sa-bottom: max(env(safe-area-inset-bottom, 0px), var(--inset-bottom, 0px));
+  --sa-left: max(env(safe-area-inset-left, 0px), var(--inset-left, 0px));
+}
+
+/* 只在移动端外壳和底部弹层上用的留白，桌面布局不引用这些类 */
+.pt-safe {
+  padding-top: var(--sa-top);
+}
+
+.pb-safe {
+  padding-bottom: var(--sa-bottom);
+}
+
+/* 底部弹层从下往上浮出：只动 transform 和 opacity。减弱动态效果时不加动画，直接出现 */
+@keyframes sheet-in {
+  from {
+    transform: translateY(12%);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sheet-in {
+    animation: sheet-in 180ms ease-out;
+  }
+}
+
 html,
 body,
 #root {
