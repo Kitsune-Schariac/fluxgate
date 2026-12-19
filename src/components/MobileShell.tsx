@@ -20,7 +20,7 @@ import type { ThemeController } from '../hooks/useTheme';
 import type { CompileStatus, Issue } from '../lib/ipc';
 import { pageOfIssue, type RulePrefill } from '../lib/routing';
 import { ICON_BUTTON_TALL } from '../lib/styles';
-import { NAV_ITEMS, type NavItem, type PageId } from '../navigation';
+import { NAV_ITEMS_ANDROID, type NavItem, type PageId } from '../navigation';
 import { Modal } from './Modal';
 
 /** 手机外壳从 App 拿到的「打开某个组 / 为它加规则」意图：外壳自己换成标签 + 二级页 */
@@ -58,8 +58,8 @@ const TABS: readonly MobileTabItem[] = [
   { id: 'more', label: '更多', icon: Ellipsis },
 ];
 
-/** 「更多」里放桌面侧边栏的其余页面，顺序同桌面 */
-const MORE_PAGES: readonly PageId[] = ['subs', 'stats', 'logs', 'settings'];
+/** 「更多」里放桌面侧边栏的其余页面，顺序同桌面；调试页在 fg-android-runtime 验收完之前保留 */
+const MORE_PAGES: readonly PageId[] = ['subs', 'stats', 'logs', 'settings', 'android-debug'];
 
 /** 一层界面：哪个标签 + 可选的二级页（null 表示标签自己的页面） */
 interface Route {
@@ -82,7 +82,7 @@ function routeOf(page: PageId): Route {
 }
 
 function navItemOf(page: PageId): NavItem | undefined {
-  return NAV_ITEMS.find((item) => item.id === page);
+  return NAV_ITEMS_ANDROID.find((item) => item.id === page);
 }
 
 /**
@@ -326,7 +326,7 @@ function IssueBanner({
   );
 }
 
-/** 「更多」：订阅、统计、日志、设置，一行一个入口 */
+/** 「更多」：订阅、统计、日志、设置、调试，一行一个入口 */
 function MoreList({ onOpen }: { onOpen: (page: PageId) => void }) {
   return (
     <ul aria-label="更多页面" className="flex flex-col rounded-xl bg-surface shadow-sm">

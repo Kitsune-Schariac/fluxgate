@@ -25,7 +25,7 @@ use tokio::sync::{Notify, watch};
 pub use chain::ChainView;
 pub use compile::{
     Compiled, GroupView, Issue, LocationKind, ProviderView, SmartGroupView, SmartPlan, TUN_DEVICE,
-    fallback,
+    TargetOs, fallback,
 };
 pub use model::{
     CompilerSettings, NodeFront, Rule, RuleInput, RuleType, Select, SmartGroup, SmartGroupInput,
@@ -235,6 +235,8 @@ impl CompilerManager {
         detected_outbound_interface: Option<&str>,
     ) -> AppResult<Result<Compiled, Vec<Issue>>> {
         let inputs = self.read_inputs()?;
+        // 桌面和 Android 共用这一份编译，只有 TUN 模板按编译目标分叉
+        let target = TargetOs::current();
         let Some(main) = &inputs.main else {
             let outbound = inputs
                 .settings
@@ -245,14 +247,14 @@ impl CompilerManager {
                 .or(detected_outbound_interface);
             // 没有任何启用订阅：下发最小配置（全直连），而不是让内核继续用可能已经失效的旧节点
             return Ok(Ok(Compiled {
-                yaml: fallback(core, tun_allowed, outbound),
+                yaml: fallback(core, tun_allowed, outbound, target),
                 warnings: vec![Issue::new(
                     LocationKind::Settings,
                     None,
                     "还没有启用任何订阅，当前配置全部直连",
                 )],
                 smart_groups: Vec::new(),
-                outbound_interface: (core.tun && tun_allowed)
+                outbound_interface: (target == TargetOs::Desktop && core.tun && tun_allowed)
                     .then(|| outbound.map(str::to_owned))
                     .flatten(),
             }));
@@ -272,6 +274,7 @@ impl CompilerManager {
             smart: &inputs.smart,
             fronts: &inputs.fronts,
             detected_outbound_interface,
+            target,
         }))
     }
 
@@ -335,6 +338,7 @@ impl CompilerManager {
             smart: &inputs.smart,
             fronts: &inputs.fronts,
             detected_outbound_interface: None,
+            target: TargetOs::Desktop,
         });
         Ok(Routing {
             source: RoutingSource {
@@ -648,6 +652,7 @@ impl CompilerManager {
             smart: &inputs.smart,
             fronts: &inputs.fronts,
             detected_outbound_interface: None,
+            target: TargetOs::Desktop,
         });
         let group = prepared
             .groups

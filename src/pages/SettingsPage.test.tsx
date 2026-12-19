@@ -93,7 +93,7 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   updateCompilerSettings: vi.fn(),
   validateScore: vi.fn(() => Promise.resolve()),
   getAppInfo: vi.fn(() =>
-    Promise.resolve({ version: '0.1.0', dataDir: 'D:/data', dbPath: 'D:/data/db', schemaVersion: 7 }),
+    Promise.resolve({ version: '0.1.0', dataDir: 'D:/data', dbPath: 'D:/data/db', schemaVersion: 7, platform: 'windows' }),
   ),
   pickExportPath: vi.fn(),
   pickImportPath: vi.fn(),

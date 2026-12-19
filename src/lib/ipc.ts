@@ -9,6 +9,8 @@ export interface AppInfo {
   dataDir: string;
   dbPath: string;
   schemaVersion: number;
+  /** 桌面只有 windows；android 时界面显示 Android 调试页 */
+  platform: 'windows' | 'android';
 }
 
 export function getAppInfo(): Promise<AppInfo> {
@@ -815,4 +817,45 @@ export function importConfig(path: string): Promise<ImportReport> {
 /** 导入确认框里告诉用户自动备份放在哪 */
 export function configBackupDir(): Promise<string> {
   return invoke<string>('config_backup_dir');
+}
+
+// ---- Android VPN（src-tauri/src/android/commands.rs） ----
+
+/** 需要授权时弹系统 VPN 授权框，返回用户是否同意 */
+export interface VpnPrepareResult {
+  granted: boolean;
+}
+
+/** VPN 服务是否在运行；error 是最近一次失败原因（授权失效、接口建立失败等） */
+export interface VpnState {
+  running: boolean;
+  error: string | null;
+}
+
+export function vpnPrepare(): Promise<VpnPrepareResult> {
+  return invoke<VpnPrepareResult>('vpn_prepare');
+}
+
+export function vpnConnect(): Promise<void> {
+  return invoke('vpn_connect');
+}
+
+export function vpnDisconnect(): Promise<void> {
+  return invoke('vpn_disconnect');
+}
+
+export function vpnStatus(): Promise<VpnState> {
+  return invoke<VpnState>('vpn_status');
+}
+
+/** 服务侧的失败（授权被撤销、establish 返回 null、被其他 VPN 抢占） */
+export function onVpnError(handler: (message: string) => void): Promise<UnlistenFn> {
+  return listen<string>('vpn-error', (event) => {
+    handler(event.payload);
+  });
+}
+
+/** Android 调试页的粘贴导入：直接交给 fg-config-transfer，不经过文件选择器 */
+export function importConfigText(text: string): Promise<ImportReport> {
+  return invoke<ImportReport>('import_config_text', { text });
 }

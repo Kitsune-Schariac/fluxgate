@@ -676,7 +676,7 @@ fn cycle_nodes(edges: &HashMap<String, String>) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::compile::{Base, Input, Prepared, prepare};
+    use crate::compiler::compile::{Base, Input, Prepared, TargetOs, prepare};
     use crate::compiler::model::{CompilerSettings, Pool, PoolNode, SmartGroup, SmartGroupInput};
     use crate::core::CoreSettings;
     use serde_json::Map;
@@ -766,6 +766,7 @@ mod tests {
             smart: &smart,
             fronts: &fronts,
             detected_outbound_interface: None,
+            target: TargetOs::Desktop,
         });
         assert_invariants(&prepared);
         prepared

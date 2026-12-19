@@ -88,6 +88,7 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
       dataDir: 'C:\\Users\\u\\AppData\\Roaming\\FluxGate',
       dbPath: 'C:\\Users\\u\\AppData\\Roaming\\FluxGate\\fluxgate.db',
       schemaVersion: 1,
+      platform: 'windows',
     }),
   ),
 }));

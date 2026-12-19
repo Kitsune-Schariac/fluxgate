@@ -85,6 +85,8 @@ impl Core {
             controller_port: ep.port,
             secret: ep.secret.clone(),
             force_tun_off: self.layout.mode == ServiceMode::User,
+            // 桌面服务没有 Android 的「本机其他应用连 mixed-port」暴露面，保持原来的无鉴权行为
+            proxy_auth: None,
         }
     }
 

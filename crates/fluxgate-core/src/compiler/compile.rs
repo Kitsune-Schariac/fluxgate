@@ -18,7 +18,26 @@ use super::model::{
 use crate::core::CoreSettings;
 
 /// TUN 网卡名与 FlClash 等其他客户端区分开，避免两个 TUN 争用同一张网卡。
+/// Android 不使用这个网卡名（TUN 由 VpnService 创建），保留常量是为了桌面网卡探测。
 pub const TUN_DEVICE: &str = "FluxGate";
+
+/// 编译目标平台。Android 的 TUN 由 VpnService 提供，配置里的 tun 段和桌面完全不同（父任务 design §4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetOs {
+    Desktop,
+    Android,
+}
+
+impl TargetOs {
+    /// 按当前编译目标选：核心在两端共用，只有 TUN 模板需要分叉。
+    pub fn current() -> Self {
+        if cfg!(target_os = "android") {
+            Self::Android
+        } else {
+            Self::Desktop
+        }
+    }
+}
 
 /// 内核内置出站，可以出现在代理组的成员里。
 pub(crate) const BUILTIN_OUTBOUNDS: &[&str] =
@@ -118,6 +137,8 @@ pub struct Input<'a> {
     pub fronts: &'a [NodeFront],
     /// 自动模式下由系统探测出的最优在线出站网卡（仅在 TUN 开启且用户未手动指定时生效）
     pub detected_outbound_interface: Option<&'a str>,
+    /// 目标平台：Android 的 tun 段固定为 gvisor + file-descriptor，不看 `core.tun`
+    pub target: TargetOs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -896,9 +917,16 @@ pub fn render(
     tun_allowed: bool,
     settings: &CompilerSettings,
     detected_outbound_interface: Option<&str>,
+    target: TargetOs,
 ) -> Result<String, Vec<Issue>> {
     let outbound_interface = effective_outbound_interface(settings, detected_outbound_interface);
-    let runtime = base_config(core, tun_allowed, settings, outbound_interface);
+    let runtime = base_config(core, tun_allowed, settings, outbound_interface, target);
+    // Android 只要拿到 TUN fd 就一定有 tun；桌面还要看用户的 TUN 开关（父任务 design §4）
+    let tun_active = if target == TargetOs::Android {
+        tun_allowed
+    } else {
+        core.tun && tun_allowed
+    };
     let mut cfg = prepared.base.fields.clone();
     // 这些字段由 FluxGate 控制：端口、模式、IPv6、进程识别都是本机运行环境的一部分
     for key in [
@@ -919,12 +947,17 @@ pub fn render(
     for key in ["port", "socks-port", "redir-port", "tproxy-port"] {
         cfg.shift_remove(key);
     }
-    if core.tun && tun_allowed {
+    if tun_active {
         if let Some(tun) = runtime.get("tun") {
             cfg.insert("tun".into(), tun.clone());
         }
-        if let Some(iface) = runtime.get("interface-name") {
-            cfg.insert("interface-name".into(), iface.clone());
+        if target == TargetOs::Desktop {
+            if let Some(iface) = runtime.get("interface-name") {
+                cfg.insert("interface-name".into(), iface.clone());
+            }
+        } else {
+            // Android 上出站走系统默认路由；机场自带的 interface-name 在手机上不存在，留着会让内核拒绝起 TUN
+            cfg.shift_remove("interface-name");
         }
         // 机场通常有自己的 DNS；只在缺失时才补 FluxGate 的默认值，避免悄悄改掉机场策略
         if !cfg.contains_key("dns")
@@ -968,23 +1001,53 @@ pub fn render(
 
 pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
     let prepared = prepare(input);
-    let yaml = render(
+    let mut yaml = render(
         &prepared,
         input.core,
         input.tun_allowed,
         input.settings,
         input.detected_outbound_interface,
+        input.target,
     )?;
-    let outbound_interface = (input.core.tun && input.tun_allowed)
+    let mut warnings = prepared.warnings;
+    if input.target == TargetOs::Android
+        && input.tun_allowed
+        && let Some(rewritten) = rewrite_fake_ip_range(&yaml)
+    {
+        yaml = rewritten;
+        // VpnService 的地址写死 198.18.0.1/30，内核从 fake-ip-range 推 tun 地址，两边必须一致（父任务 design §4）
+        warnings.push(Issue::new(
+            LocationKind::Settings,
+            None,
+            "Android 上 fake-ip 网段固定为 198.18.0.1/16".to_owned(),
+        ));
+    }
+    let outbound_interface = (input.target == TargetOs::Desktop
+        && input.core.tun
+        && input.tun_allowed)
         .then(|| effective_outbound_interface(input.settings, input.detected_outbound_interface))
         .flatten()
         .map(str::to_owned);
     Ok(Compiled {
         yaml,
-        warnings: prepared.warnings,
+        warnings,
         smart_groups: prepared.smart_groups,
         outbound_interface,
     })
+}
+
+/// Android 的 tun 地址由 `dns.fake-ip-range` 推出（默认 198.18.0.1/16，截成 /30），
+/// VpnService 的地址写死 198.18.0.1/30；机场自带别的网段时两边对不上，gvisor 收到的目的地址全错。
+/// 返回 Some 表示改写过。
+fn rewrite_fake_ip_range(yaml: &str) -> Option<String> {
+    let mut root: Value = serde_json::from_str(yaml).ok()?;
+    let dns = root.get_mut("dns")?.as_object_mut()?;
+    let range = dns.get("fake-ip-range")?.as_str()?;
+    if range == "198.18.0.1/16" {
+        return None;
+    }
+    dns.insert("fake-ip-range".into(), json!("198.18.0.1/16"));
+    serde_json::to_string_pretty(&root).ok()
 }
 
 /// 模型编译不过、服务端又还没有任何配置时用的最小配置：没有节点和组，全部直连，保证内核能起来、界面能显示问题。
@@ -992,12 +1055,14 @@ pub fn fallback(
     core: &CoreSettings,
     tun_allowed: bool,
     outbound_interface: Option<&str>,
+    target: TargetOs,
 ) -> String {
     let mut cfg = base_config(
         core,
         tun_allowed,
         &CompilerSettings::default(),
         outbound_interface,
+        target,
     );
     cfg.insert("proxies".into(), json!([]));
     cfg.insert("proxy-groups".into(), json!([]));
@@ -1005,12 +1070,13 @@ pub fn fallback(
     serde_json::to_string_pretty(&Value::Object(cfg)).unwrap_or_default()
 }
 
-/// 内核设置 + DNS / TUN 模板。不声明任何控制接口，由服务注入。
+/// 内核设置 + DNS / TUN 模板。不声明任何控制接口，由服务（Android 上是 App 自己）注入。
 fn base_config(
     core: &CoreSettings,
     tun_allowed: bool,
     settings: &CompilerSettings,
     outbound_interface: Option<&str>,
+    target: TargetOs,
 ) -> Map<String, Value> {
     let mut cfg = Map::new();
     cfg.insert("mixed-port".into(), json!(core.mixed_port));
@@ -1030,16 +1096,30 @@ fn base_config(
     // 手动组的选择由内核记住（按组名存在 cache.db），热重载和重启后保持
     cfg.insert("profile".into(), json!({ "store-selected": true }));
 
-    if core.tun && tun_allowed {
-        // 明确指定物理出站网卡时关闭 sing-tun 的 auto-detect-interface，防止 Windows 上已断开但残留
-        // 0.0.0.0/0 默认路由的网卡（如未连接的 WLAN）被内核误选为出站接口导致全部 DNS 与拨号超时
-        let auto_detect = outbound_interface.is_none();
-        if let Some(iface) = outbound_interface {
-            cfg.insert("interface-name".into(), json!(iface));
-        }
-        // strict-route 防 DNS 泄露；dns-hijack 劫持所有 53 端口的查询交给内核
-        cfg.insert(
-            "tun".into(),
+    if match target {
+        // Android 上没有「TUN 开关」：拿到 TUN fd 就必须写 tun 段，否则内核不会读那个 fd
+        TargetOs::Android => tun_allowed,
+        TargetOs::Desktop => core.tun && tun_allowed,
+    } {
+        let tun = if target == TargetOs::Android {
+            // 父任务 design §4 的四个硬性条件（V4）：gvisor、auto-route / auto-detect-interface 关、fd 固定 3。
+            // 不写 device / strict-route / interface-name：路由由 VpnService 负责，网卡和 TUN 都由系统指定
+            json!({
+                "enable": true,
+                "stack": "gvisor",
+                "auto-route": false,
+                "auto-detect-interface": false,
+                "file-descriptor": 3,
+                "dns-hijack": ["any:53", "tcp://any:53"],
+            })
+        } else {
+            // 明确指定物理出站网卡时关闭 sing-tun 的 auto-detect-interface，防止 Windows 上已断开但残留
+            // 0.0.0.0/0 默认路由的网卡（如未连接的 WLAN）被内核误选为出站接口导致全部 DNS 与拨号超时
+            let auto_detect = outbound_interface.is_none();
+            if let Some(iface) = outbound_interface {
+                cfg.insert("interface-name".into(), json!(iface));
+            }
+            // strict-route 防 DNS 泄露；dns-hijack 劫持所有 53 端口的查询交给内核
             json!({
                 "enable": true,
                 "device": TUN_DEVICE,
@@ -1048,8 +1128,9 @@ fn base_config(
                 "auto-detect-interface": auto_detect,
                 "strict-route": true,
                 "dns-hijack": ["any:53", "tcp://any:53"],
-            }),
-        );
+            })
+        };
+        cfg.insert("tun".into(), tun);
         // 不设 dns.listen：TUN 模式靠 dns-hijack 接管查询，不必额外占一个 53 端口
         let mut dns = json!({
             "enable": true,
@@ -1218,6 +1299,7 @@ mod tests {
         smart: Vec<SmartGroup>,
         fronts: Vec<NodeFront>,
         detected_outbound_interface: Option<String>,
+        target: TargetOs,
     }
 
     impl Fixture {
@@ -1236,6 +1318,7 @@ mod tests {
                 smart: Vec::new(),
                 fronts: Vec::new(),
                 detected_outbound_interface: None,
+                target: TargetOs::Desktop,
             }
         }
 
@@ -1259,6 +1342,7 @@ mod tests {
                 smart: &self.smart,
                 fronts: &self.fronts,
                 detected_outbound_interface: self.detected_outbound_interface.as_deref(),
+                target: self.target,
             }
         }
 
@@ -2258,6 +2342,90 @@ mod tests {
     }
 
     #[test]
+    fn android_tun_section_ignores_core_tun_setting() {
+        let mut f = Fixture::template();
+        f.target = TargetOs::Android;
+        // Android 上没有 TUN 开关：拿到 fd 就要写 tun 段
+        assert!(!f.core.tun, "Fixture 默认没开 TUN");
+        let v = f.value();
+        assert_eq!(
+            v["tun"],
+            json!({
+                "enable": true,
+                "stack": "gvisor",
+                "auto-route": false,
+                "auto-detect-interface": false,
+                "file-descriptor": 3,
+                "dns-hijack": ["any:53", "tcp://any:53"],
+            })
+        );
+        // 父任务 design §4：不写 interface-name / device / strict-route
+        assert!(v.get("interface-name").is_none());
+        assert!(v["tun"].get("device").is_none());
+        assert!(v["tun"].get("strict-route").is_none());
+        assert_eq!(v["dns"]["fake-ip-range"], "198.18.0.1/16");
+    }
+
+    #[test]
+    fn android_removes_airport_interface_name() {
+        let mut f = Fixture::template();
+        f.target = TargetOs::Android;
+        f.base.fields.insert("interface-name".into(), json!("WLAN"));
+        f.settings.outbound_interface = Some("WLAN".into());
+        let compiled = f.ok();
+        let v: Value = serde_json::from_str(&compiled.yaml).expect("json");
+        assert!(v.get("interface-name").is_none(), "手机上不存在这个网卡");
+        assert_eq!(compiled.outbound_interface, None);
+    }
+
+    #[test]
+    fn android_rewrites_foreign_fake_ip_range_and_warns() {
+        let mut f = Fixture::new();
+        f.target = TargetOs::Android;
+        f.base.fields.insert(
+            "dns".into(),
+            json!({
+                "enable": true,
+                "enhanced-mode": "fake-ip",
+                "fake-ip-range": "172.19.0.1/16",
+                "nameserver": ["https://airport.example/dns"],
+            }),
+        );
+        let compiled = f.ok();
+        let v: Value = serde_json::from_str(&compiled.yaml).expect("json");
+        assert_eq!(v["dns"]["fake-ip-range"], "198.18.0.1/16");
+        assert!(
+            compiled
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("198.18.0.1/16")),
+            "改写要有编译提示：{:?}",
+            compiled.warnings
+        );
+
+        // 已经是目标网段时不改写，也不多一条提示
+        let mut ok = Fixture::new();
+        ok.target = TargetOs::Android;
+        ok.base.fields.insert(
+            "dns".into(),
+            json!({"enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16"}),
+        );
+        let out = ok.ok();
+        assert!(!out.warnings.iter().any(|w| w.message.contains("fake-ip")));
+    }
+
+    #[test]
+    fn desktop_keeps_foreign_fake_ip_range() {
+        let mut f = Fixture::new();
+        f.base.fields.insert(
+            "dns".into(),
+            json!({"enhanced-mode": "fake-ip", "fake-ip-range": "172.19.0.1/16"}),
+        );
+        let v = f.value();
+        assert_eq!(v["dns"]["fake-ip-range"], "172.19.0.1/16");
+    }
+
+    #[test]
     fn redir_host_and_ipv6_switches() {
         let mut f = Fixture::template();
         f.core.tun = true;
@@ -2329,8 +2497,13 @@ mod tests {
 
     #[test]
     fn fallback_is_direct_only() {
-        let v: Value =
-            serde_json::from_str(&fallback(&CoreSettings::default(), true, None)).expect("json");
+        let v: Value = serde_json::from_str(&fallback(
+            &CoreSettings::default(),
+            true,
+            None,
+            TargetOs::Desktop,
+        ))
+        .expect("json");
         assert_eq!(v["rules"], json!(["MATCH,DIRECT"]));
         assert_eq!(v["proxies"], json!([]));
 
@@ -2338,10 +2511,28 @@ mod tests {
             tun: true,
             ..CoreSettings::default()
         };
-        let v: Value =
-            serde_json::from_str(&fallback(&tun_core, true, Some("以太网"))).expect("json");
+        let v: Value = serde_json::from_str(&fallback(
+            &tun_core,
+            true,
+            Some("以太网"),
+            TargetOs::Desktop,
+        ))
+        .expect("json");
         assert_eq!(v["interface-name"], "以太网");
         assert_eq!(v["tun"]["auto-detect-interface"], false);
+    }
+
+    #[test]
+    fn android_fallback_reads_tun_without_interface_name() {
+        let v: Value = serde_json::from_str(&fallback(
+            &CoreSettings::default(),
+            true,
+            Some("以太网"),
+            TargetOs::Android,
+        ))
+        .expect("json");
+        assert_eq!(v["tun"]["file-descriptor"], 3);
+        assert!(v.get("interface-name").is_none());
     }
 
     #[test]
@@ -2413,6 +2604,14 @@ dns:
 profile: null
 "
         .into();
+        insta::assert_snapshot!(f.ok().yaml);
+    }
+
+    /// Android 的 tun 段单独一个快照：VpnService 的地址和 fd 号都是硬性约定（父任务 design §4）
+    #[test]
+    fn snapshot_android_tun() {
+        let mut f = Fixture::template();
+        f.target = TargetOs::Android;
         insta::assert_snapshot!(f.ok().yaml);
     }
 

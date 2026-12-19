@@ -26,6 +26,8 @@ pub struct AppInfo {
     pub data_dir: String,
     pub db_path: String,
     pub schema_version: u32,
+    /// 前端据此决定是否显示 Android 调试页（桌面只有 Windows）
+    pub platform: &'static str,
 }
 
 #[cfg(windows)]
@@ -70,6 +72,11 @@ pub fn get_app_info(core: State<'_, Arc<Core>>) -> AppResult<AppInfo> {
         db_path: core.db_path.display().to_string(),
         // 读库里的真实值而不是常量，界面上看到的就是迁移后的实际结果
         schema_version: core.with_db(db::schema_version)?,
+        platform: if cfg!(target_os = "android") {
+            "android"
+        } else {
+            "windows"
+        },
     })
 }
 

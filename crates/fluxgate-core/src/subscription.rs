@@ -363,10 +363,13 @@ impl SubscriptionManager {
         user_agent: &str,
         via_proxy: bool,
     ) -> AppResult<(Parsed, Option<UserInfo>, String)> {
-        let proxy_port = if via_proxy {
+        let proxy = if via_proxy {
             let status = self.ctx.core().status().await;
             match status.core {
-                CoreView::Running { .. } => Some(status.settings.mixed_port),
+                // Android 的 mixed-port 带鉴权，订阅经代理拉取时也要带上；桌面返回 None
+                CoreView::Running { .. } => {
+                    Some((status.settings.mixed_port, self.ctx.platform().proxy_auth()))
+                }
                 // 不自动回退直连：用户选了经代理，多半是直连拉不到，悄悄回退只会让错误更难懂
                 _ => {
                     return Err(AppError::Subscription(
@@ -377,7 +380,7 @@ impl SubscriptionManager {
         } else {
             None
         };
-        let fetched = fetch::fetch(url, user_agent, proxy_port)
+        let fetched = fetch::fetch(url, user_agent, proxy)
             .await
             .map_err(AppError::Subscription)?;
         let parsed = parse_blocking(fetched.body).await?;

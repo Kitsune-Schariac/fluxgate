@@ -50,6 +50,14 @@ windows-sys = { workspace = true, features = [
 # 不能用 0.22：同一个进程里两套 jni 类型的原始指针不能互换
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
+# 继承 TUN fd 要在 pre_exec 里 dup2 / fcntl，停内核要发 SIGTERM；这两个调用只有 libc 提供
+libc = "0.2.191"
+# 热重载配置要 PUT 内核的 /configs；核心已在用 reqwest，复用 workspace 的版本与特性
+reqwest.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# kernel.rs 的路径 / 凭据形状单测（只会在 Android 目标下编译）
+tempfile.workspace = true

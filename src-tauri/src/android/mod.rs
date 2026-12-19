@@ -1,35 +1,44 @@
-//! Android 专属：内核托管方的占位实现和 Kotlin → Rust 的 JNI 入口。
+//! Android 专属：内核托管方、Kotlin → Rust 的 JNI 入口、VPN 插件注册（fg-android-runtime R2）。
 //!
-//! R1 只做工程与构建：`AndroidPlatform` 还启动不了内核（所有操作返回错误，`backend()` 是 `Unavailable`），
-//! 只保证 APK 能编出来、打开以后核心能起来、界面能显示。VPN 服务、内核子进程、控制口和命令在 R2 补齐。
-//! unsafe 只出现在这个模块里（照桌面 `win32.rs` 的先例）。
+//! 进程模型（父任务 design §2）：核心是进程内单例，Tauri 只是随时可能被回收的视图；
+//! VpnService 建好 TUN 后经 JNI 把 fd 交给这里的 `AndroidPlatform`，由它监管 mihomo 子进程。
+//! unsafe 只出现在 `kernel.rs` 里（照桌面 `win32.rs` 的先例）。
+//!
+//! 本文件的 JNI 导出函数顶部的 `#[unsafe(no_mangle)]` 在 Rust 2024 里算 unsafe 属性，
+//! `unsafe_code` lint 会连它一起报，所以每个导出函数各自 `#[allow(unsafe_code)]`；本文件没有任何 unsafe 块。
 
-#![allow(unsafe_code)]
+pub mod commands;
+mod kernel;
+mod platform;
+
+pub use platform::AndroidPlatform;
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use fluxgate_core::core::Backend;
-use fluxgate_core::core::api::Endpoint;
 use fluxgate_core::error::{AppError, AppResult};
-use fluxgate_core::{Core, Platform, SysProxyOp};
-use futures_util::future::BoxFuture;
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use svc_proto::CoreState;
+use jni::sys::jint;
+use tauri::plugin::PluginHandle;
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
-/// Kotlin `MainActivity.onCreate` 在 Tauri 初始化之前交过来的 `Context.filesDir`。
+/// Kotlin `NativeBridge.nativeInit` 在 Tauri 初始化之前交过来的 `Context.filesDir`。
 ///
 /// 必须等于 Kotlin 的 `filesDir`：VpnService、内核和核心共用这一个目录（父任务 design §2）。
 /// 选这条取法而不是在 Rust 里经 `ndk_context` 调 JNI，是因为 setup 跑在 `ProcessLifecycleOwner`
 /// 的回调里，路径由 Kotlin 主动交过来更直接，也不需要依赖 so 之外的上下文对象。
 static FILES_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// 内核可执行文件所在目录（`applicationInfo.nativeLibraryDir`）：Android 10 起只有这里的文件能 exec。
+static NATIVE_LIB_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Tauri 的 AppHandle。Activity 重建时要用它在主线程重建窗口（spike V1）。
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+/// VpnService 回调没有 Tauri 参数，只能通过这个单例找到托管方。
+static PLATFORM: OnceLock<Arc<AndroidPlatform>> = OnceLock::new();
 
-/// R2 之前所有内核操作都返回它，CoreManager 会把内核状态标成故障，界面照常显示。
-const NOT_READY: &str = "Android 内核托管尚未实现";
+/// Kotlin 插件命令的句柄。插件名 `fluxvpn` 与 `vpn_plugin()` 一致。
+pub struct VpnPluginHandle(pub PluginHandle<Wry>);
 
-/// 数据目录。setup 里拿不到就是 bug（Kotlin 没在 Tauri 初始化之前调 `nativeInit`），
-/// 不回退到 Tauri 的路径 API：那会落在一个系统分配的缓存目录，服务重启后就对不上了。
 pub fn data_dir() -> AppResult<PathBuf> {
     FILES_DIR
         .get()
@@ -37,64 +46,142 @@ pub fn data_dir() -> AppResult<PathBuf> {
         .ok_or_else(|| AppError::Internal("Kotlin 没有在初始化之前传入 filesDir".into()))
 }
 
-/// R1 的占位：还没有 TUN fd，也没有内核子进程。
-#[derive(Default)]
-pub struct AndroidPlatform;
+pub fn native_lib_dir() -> AppResult<PathBuf> {
+    NATIVE_LIB_DIR
+        .get()
+        .cloned()
+        .ok_or_else(|| AppError::Internal("Kotlin 没有在初始化之前传入 nativeLibraryDir".into()))
+}
 
-impl Platform for AndroidPlatform {
-    fn backend(&self) -> Backend {
-        Backend::Unavailable
-    }
+/// setup 里调用一次：JNI 回调和命令都靠这两个单例。
+pub fn init(app: &AppHandle, platform: Arc<AndroidPlatform>) {
+    let _ = APP_HANDLE.set(app.clone());
+    let _ = PLATFORM.set(platform);
+}
 
-    fn ensure_connected(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Err(NOT_READY.to_owned()) })
-    }
+pub fn platform() -> Option<&'static Arc<AndroidPlatform>> {
+    PLATFORM.get()
+}
 
-    fn ping(&self) -> BoxFuture<'_, Result<CoreState, String>> {
-        Box::pin(async { Err(NOT_READY.to_owned()) })
-    }
+/// 内联 Tauri 插件：Kotlin 侧 `com.fluxgate.app.VpnPlugin`。
+pub fn vpn_plugin() -> tauri::plugin::TauriPlugin<Wry> {
+    tauri::plugin::Builder::new("fluxvpn")
+        .setup(|app, api| {
+            let handle = api.register_android_plugin("com.fluxgate.app", "VpnPlugin")?;
+            app.manage(VpnPluginHandle(handle));
+            Ok(())
+        })
+        .build()
+}
 
-    fn endpoint(&self) -> BoxFuture<'_, Result<Endpoint, String>> {
-        Box::pin(async { Err(NOT_READY.to_owned()) })
-    }
+/// 调 Kotlin 插件命令。命令名与 `VpnPlugin.kt` 里 `@Command` 的函数名一致（snake_case）。
+pub async fn call_vpn_plugin<T: serde::de::DeserializeOwned>(
+    app: &AppHandle,
+    command: &str,
+    payload: serde_json::Value,
+) -> Result<T, String> {
+    let handle = app.state::<VpnPluginHandle>();
+    handle
+        .0
+        .run_mobile_plugin_async::<T>(command, payload)
+        .await
+        .map_err(|e| format!("调用 Android VPN 插件失败：{e}"))
+}
 
-    fn apply_config(&self, _yaml: String) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Err(NOT_READY.to_owned()) })
-    }
-
-    fn start_core(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Err(NOT_READY.to_owned()) })
-    }
-
-    fn restart_core(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Err(NOT_READY.to_owned()) })
-    }
-
-    /// Android 没有系统代理，和 design §4 的最终实现一致。
-    fn system_proxy(&self, _core: &Core, _op: SysProxyOp) -> AppResult<()> {
-        Ok(())
-    }
-
-    /// 出站网卡由系统默认路由决定，内核配置里也不写 `interface-name`。
-    fn detect_outbound_interface(&self, _tun_device: &str) -> Option<String> {
-        None
+fn jstring(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
+    match env.get_string(value) {
+        Ok(s) => Some(String::from(s)),
+        Err(e) => {
+            tracing::error!(error = %e, "读取 Kotlin 传入的字符串失败");
+            None
+        }
     }
 }
 
-/// Kotlin `NativeBridge.nativeInit(filesDir)`：Activity 每次创建都会调，数据目录只认第一次。
+/// `NativeBridge.nativeInit(filesDir, nativeLibraryDir)`：Activity 每次创建都会调，只认第一次。
 ///
 /// 函数名里的 `com_fluxgate_app` 必须和 `tauri.android.conf.json` 的 identifier 一致。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeInit(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     files_dir: JString<'_>,
+    native_lib_dir: JString<'_>,
 ) {
-    let Ok(dir) = env.get_string(&files_dir) else {
-        tracing::error!("读取 Kotlin 传入的 filesDir 失败");
+    let (Some(files), Some(libs)) = (
+        jstring(&mut env, &files_dir),
+        jstring(&mut env, &native_lib_dir),
+    ) else {
         return;
     };
-    let dir = PathBuf::from(String::from(dir));
-    tracing::info!(dir = %dir.display(), "Android 数据目录");
-    let _ = FILES_DIR.set(dir);
+    let files = PathBuf::from(files);
+    tracing::info!(dir = %files.display(), "Android 数据目录");
+    let _ = FILES_DIR.set(files);
+    let _ = NATIVE_LIB_DIR.set(PathBuf::from(libs));
+}
+
+/// `MainActivity.onCreate` 在 Tauri 初始化之后（Activity 重建时）通知这里。
+///
+/// JNI 调用就在 Android 主线程上，可以直接建窗；首次启动时 AppHandle 还是空的，
+/// 窗口由 Tauri setup 的 `show_main_window` 建。Activity 被回收后 wry 删掉了它的 webview，
+/// 不重建就是白屏（spike V1）。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnActivityCreated(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    let Some(app) = APP_HANDLE.get() else {
+        return;
+    };
+    tracing::info!("Activity 已创建，检查主窗口");
+    crate::show_main_window(app);
+}
+
+/// `FluxVpnService` 建好 TUN 后把 fd 交过来。只记状态立即返回，不在 Kotlin 主线程上等内核。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnTun(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    fd: jint,
+) {
+    match platform() {
+        Some(platform) => platform.on_tun(fd),
+        None => {
+            // 核心还没起来：这个 fd 没人接管，按所有权还回来关掉，避免泄漏
+            tracing::error!(fd, "收到 TUN fd 但核心尚未初始化，已关闭");
+            drop(kernel::adopt_fd(fd));
+        }
+    }
+}
+
+/// VPN 断开 / 权限被收回。投到 tokio 上停内核、关 fd，不阻塞 Kotlin 主线程。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnTunClosed(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    if let Some(platform) = platform() {
+        platform.on_tun_closed();
+    }
+}
+
+/// 服务里的失败（授权被撤销、`establish` 返回 null、被别的 VPN 抢占）走这里告诉界面。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnVpnError(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    message: JString<'_>,
+) {
+    let Some(message) = jstring(&mut env, &message) else {
+        return;
+    };
+    tracing::warn!(error = %message, "VPN 服务报告错误");
+    if let Some(app) = APP_HANDLE.get() {
+        let _ = app.emit("vpn-error", message);
+    }
 }
