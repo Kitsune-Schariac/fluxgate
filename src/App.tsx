@@ -12,11 +12,12 @@ import { useMainExit, type MainExitController } from './hooks/useMainExit';
 import { useRealtimeTraffic, type RealtimeTraffic } from './hooks/useRealtimeTraffic';
 import { useRouting } from './hooks/useRouting';
 import { useTheme, type ThemeController } from './hooks/useTheme';
-import type { Issue, Routing } from './lib/ipc';
+import { getAppInfo, type Issue, type Routing } from './lib/ipc';
 import { readLastPage, writeLastPage } from './lib/prefs';
 import { pageOfIssue, type RulePrefill } from './lib/routing';
 import { ICON_BUTTON } from './lib/styles';
-import { NAV_ITEMS, type NavItem, type PageId } from './navigation';
+import { NAV_ITEMS, NAV_ITEMS_ANDROID, type NavItem, type PageId } from './navigation';
+import { AndroidDebugPage } from './pages/AndroidDebugPage';
 import { ConnectionsPage } from './pages/ConnectionsPage';
 import { HomePage } from './pages/HomePage';
 import { LogsPage } from './pages/LogsPage';
@@ -69,13 +70,30 @@ function Shell() {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [rulePrefill, setRulePrefill] = useState<RulePrefill | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // 桌面和 Android 共用一份导航，只按平台多一个调试页；读不到 app_info 时按桌面处理
+  const [platform, setPlatform] = useState<'windows' | 'android'>('windows');
+  const nav = platform === 'android' ? NAV_ITEMS_ANDROID : NAV_ITEMS;
   const reloadRouting = routingState.reload;
+
+  useEffect(() => {
+    let cancelled = false;
+    getAppInfo()
+      .then((info) => {
+        if (!cancelled) setPlatform(info.platform);
+      })
+      .catch(() => {
+        // 只影响导航里有没有调试页，不打断主界面
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 每次配置下发都重读：规则、智能组在各页改完后，首页和主出口判定要跟上
   useEffect(() => {
     reloadRouting();
   }, [appliedAt, reloadRouting]);
-  const current = NAV_ITEMS.find((item) => item.id === page) ?? NAV_ITEMS[0];
+  const current = nav.find((item) => item.id === page) ?? nav[0];
 
   const go = useCallback((next: PageId) => {
     setPage(next);
@@ -122,7 +140,7 @@ function Shell() {
         return;
       }
       const index = Number(e.key) - 1;
-      const item = Number.isInteger(index) ? NAV_ITEMS[index] : undefined;
+      const item = Number.isInteger(index) ? nav[index] : undefined;
       if (item === undefined) return;
       // 输入框里留给编辑
       if (isEditable(e.target) || dialogOpen) return;
@@ -133,14 +151,14 @@ function Shell() {
     return () => {
       window.removeEventListener('keydown', onKey);
     };
-  }, [go]);
+  }, [go, nav]);
 
   const dark = theme.resolved === 'dark';
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex min-h-0 flex-1">
-        <Sidebar items={NAV_ITEMS} current={page} onSelect={go} />
+        <Sidebar items={nav} current={page} onSelect={go} />
         <main className="flex min-w-0 flex-1 flex-col">
           <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-7 pt-5 pb-3">
             <h1 className="text-xl font-semibold tracking-tight">{current?.label}</h1>
@@ -247,6 +265,8 @@ function renderPage(item: NavItem, shared: Shared) {
       return <ConnectionsPage onAddRule={shared.onAddRule} onOpenGroup={shared.onOpenGroup} />;
     case 'stats':
       return <StatsPage />;
+    case 'android-debug':
+      return <AndroidDebugPage core={shared.core} />;
   }
 }
 
