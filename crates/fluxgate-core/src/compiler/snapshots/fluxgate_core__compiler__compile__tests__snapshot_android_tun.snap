@@ -8,7 +8,7 @@ expression: f.ok().yaml
   "mode": "rule",
   "log-level": "info",
   "ipv6": false,
-  "find-process-mode": "always",
+  "find-process-mode": "off",
   "profile": {
     "store-selected": true
   },

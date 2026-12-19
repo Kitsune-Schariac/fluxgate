@@ -22,7 +22,7 @@ use collect::Collector;
 use crate::core::api;
 use crate::db;
 use crate::error::{AppError, AppResult};
-use crate::{Core, runtime};
+use crate::{ConnOwnerQuery, Core, runtime};
 
 const FLUSH_EVERY: Duration = Duration::from_secs(60);
 const PURGE_EVERY_SECS: i64 = 86_400;
@@ -85,11 +85,36 @@ impl StatsManager {
             let core = Arc::clone(me.ctx.core());
             loop {
                 if let Some(ep) = core.endpoint().await {
-                    let result =
-                        api::stream_connections(&ep, |snap| me.on_snapshot(&ep, &snap)).await;
+                    // 快照要先补应用归属，那是一次阻塞调用（Android 上是 JNI + binder，V5）：
+                    // 推送循环只负责把快照塞进通道，处理放到阻塞线程池，不占 async 工作线程。
+                    // 通道不加容量上限：一秒一份，处理慢了宁可排队也不能丢（丢了增量算不准但也不致命）
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                    let consumer = {
+                        let me = Arc::clone(&me);
+                        let ep = ep.clone();
+                        runtime().spawn(async move {
+                            while let Some(snap) = rx.recv().await {
+                                let (me, ep) = (Arc::clone(&me), ep.clone());
+                                if let Err(e) = runtime()
+                                    .spawn_blocking(move || me.on_snapshot(&ep, snap))
+                                    .await
+                                {
+                                    tracing::warn!(error = %e, "连接统计处理任务失败");
+                                }
+                            }
+                        })
+                    };
+                    let sender = tx.clone();
+                    let result = api::stream_connections(&ep, |snap| {
+                        let _ = sender.send(snap);
+                    })
+                    .await;
                     if let Err(e) = result {
                         tracing::debug!(error = %e, "连接统计推送断开");
                     }
+                    // 关掉发送端，消费者把手里那几份处理完就退出，不会和下一轮内核抢同一份连接列表
+                    drop(tx);
+                    let _ = consumer.await;
                 }
                 // 内核重启期间 endpoint 会变化或暂时没有，稍等再连
                 tokio::time::sleep(RECONNECT_DELAY).await;
@@ -123,8 +148,9 @@ impl StatsManager {
             .map_err(|_| AppError::Internal("统计数据库连接锁已损坏".into()))
     }
 
-    fn on_snapshot(&self, ep: &api::Endpoint, snap: &api::ConnectionsSnapshot) {
-        let deltas = self.collector().observe(ep, now(), snap);
+    fn on_snapshot(&self, ep: &api::Endpoint, mut snap: api::ConnectionsSnapshot) {
+        self.fill_owners(&mut snap);
+        let deltas = self.collector().observe(ep, now(), &snap);
         if !self.feed.load(Ordering::Relaxed) {
             return;
         }
@@ -150,6 +176,36 @@ impl StatsManager {
             .collect();
         self.ctx
             .emit(CONNECTIONS_EVENT, &ConnectionsPayload { connections });
+    }
+
+    /// 内核在 Android 上认不出连接属于哪个应用（V5）：`process` 为空的连接批量问一次平台再填回去。
+    /// 填在快照上，统计维度和连接页用的是同一份结果。
+    fn fill_owners(&self, snap: &mut api::ConnectionsSnapshot) {
+        let Some(conns) = snap.connections.as_deref_mut() else {
+            return;
+        };
+        let mut indexes = Vec::new();
+        let mut queries = Vec::new();
+        for (index, conn) in conns.iter().enumerate() {
+            // 桌面内核自己就填好了（find-process-mode），只有 Android 是空串
+            if !conn.metadata.process.is_empty() {
+                continue;
+            }
+            let Some(query) = owner_query(&conn.metadata) else {
+                continue;
+            };
+            indexes.push(index);
+            queries.push(query);
+        }
+        if queries.is_empty() {
+            return;
+        }
+        let owners = self.ctx.platform().resolve_owners(&queries);
+        for (index, owner) in indexes.into_iter().zip(owners) {
+            if let Some(owner) = owner.filter(|name| !name.is_empty()) {
+                conns[index].metadata.process = owner;
+            }
+        }
     }
 
     /// 把内存里的增量写库。退出前（`RunEvent::Exit`）也会调用一次。
@@ -279,4 +335,64 @@ fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// 反查应用归属的查询键：内核给的元数据就够（V5 实测的参数）。
+/// 拿不到端口、远端 IP 或网络类型的连接直接跳过：查了也只会是「未知」。
+fn owner_query(metadata: &api::Metadata) -> Option<ConnOwnerQuery> {
+    if !matches!(metadata.network.as_str(), "tcp" | "udp") || metadata.destination_ip.is_empty() {
+        return None;
+    }
+    Some(ConnOwnerQuery {
+        network: metadata.network.clone(),
+        source_port: metadata.source_port.parse().ok()?,
+        destination_ip: metadata.destination_ip.clone(),
+        destination_port: metadata.destination_port.parse().ok()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metadata() -> api::Metadata {
+        api::Metadata {
+            network: "tcp".into(),
+            destination_ip: "1.2.3.4".into(),
+            source_port: "45678".into(),
+            destination_port: "443".into(),
+            ..api::Metadata::default()
+        }
+    }
+
+    #[test]
+    fn owner_query_uses_the_kernel_metadata_ports() {
+        let query = owner_query(&metadata()).expect("能查到");
+        assert_eq!(
+            query,
+            ConnOwnerQuery {
+                network: "tcp".into(),
+                source_port: 45678,
+                destination_ip: "1.2.3.4".into(),
+                destination_port: 443,
+            }
+        );
+    }
+
+    #[test]
+    fn owner_query_skips_connections_without_what_the_lookup_needs() {
+        let mut m = metadata();
+        m.network = "quic".into();
+        assert!(owner_query(&m).is_none(), "内核只会给 tcp / udp");
+        let mut m = metadata();
+        m.source_port.clear();
+        assert!(owner_query(&m).is_none());
+        let mut m = metadata();
+        m.destination_port = "x".into();
+        assert!(owner_query(&m).is_none());
+        // 经 HTTP 代理按域名访问时 destinationIP 为空：Kotlin 那边拼不出地址，不必白跑一趟
+        let mut m = metadata();
+        m.destination_ip.clear();
+        assert!(owner_query(&m).is_none());
+    }
 }
