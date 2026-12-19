@@ -21,8 +21,12 @@ desktop.ini
 /target/
 /dist/
 node_modules/
-/src-tauri/gen/
+# gen/android 是 tauri android init 生成的 Android 工程，要入库（它自带的 .gitignore 排除构建产物）；
+# 只有 gen/schemas 是 Tauri 每次构建重新生成的
+/src-tauri/gen/schemas/
 
-# 内置的 mihomo 内核与 geo 数据在构建时拉取，不提交（父任务 design.md §9）
+# 内置的 mihomo 内核与 geo 数据在构建时拉取，不提交（父任务 design.md §9）。
+# Android 的内核（resources/android/<abi>/libmihomo.so）和 assets 源（resources/android/geo）同样落在这里，
+# 由 pnpm android:build / android:dev 调 fetch-resources 生成
 /resources/
 /src-tauri/binaries/

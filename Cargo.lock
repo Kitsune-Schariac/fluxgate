@@ -1222,6 +1222,7 @@ version = "0.1.0"
 dependencies = [
  "fluxgate-core",
  "futures-util",
+ "jni 0.21.1",
  "serde",
  "serde_json",
  "svc-proto",

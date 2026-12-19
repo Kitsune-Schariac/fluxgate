@@ -14,7 +14,10 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "check": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && pnpm lint && pnpm typecheck && pnpm test",
-    "check:android": "node scripts/check-android.mjs"
+    "check:android": "node scripts/check-android.mjs",
+    "android:init": "node scripts/android.mjs init",
+    "android:dev": "node scripts/android.mjs dev",
+    "android:build": "node scripts/android.mjs build --apk --target aarch64"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

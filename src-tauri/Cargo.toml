@@ -16,7 +16,7 @@ tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
 fluxgate-core = { path = "../crates/fluxgate-core" }
-tauri = { version = "2.12.5", features = ["tray-icon"] }
+tauri = { version = "2.12.5", features = [] }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -26,8 +26,10 @@ svc-proto.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
 
-# 桌面目前只有 Windows：托盘之外的桌面专属能力（单实例、自启、Win32 调用）都在这一段
+# 桌面目前只有 Windows：托盘之外的桌面专属能力（单实例、自启、Win32 调用）都在这一段。
+# 托盘也放这里：Android 没有系统托盘，`tray-icon` feature 编进去只会多一套平台代码（Cargo 会合并同一个包的 features）
 [target.'cfg(windows)'.dependencies]
+tauri = { version = "2.12.5", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-autostart = "2.7.0"
 windows-sys = { workspace = true, features = [
@@ -41,6 +43,11 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
 ] }
+
+# Android 的 JNI 入口（Kotlin → Rust，见 src/android）。版本跟 Tauri 依赖树里的 jni 0.21.1 一致，
+# 不能用 0.22：同一个进程里两套 jni 类型的原始指针不能互换
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
 
 [lints]
 workspace = true

@@ -8,27 +8,46 @@
 //! 窗口和桌面专属的内核托管（`desktop.rs`）。
 
 mod commands;
-mod desktop;
 mod logging;
+// 桌面的内核托管（命名管道客户端、系统代理、网卡探测）依赖 Win32，只在 Windows 上编译
+#[cfg(windows)]
+mod desktop;
+// 本 crate 里另一个允许 unsafe 的模块，只在 Windows 上编译
+#[cfg(windows)]
 mod win32;
+// Android 的占位 Platform 和 Kotlin → Rust 的 JNI 入口（R2 补齐内核托管）
+#[cfg(target_os = "android")]
+mod android;
 
 use std::sync::Arc;
 
-use fluxgate_core::core::{CoreManager, CoreStatus, CoreView, Mode, SettingsPatch};
+use fluxgate_core::core::CoreManager;
+#[cfg(windows)]
+use fluxgate_core::core::{CoreStatus, CoreView, Mode, SettingsPatch};
 use fluxgate_core::engine::EngineManager;
+#[cfg(windows)]
 use fluxgate_core::error::AppError;
 use fluxgate_core::stats::StatsManager;
-use fluxgate_core::{Core, EventSink};
+use fluxgate_core::{Core, EventSink, Platform};
+#[cfg(windows)]
+use tauri::Wry;
+#[cfg(windows)]
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(windows)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
+#[cfg(windows)]
 use tauri_plugin_autostart::MacosLauncher;
 
+#[cfg(target_os = "android")]
+use crate::android::AndroidPlatform;
+#[cfg(windows)]
 use crate::desktop::DesktopPlatform;
 
 /// 与 tauri.conf.json 里窗口配置的 label 保持一致。
 const MAIN_WINDOW: &str = "main";
 /// 开机自启时附带的参数：带这个参数启动就只进托盘，不弹窗口。
+#[cfg(windows)]
 const AUTOSTART_ARG: &str = "--autostart";
 
 /// 核心的事件转成 Tauri 事件。窗口关着时没有接收方，emit 只是空转。
@@ -40,6 +59,7 @@ impl EventSink for TauriSink {
     }
 }
 
+#[cfg(windows)]
 struct TrayItems {
     tun: CheckMenuItem<Wry>,
     modes: Vec<(Mode, CheckMenuItem<Wry>)>,
@@ -51,16 +71,27 @@ pub fn run() {
     // 必须在 Builder 之前调用，而且只能调一次，第二次会 panic
     tauri::async_runtime::set(fluxgate_core::runtime().handle().clone());
 
-    let app = tauri::Builder::default()
-        // single-instance 必须第一个注册：第二个实例在这里被拦下并退出，后续插件不会再初始化
+    let builder = tauri::Builder::default();
+
+    // single-instance 必须第一个注册：第二个实例在这里被拦下并退出，后续插件不会再初始化。
+    // 单实例和自启都是桌面专属：Android 上一个应用一个进程，启动由系统负责
+    #[cfg(windows)]
+    let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec![AUTOSTART_ARG]),
-        ))
+        ));
+
+    let app = builder
         .setup(|app| {
+            // Android 上数据目录必须等于 Kotlin 的 filesDir（VpnService、内核和核心共用同一个目录，
+            // 父任务 design §2）。拿不到就是 bug，不回退到 Tauri 的路径 API：那是个系统分配的缓存目录
+            #[cfg(target_os = "android")]
+            let data_dir = android::data_dir()?;
+            #[cfg(windows)]
             let data_dir = app.path().data_dir()?.join("FluxGate");
             // guard 必须活到进程结束，否则非阻塞写线程会提前退出、丢日志
             let log_guard = logging::init(&data_dir.join("logs"))?;
@@ -69,23 +100,31 @@ pub fn run() {
 
             // 启动顺序（编译器先于内核、引擎和统计在两者之后）由 Core::start 负责
             let sink: Arc<dyn EventSink> = Arc::new(TauriSink(app.handle().clone()));
-            let core = Core::start(data_dir, Arc::new(DesktopPlatform::default()), Some(sink))
-                .inspect_err(|e| {
-                    tracing::error!(error = %e, "初始化失败");
-                })?;
+            #[cfg(windows)]
+            let platform: Arc<dyn Platform> = Arc::new(DesktopPlatform::default());
+            // R2 之前 Android 还没有 VPN 服务和内核子进程，这里只是占位
+            #[cfg(target_os = "android")]
+            let platform: Arc<dyn Platform> = Arc::new(AndroidPlatform);
+            let core = Core::start(data_dir, platform, Some(sink)).inspect_err(|e| {
+                tracing::error!(error = %e, "初始化失败");
+            })?;
             // 命令按类型从 managed state 取：各 Manager 自己，再加上 Core（应用信息要读数据目录）
             app.manage(Arc::clone(core.compiler()));
             app.manage(Arc::clone(core.core()));
             app.manage(Arc::clone(core.engine()));
             app.manage(Arc::clone(core.stats()));
             app.manage(Arc::clone(core.subscriptions()));
+            #[cfg(windows)]
             build_tray(app.handle(), core.core())?;
             app.manage(core);
 
-            let launched_by_autostart = std::env::args().any(|arg| arg == AUTOSTART_ARG);
-            if !launched_by_autostart {
+            // Windows 上开机自启那次只进托盘；Android 上窗口就是全部界面，每次启动都要建
+            #[cfg(windows)]
+            if !std::env::args().any(|arg| arg == AUTOSTART_ARG) {
                 show_main_window(app.handle());
             }
+            #[cfg(target_os = "android")]
+            show_main_window(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -166,6 +205,7 @@ pub fn run() {
     });
 }
 
+#[cfg(windows)]
 fn build_tray(app: &AppHandle, core: &Arc<CoreManager>) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "open", "打开主界面", true, None::<&str>)?;
     // 勾选状态的真实来源是内核设置，这里的初始值只是占位，下面的刷新任务一起来就会按真实状态改掉
@@ -263,6 +303,7 @@ fn build_tray(app: &AppHandle, core: &Arc<CoreManager>) -> Result<(), Box<dyn st
     Ok(())
 }
 
+#[cfg(windows)]
 fn refresh_tray(app: &AppHandle, items: &TrayItems, status: &CoreStatus) {
     let _ = items.tun.set_checked(status.settings.tun);
     let _ = items.tun.set_enabled(status.tun_available);
@@ -283,6 +324,7 @@ fn refresh_tray(app: &AppHandle, items: &TrayItems, status: &CoreStatus) {
     }
 }
 
+#[cfg(windows)]
 fn mode_menu_id(mode: Mode) -> &'static str {
     match mode {
         Mode::Rule => "mode:rule",
@@ -292,6 +334,7 @@ fn mode_menu_id(mode: Mode) -> &'static str {
 }
 
 /// 托盘发起的设置修改。失败时强制刷新托盘，把被原生控件自动翻转的勾选状态拉回来。
+#[cfg(windows)]
 fn tray_update(
     app: &AppHandle,
     make: impl FnOnce(&fluxgate_core::core::CoreSettings) -> SettingsPatch + Send + 'static,
@@ -310,6 +353,7 @@ fn tray_update(
 ///
 /// 调用方都在主线程（托盘事件、single-instance 回调、setup）；
 /// Windows 上从非主线程同步建窗会死锁，新增调用点时注意这一点。
+#[cfg(windows)]
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.unminimize();
@@ -333,5 +377,22 @@ fn show_main_window(app: &AppHandle) {
             let _ = window.set_focus();
         }
         Err(e) => tracing::error!(error = %e, "创建主窗口失败"),
+    }
+}
+
+/// Android 上的窗口就是界面本身，没有托盘、最小化和置顶。
+/// 直接按 URL 建窗（fg-mobile-spike V1 验证的就是这条路径）：tauri.conf.json 里的尺寸、最小尺寸、居中都只对桌面有意义。
+#[cfg(target_os = "android")]
+fn show_main_window(app: &AppHandle) {
+    if app.get_webview_window(MAIN_WINDOW).is_some() {
+        return;
+    }
+    let builder = WebviewWindowBuilder::new(
+        app,
+        MAIN_WINDOW,
+        tauri::WebviewUrl::App("index.html".into()),
+    );
+    if let Err(e) = builder.build() {
+        tracing::error!(error = %e, "创建主窗口失败");
     }
 }

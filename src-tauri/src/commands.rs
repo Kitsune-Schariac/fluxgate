@@ -28,6 +28,7 @@ pub struct AppInfo {
     pub schema_version: u32,
 }
 
+#[cfg(windows)]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkInterfacesView {
@@ -37,6 +38,7 @@ pub struct NetworkInterfacesView {
 }
 
 /// 枚举本机可用的网络适配器（供设置页「出站网卡」选择），排除 Loopback 与本机 TUN 网卡。
+#[cfg(windows)]
 #[tauri::command]
 pub async fn list_network_interfaces() -> AppResult<NetworkInterfacesView> {
     let interfaces = tauri::async_runtime::spawn_blocking(|| {
@@ -50,6 +52,14 @@ pub async fn list_network_interfaces() -> AppResult<NetworkInterfacesView> {
         interfaces,
         detected,
     })
+}
+
+/// Android 没有「出站网卡」这个概念（出站走系统默认路由，编译器也不写 `interface-name`），
+/// 但设置页会无条件读一次。返回空列表比让整个页面报错好，R1 不做前端平台化。
+#[cfg(not(windows))]
+#[tauri::command]
+pub async fn list_network_interfaces() -> AppResult<serde_json::Value> {
+    Ok(serde_json::json!({ "interfaces": [], "detected": null }))
 }
 
 #[tauri::command]
