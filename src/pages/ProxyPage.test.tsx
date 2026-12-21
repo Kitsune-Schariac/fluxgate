@@ -26,9 +26,15 @@ import { useMainExit } from '../hooks/useMainExit';
 import { ProxyPage } from './ProxyPage';
 
 // 延迟和当前选择由 App 顶层传入；测试里用真实的 hook 接上被 mock 的 ipc
-function Harness({ focus = null }: { focus?: Issue['location'] | null }) {
+function Harness({
+  focus = null,
+  exitRouting = null,
+}: {
+  focus?: Issue['location'] | null;
+  exitRouting?: Routing | null;
+}) {
   const delays = useDelays(true);
-  const main = useMainExit({ routing: null, mode: 'rule', coreRunning: true, appliedAt: 1 });
+  const main = useMainExit({ routing: exitRouting, mode: 'rule', coreRunning: true, appliedAt: 1 });
   return <ProxyPage focus={focus} mode="rule" delays={delays} main={main} />;
 }
 
@@ -501,6 +507,40 @@ describe('ProxyPage', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('数据库损坏');
   });
 
+  describe('group tabs', () => {
+    it('selects the first group by default and keeps the tab strip inside the page', async () => {
+      render(<Harness />);
+
+      // 没有左侧组列表，也不用先选组：直接停在第一个组上
+      expect(await screen.findByRole('heading', { name: '节点选择' })).toBeTruthy();
+      expect(await screen.findByRole('radiogroup', { name: '节点选择 的成员' })).toBeTruthy();
+      expect(screen.queryByText('从左侧选择一个代理组。')).toBeNull();
+      // jsdom 里 scrollWidth 为 0：不能滚的方向不渲染箭头
+      expect(screen.queryByRole('button', { name: '向左滚动代理组' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '向右滚动代理组' })).toBeNull();
+    });
+
+    it('defaults to the group the home exit points at', async () => {
+      const exitRouting: Routing = { ...routing, baseRules: ['MATCH,落地'] };
+      vi.mocked(getRouting).mockResolvedValue(exitRouting);
+      render(<Harness exitRouting={exitRouting} />);
+
+      expect(await screen.findByRole('list', { name: '落地 的成员' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: '落地' })).toBeTruthy();
+      expect(screen.getByText('首页出口')).toBeTruthy();
+    });
+
+    it('switches a group by clicking a card', async () => {
+      const user = userEvent.setup();
+      render(<Harness />);
+
+      const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
+      await user.click(within(choices).getByRole('radio', { name: /新加坡 01/ }));
+
+      expect(vi.mocked(selectGroupMember)).toHaveBeenCalledWith('节点选择', '新加坡 01');
+    });
+  });
+
   describe('members', () => {
     it('shows latency, filters by region name and sorts by latency', async () => {
       const user = userEvent.setup();
@@ -543,7 +583,7 @@ describe('ProxyPage', () => {
       expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
     });
 
-    it('marks chain members in the list and opens the chain panel', async () => {
+    it('marks chain members on the cards and has no chain entry on the proxy page', async () => {
       const user = userEvent.setup();
       vi.mocked(getRouting).mockResolvedValue(withChains);
       render(<Harness />);
@@ -553,10 +593,9 @@ describe('ProxyPage', () => {
       expect(within(all).getByText('经 日本 东京 01')).toBeTruthy();
       expect(within(all).getByText('已拦截')).toBeTruthy();
 
-      await user.click(screen.getByRole('button', { name: /链式代理/ }));
-      const panel = screen.getByRole('region', { name: '链式代理' });
-      expect(within(panel).getByText('2 条')).toBeTruthy();
-      expect(within(panel).getByText('新加坡 01')).toBeTruthy();
+      // 链式代理已经独立成页：代理页里不再有伪组入口和面板
+      expect(screen.queryByRole('button', { name: /链式代理/ })).toBeNull();
+      expect(screen.queryByRole('region', { name: '链式代理' })).toBeNull();
     });
 
     it('pins a select group as the main exit', async () => {

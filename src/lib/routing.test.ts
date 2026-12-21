@@ -110,6 +110,7 @@ describe('shared helpers', () => {
 
   it('routes issues to pages', () => {
     expect(pageOfIssue('group')).toBe('proxy');
+    expect(pageOfIssue('chain')).toBe('chain');
     expect(pageOfIssue('rule')).toBe('rules');
     expect(pageOfIssue('settings')).toBe('rules');
     expect(pageOfIssue('override')).toBe('settings');

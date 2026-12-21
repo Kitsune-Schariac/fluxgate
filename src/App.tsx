@@ -30,6 +30,7 @@ import { pageOfIssue, type RulePrefill } from './lib/routing';
 import { ICON_BUTTON } from './lib/styles';
 import { NAV_ITEMS, NAV_ITEMS_ANDROID, type NavItem, type PageId } from './navigation';
 import { AndroidDebugPage } from './pages/AndroidDebugPage';
+import { ChainPage } from './pages/ChainPage';
 import { ConnectionsPage } from './pages/ConnectionsPage';
 import { HomePage } from './pages/HomePage';
 import { LogsPage } from './pages/LogsPage';
@@ -293,6 +294,8 @@ function renderPage(item: NavItem, shared: Shared) {
           main={shared.main}
         />
       );
+    case 'chain':
+      return <ChainPage focus={shared.focus} delays={shared.delays} main={shared.main} />;
     case 'rules':
       return <RulesPage focus={shared.focus} prefill={shared.rulePrefill} />;
     case 'conn':

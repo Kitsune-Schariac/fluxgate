@@ -126,10 +126,8 @@ describe('App shell', () => {
     const user = userEvent.setup();
     render(<App />);
     const nav = screen.getByRole('navigation', { name: '主导航' });
-    expect(within(nav).getByText('配置')).toBeDefined();
-    expect(within(nav).getByText('观察')).toBeDefined();
 
-    for (const label of ['代理', '连接', '规则', '订阅', '统计', '日志', '设置']) {
+    for (const label of ['代理', '链式代理', '连接', '规则', '订阅', '统计', '日志', '设置']) {
       const button = within(nav).getByRole('button', { name: label });
       await user.click(button);
       expect(screen.getByRole('heading', { level: 1, name: label })).toBeDefined();
@@ -151,7 +149,7 @@ describe('App shell', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.keyboard('{Control>}3{/Control}');
+    await user.keyboard('{Control>}4{/Control}');
     expect(screen.getByRole('heading', { level: 1, name: '连接' })).toBeDefined();
 
     await user.click(screen.getByRole('searchbox', { name: '搜索连接' }));

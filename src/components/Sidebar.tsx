@@ -1,4 +1,6 @@
-import { NAV_SECTION_LABEL, type NavItem, type NavSection, type PageId } from '../navigation';
+import { Fragment } from 'react';
+
+import type { NavItem, NavSection, PageId } from '../navigation';
 
 interface SidebarProps {
   items: readonly NavItem[];
@@ -20,41 +22,43 @@ export function Sidebar({ items, current, onSelect }: SidebarProps) {
           onSelect(id);
         }}
         className={[
-          'flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm',
+          'flex w-full flex-col items-center gap-1 rounded-lg py-1 text-xs',
           'outline-none focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
-          active ? 'bg-accent-soft font-semibold text-fg' : 'text-fg hover:bg-surface-2',
+          active
+            ? 'bg-accent-soft font-semibold text-fg'
+            : 'text-fg-muted hover:bg-surface-2 hover:text-fg',
         ].join(' ')}
       >
         <Icon
           aria-hidden
-          size={16}
+          size={20}
           strokeWidth={active ? 2.2 : 1.8}
-          className={active ? 'text-accent-text' : 'text-fg-muted'}
+          className={active ? 'text-accent-text' : ''}
         />
-        {label}
+        <span className="w-full truncate text-center">{label}</span>
       </button>
     );
   };
 
   return (
-    <aside className="flex w-48 shrink-0 flex-col border-r border-line bg-sidebar px-2.5 py-3">
-      <div className="flex items-center gap-2 px-2.5 pt-0.5 pb-4">
+    // 极窄窗口（最小 840×560）下九项要全放下：内容超了就地滚动，别把「设置」裁掉
+    <aside className="flex w-18 shrink-0 flex-col border-r border-line bg-sidebar px-2 py-3">
+      <div className="flex justify-center pt-0.5 pb-2">
         <BrandMark />
-        <span className="text-base font-semibold tracking-tight">FluxGate</span>
       </div>
-      <nav aria-label="主导航" className="flex min-h-0 flex-1 flex-col">
-        {SECTIONS.map((section) => {
-          const title = NAV_SECTION_LABEL[section];
-          return (
-            <div key={section} className="flex flex-col gap-0.5">
-              {title !== null && (
-                <p className="px-2.5 pt-4 pb-1 text-xs font-semibold text-fg-muted">{title}</p>
-              )}
+      <nav aria-label="主导航" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {SECTIONS.map((section, index) => (
+          <Fragment key={section}>
+            {index > 0 && (
+              <div aria-hidden className="my-1 h-px w-8 shrink-0 self-center bg-line" />
+            )}
+            <div className="flex flex-col gap-0.5">
               {items.filter((item) => item.section === section).map(renderItem)}
             </div>
-          );
-        })}
-        <div className="mt-auto flex flex-col gap-0.5 pt-4">
+          </Fragment>
+        ))}
+        <div className="mt-auto flex flex-col gap-0.5 pt-3">
+          <div aria-hidden className="mb-1 h-px w-8 shrink-0 self-center bg-line" />
           {items.filter((item) => item.section === 'bottom').map(renderItem)}
         </div>
       </nav>
@@ -65,7 +69,7 @@ export function Sidebar({ items, current, onSelect }: SidebarProps) {
 /** 与 src-tauri/icons/source.svg 同一图形的简化版：门框 + 穿过的流线。用前景色，跟随主题明暗 */
 function BrandMark() {
   return (
-    <svg aria-hidden viewBox="0 0 1024 1024" className="size-[22px]">
+    <svg aria-hidden viewBox="0 0 1024 1024" className="size-6">
       <rect width="1024" height="1024" rx="230" className="fill-fg" />
       <path
         d="M232 300h560v96H232zM296 396h96v380h-96zM632 396h96v380h-96z"
