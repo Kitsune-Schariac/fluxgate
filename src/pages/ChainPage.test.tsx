@@ -250,6 +250,36 @@ describe('ChainPage', () => {
     expect(other?.getAttribute('aria-current')).toBeNull();
   });
 
+  it('scrolls to the landing again when the same issue is located twice', async () => {
+    // jsdom 没有 scrollIntoView，补一个桩来数调用次数
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      value: scrollIntoView,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      vi.mocked(getRouting).mockResolvedValue({ ...routing, chains: [active, sharedFront] });
+      const delays = delaysOf();
+      const main = mainOf({});
+      const view = render(
+        <ChainPage focus={{ kind: 'chain', id: 3 }} delays={delays} main={main} />,
+      );
+      await screen.findByText('美国 洛杉矶 03');
+      await vi.waitFor(() => {
+        expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      });
+
+      // 同一个落地再点一次「定位」：App 每次给新的 location 对象，页面要重新滚一次
+      view.rerender(<ChainPage focus={{ kind: 'chain', id: 3 }} delays={delays} main={main} />);
+      await vi.waitFor(() => {
+        expect(scrollIntoView).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
+  });
+
   it('tests every active landing and node hop', async () => {
     const user = userEvent.setup();
     const { delays } = renderPage([multiHop, secondHop, blocked]);

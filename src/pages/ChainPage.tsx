@@ -47,6 +47,13 @@ const FLOW_STATUS: Record<FlowState, { text: string; className: string }> = {
   missing: { text: '不下发', className: 'text-warn' },
 };
 
+/** 箭头与连线同色：指向落地的那一小段线末端的箭头 */
+const FLOW_ARROW: Record<FlowState, string> = {
+  ok: 'text-accent-text',
+  blocked: 'text-danger',
+  missing: 'text-warn',
+};
+
 function landingState(chain: ChainView): FlowState {
   if (chain.nodeMissing) return 'missing';
   return chain.blocked !== null ? 'blocked' : 'ok';
@@ -65,13 +72,14 @@ export function ChainPage({ focus, delays, main }: ChainPageProps) {
   const highlighted = focus?.kind === 'chain' ? focus.id : null;
   const ready = state.status === 'ready';
 
-  // 定位到某个落地：数据到位后再滚（首次渲染还在读取中，卡片不存在）
+  // 定位到某个落地：数据到位后再滚（首次渲染还在读取中，卡片不存在）。依赖 focus 对象本身：
+  // 同一个落地被再次定位时 App 会给一个新对象，数字依赖不会重跑，页面就停在旧位置
   useEffect(() => {
-    if (highlighted === null || !ready) return;
-    const el = document.querySelector(`[data-landing="${String(highlighted)}"]`);
+    if (focus?.kind !== 'chain' || !ready) return;
+    const el = document.querySelector(`[data-landing="${String(focus.id)}"]`);
     // jsdom 没有 scrollIntoView：测试环境跳过，真实窗口里把落地点带进视区
     if (el !== null && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
-  }, [highlighted, ready]);
+  }, [focus, ready]);
 
   if (state.status === 'loading') return <p className="text-sm text-fg-muted">正在读取…</p>;
   if (state.status === 'error') {
@@ -128,7 +136,7 @@ export function ChainPage({ focus, delays, main }: ChainPageProps) {
     return (
       <div
         key={hop.name}
-        className="flex h-14 w-44 min-w-0 shrink flex-col justify-center rounded-lg bg-surface px-3 shadow-sm"
+        className="flex h-14 w-44 min-w-28 shrink flex-col justify-center rounded-lg bg-surface px-3 shadow-sm"
       >
         <div className="flex min-w-0 items-center gap-1.5">
           {hop.kind === 'node' && <RegionBadge region={node?.region ?? null} />}
@@ -161,13 +169,12 @@ export function ChainPage({ focus, delays, main }: ChainPageProps) {
           : '自己设置'
         : '订阅自带';
     const line = ['w-0 border-l', FLOW_LINE[landing]].join(' ');
-    const lineX = ['absolute left-0 h-0 w-6 border-t', FLOW_LINE[landing]].join(' ');
     return (
       <li
         key={String(chain.nodeId)}
         data-landing={String(chain.nodeId)}
         aria-current={highlighted === chain.nodeId ? 'true' : undefined}
-        className="relative pl-6"
+        className="relative pl-8"
       >
         {/* 分叉：上半段接上一行、下半段接下一行，中间在卡片中心（h-14 的一半）交点；
             只有一条时两段都不画，横线直接连到卡片 */}
@@ -176,7 +183,13 @@ export function ChainPage({ focus, delays, main }: ChainPageProps) {
           // 伸进 8px 的行间距：落地列用 gap-2 隔开，不跨过去竖线就断了
           <span aria-hidden className={['absolute top-7 -bottom-2 left-0 h-auto', line].join(' ')} />
         )}
-        <span aria-hidden className={['top-7', lineX].join(' ')} />
+        {/* 分叉横线：从竖线伸到卡片，末端带一个箭头指进卡片；落地列左侧留 32px 给它 */}
+        <span aria-hidden className={['absolute top-7 left-0 w-4 border-t', FLOW_LINE[landing]].join(' ')} />
+        <ChevronRight
+          aria-hidden
+          size={14}
+          className={['absolute top-7 left-4 -translate-y-1/2', FLOW_ARROW[landing]].join(' ')}
+        />
 
         <div
           className={[
@@ -312,10 +325,11 @@ export function ChainPage({ focus, delays, main }: ChainPageProps) {
       ) : (
         <ul aria-label="链式代理列表" className="flex flex-col gap-4">
           {flows.map((flow) => (
-            <li key={flow.key} className="flex min-w-0 items-start gap-1">
-              {/* 本机和中转在一条横线上，高度与落地卡片一致，连线正好落在卡片中心 */}
-              <div className="flex h-14 shrink-0 items-center">
-                <span className="rounded-md bg-surface-2 px-2 text-xs leading-6 font-medium text-fg-muted">
+            <li key={flow.key} className="flex min-w-0 items-start">
+              {/* 本机和中转在一条横线上，高度与落地卡片一致，连线正好落在卡片中心。
+                  中转段可以收缩：多跳时先压缩中转宽度，落地列有下限，名字和延迟才不会被挤扁 */}
+              <div className="flex h-14 min-w-0 shrink items-center">
+                <span className="shrink-0 rounded-md bg-surface-2 px-2 text-xs leading-6 font-medium whitespace-nowrap text-fg-muted">
                   本机
                 </span>
                 {flow.hops.map((hop) => (
@@ -324,9 +338,14 @@ export function ChainPage({ focus, delays, main }: ChainPageProps) {
                     {renderHop(hop)}
                   </Fragment>
                 ))}
-                <Connector state={flow.state} />
+                {/* 中转之后只画线，不画箭头：箭头统一画在分叉横线末端，指进各自的落地。
+                    不留 gap，这条线要和落地列 left-0 的分叉竖线接上 */}
+                <span
+                  aria-hidden
+                  className={['h-0 w-3 shrink-0 border-t', FLOW_LINE[flow.state]].join(' ')}
+                />
               </div>
-              <ul className="flex min-w-0 flex-1 flex-col gap-2">
+              <ul className="flex min-w-68 flex-1 flex-col gap-2">
                 {flow.landings.map((chain, index) =>
                   renderLanding(chain, index, flow.landings.length),
                 )}
