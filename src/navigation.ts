@@ -4,6 +4,7 @@ import {
   Bug,
   ChartColumn,
   House,
+  Link2,
   ListFilter,
   Route,
   Rss,
@@ -15,6 +16,7 @@ import {
 export type PageId =
   | 'home'
   | 'proxy'
+  | 'chain'
   | 'conn'
   | 'rules'
   | 'subs'
@@ -38,17 +40,17 @@ export interface NavItem {
   hint?: string;
 }
 
-export const NAV_SECTION_LABEL: Record<NavSection, string | null> = {
-  use: null,
-  config: '配置',
-  observe: '观察',
-  bottom: null,
-};
-
-// 顺序即侧边栏顺序，也是 Ctrl+1…8 的顺序
+// 顺序即侧边栏顺序，也是 Ctrl+1…9 的顺序
 export const NAV_ITEMS: readonly NavItem[] = [
   { id: 'home', label: '首页', icon: House, section: 'use' },
   { id: 'proxy', label: '代理', icon: Route, section: 'use', hint: '选组，挑节点，看延迟' },
+  {
+    id: 'chain',
+    label: '链式代理',
+    icon: Link2,
+    section: 'use',
+    hint: '中转在前，落地在后',
+  },
   { id: 'conn', label: '连接', icon: Activity, section: 'use' },
   { id: 'rules', label: '规则', icon: ListFilter, section: 'config', hint: '覆盖规则排在机场规则之前' },
   { id: 'subs', label: '订阅', icon: Rss, section: 'config' },
@@ -57,14 +59,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: 'settings', label: '设置', icon: SlidersHorizontal, section: 'bottom' },
 ];
 
-/** Android 上多一个调试页和分应用代理：
- * 桌面导航一行不改，只按 platform 换整个数组。 */
+/** Android 上多一个调试页和分应用代理，但没有单独的链式代理页：
+ * 手机的链式入口在代理页里（面板），按 platform 换整个数组即可。 */
 export const NAV_ITEMS_ANDROID: readonly NavItem[] = [
-  ...NAV_ITEMS,
+  ...NAV_ITEMS.filter((item) => item.id !== 'chain'),
   { id: 'android-debug', label: 'Android 调试', icon: Bug, section: 'bottom' },
   { id: 'per-app', label: '分应用代理', icon: AppWindow, section: 'bottom' },
 ];
 
 export function isPageId(value: string): value is PageId {
-  return NAV_ITEMS_ANDROID.some((item) => item.id === value);
+  // 两份数组都认：桌面上次停在链式页，重开要能恢复
+  return NAV_ITEMS.some((item) => item.id === value) || NAV_ITEMS_ANDROID.some((item) => item.id === value);
 }

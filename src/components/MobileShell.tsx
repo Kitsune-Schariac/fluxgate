@@ -86,9 +86,16 @@ function isTabPage(page: PageId): boolean {
 }
 
 function routeOf(page: PageId): Route {
-  return isTabPage(page)
-    ? { tab: page as MobileTab, pages: [] }
-    : { tab: 'more', pages: [page] };
+  // 手机的链式入口在代理页里：上次停在链式页（桌面遗留或链式问题定位过）就回到代理页
+  const target = mobilePageOf(page);
+  return isTabPage(target)
+    ? { tab: target as MobileTab, pages: [] }
+    : { tab: 'more', pages: [target] };
+}
+
+/** 手机没有独立的链式代理页：桌面才会单开一页（navigation.ts 的 NAV_ITEMS_ANDROID 去掉了它） */
+function mobilePageOf(page: PageId): PageId {
+  return page === 'chain' ? 'proxy' : page;
 }
 
 function navItemOf(page: PageId): NavItem | undefined {
@@ -198,7 +205,8 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
   };
 
   const locate = (location: Issue['location']) => {
-    const target = pageOfIssue(location.kind);
+    // 链式问题在手机上落到代理页的链式面板（桌面跳到单独的链式代理页）
+    const target = mobilePageOf(pageOfIssue(location.kind));
     if (isTabPage(target)) {
       guard.register(null);
       reset();

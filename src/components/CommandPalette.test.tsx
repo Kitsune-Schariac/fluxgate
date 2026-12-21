@@ -64,7 +64,7 @@ describe('CommandPalette', () => {
 
     const box = screen.getByRole('combobox', { name: '搜索页面、代理组和节点' });
     expect(document.activeElement).toBe(box);
-    expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(8);
+    expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(9);
 
     await user.keyboard('{ArrowDown}{Enter}');
     expect(onClose).toHaveBeenCalled();

@@ -128,8 +128,9 @@ export function parseBaseRule(line: string): BaseRule {
 export function pageOfIssue(kind: IssueKind): PageId {
   switch (kind) {
     case 'group':
-    case 'chain':
       return 'proxy';
+    case 'chain':
+      return 'chain';
     case 'rule':
     case 'settings':
       return 'rules';
