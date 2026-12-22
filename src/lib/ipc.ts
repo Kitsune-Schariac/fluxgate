@@ -995,3 +995,69 @@ export interface PendingImport {
 export function takePendingImport(): Promise<PendingImport> {
   return invoke<PendingImport>('take_pending_import');
 }
+
+// ---- 应用更新（crates/fluxgate-core/src/update.rs） ----
+
+export interface Release {
+  version: string;
+  publishedAt: string;
+  /** 纯文本，按行显示 */
+  notes: string;
+  asset: { url: string; size: number; sha256: string };
+}
+
+export type UpdateState =
+  /** 本次启动后还没查过 */
+  | { phase: 'idle' }
+  | { phase: 'checking' }
+  | { phase: 'upToDate' }
+  | { phase: 'available'; release: Release }
+  | { phase: 'downloading'; release: Release; received: number }
+  /** 安装包已校验，等用户安装 */
+  | { phase: 'ready'; release: Release }
+  | { phase: 'installing'; release: Release }
+  /** release 为 null 是检查失败，否则是下载失败 */
+  | { phase: 'failed'; message: string; release: Release | null };
+
+export interface UpdateStatus {
+  currentVersion: string;
+  autoCheck: boolean;
+  lastCheckedAt: number | null;
+  state: UpdateState;
+}
+
+export function getUpdateStatus(): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>('get_update_status');
+}
+
+export function onUpdateStatus(handler: (status: UpdateStatus) => void): Promise<UnlistenFn> {
+  return listen<UpdateStatus>('update-status', (event) => {
+    handler(event.payload);
+  });
+}
+
+export function checkUpdate(): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>('check_update');
+}
+
+export function setUpdateAutoCheck(enabled: boolean): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>('set_update_auto_check', { enabled });
+}
+
+/** 下载完成、失败或取消后才返回，结果看返回的状态 */
+export function downloadUpdate(): Promise<UpdateStatus> {
+  return invoke<UpdateStatus>('download_update');
+}
+
+export function cancelUpdateDownload(): Promise<void> {
+  return invoke('cancel_update_download');
+}
+
+/** 桌面启动安装程序后应用会退出；手机打开系统安装器。用户取消时正常返回 */
+export function installUpdate(): Promise<void> {
+  return invoke('install_update');
+}
+
+export function openReleasePage(): Promise<void> {
+  return invoke('open_release_page');
+}

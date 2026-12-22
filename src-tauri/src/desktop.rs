@@ -5,22 +5,65 @@
 mod svc_client;
 mod sysproxy;
 
+use std::fs::OpenOptions;
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use svc_proto::{CoreState, PROTOCOL_VERSION, Request, Response, ServiceMode};
 
-use crate::win32::ProxySnapshot;
+use windows_sys::Win32::Foundation::ERROR_CANCELLED;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+use crate::win32::{self, ProxySnapshot};
 use fluxgate_core::core::Backend;
 use fluxgate_core::core::api::Endpoint;
 use fluxgate_core::db;
 use fluxgate_core::error::{AppError, AppResult};
+use fluxgate_core::update::manifest::{self, Asset};
 use fluxgate_core::{Core, Platform, SysProxyOp};
 
 const QUICK: Duration = Duration::from_secs(5);
 /// apply_config 会触发内核热重载（加载 geo 规则约 100ms），留足余量
 const SLOW: Duration = Duration::from_secs(20);
+
+/// 被动界面 + 装完重新打开 + 更新模式（Tauri 的 NSIS 模板认这三个参数）。
+const INSTALLER_ARGS: &str = "/P /R /UPDATE";
+
+/// 启动更新安装程序。返回 false 表示用户在管理员确认框里点了「否」。阻塞调用。
+///
+/// 下载目录当前用户可写，而安装程序会以管理员权限运行：先以「不许别人写入和删除」的方式打开，
+/// 对着这个句柄重新校验，并且一直不关，别的程序就没有机会在校验之后、提权之前把它换掉。
+pub fn launch_installer(path: &Path, asset: &Asset) -> AppResult<bool> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)?;
+    if !manifest::matches(asset, &file)? {
+        drop(file);
+        // 留着它下次还是装不上，删掉才能重新下载
+        let _ = std::fs::remove_file(path);
+        return Err(AppError::Update(
+            "安装包被改动过，已丢弃，请重新下载".into(),
+        ));
+    }
+    match win32::shell_open(&path.to_string_lossy(), INSTALLER_ARGS) {
+        Ok(()) => {
+            // 句柄留到进程退出，由系统回收
+            std::mem::forget(file);
+            Ok(true)
+        }
+        Err(e) if is_cancelled(&e) => Ok(false),
+        Err(e) => Err(AppError::Update(format!("无法启动安装程序：{e}"))),
+    }
+}
+
+fn is_cancelled(e: &io::Error) -> bool {
+    e.raw_os_error() == i32::try_from(ERROR_CANCELLED).ok()
+}
 
 #[derive(Clone)]
 struct Conn {
@@ -212,5 +255,26 @@ impl Platform for DesktopPlatform {
 
     fn detect_outbound_interface(&self, tun_device: &str) -> Option<String> {
         crate::win32::detect_outbound_interface(tun_device)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swapped_installer_is_refused_and_removed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("setup.exe");
+        std::fs::write(&path, b"swapped").expect("write");
+        // 清单里登记的是另一份内容；真启动了也只是个打不开的假文件
+        let asset = Asset {
+            url: String::new(),
+            size: 7,
+            sha256: "0".repeat(64),
+        };
+        let err = launch_installer(&path, &asset).expect_err("swapped");
+        assert!(err.to_string().contains("被改动过"), "{err}");
+        assert!(!path.exists());
     }
 }

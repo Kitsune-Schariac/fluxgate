@@ -18,6 +18,7 @@ use fluxgate_core::stats::{Dimension, Granularity, StatsManager, TrafficPoint, T
 use fluxgate_core::subscription::{
     LocalInput, NodeView, RemoteInput, SubscriptionManager, SubscriptionPatch, SubscriptionView,
 };
+use fluxgate_core::update::{UpdateManager, UpdateStatus};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -435,4 +436,66 @@ pub fn config_backup_dir(core: State<'_, Arc<Core>>) -> String {
     fluxgate_core::transfer::backup_dir(&core)
         .display()
         .to_string()
+}
+
+// ---- 应用更新（crates/fluxgate-core/src/update.rs）。安装和打开下载页分平台，Android 的在 android/commands.rs ----
+
+#[tauri::command]
+pub fn get_update_status(updates: State<'_, Arc<UpdateManager>>) -> AppResult<UpdateStatus> {
+    updates.status()
+}
+
+#[tauri::command]
+pub async fn check_update(updates: State<'_, Arc<UpdateManager>>) -> AppResult<UpdateStatus> {
+    updates.check().await
+}
+
+#[tauri::command]
+pub fn set_update_auto_check(
+    updates: State<'_, Arc<UpdateManager>>,
+    enabled: bool,
+) -> AppResult<UpdateStatus> {
+    updates.set_auto_check(enabled)
+}
+
+#[tauri::command]
+pub async fn download_update(updates: State<'_, Arc<UpdateManager>>) -> AppResult<UpdateStatus> {
+    updates.download().await
+}
+
+#[tauri::command]
+pub fn cancel_update_download(updates: State<'_, Arc<UpdateManager>>) {
+    updates.cancel_download();
+}
+
+/// 启动安装程序并退出应用，装完由安装程序重新打开。用户在管理员确认框点「否」时什么都不变。
+///
+/// 先等用户确认、再退出：退出时会恢复系统代理，顺序反过来的话，点了「否」系统代理也已经关掉了。
+#[cfg(windows)]
+#[tauri::command]
+pub async fn install_update(
+    app: tauri::AppHandle,
+    updates: State<'_, Arc<UpdateManager>>,
+) -> AppResult<()> {
+    let (path, asset) = updates.begin_install()?;
+    let launched = tauri::async_runtime::spawn_blocking(move || {
+        crate::desktop::launch_installer(&path, &asset)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("启动安装程序的任务异常：{e}")))
+    .flatten();
+    if let Ok(true) = launched {
+        tracing::info!("更新安装程序已启动，应用退出");
+        app.exit(0);
+        return Ok(());
+    }
+    updates.end_install();
+    launched.map(|_| ())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn open_release_page() -> AppResult<()> {
+    crate::win32::shell_open(fluxgate_core::update::RELEASE_PAGE, "")
+        .map_err(|e| AppError::Update(format!("无法打开浏览器：{e}")))
 }

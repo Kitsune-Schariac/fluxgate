@@ -6,6 +6,7 @@ import { ToastProvider } from '../components/Toast';
 import { useCoreStatus } from '../hooks/useCoreStatus';
 import { useRouting } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
+import { useUpdate } from '../hooks/useUpdate';
 import {
   configBackupDir,
   exportConfig,
@@ -113,10 +114,11 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 // 导入导出的成功 / 失败提示走 toast，所以一起挂上 Provider
 function Harness() {
   const core = useCoreStatus();
+  const update = useUpdate();
   const routing = useRouting();
   return (
     <ToastProvider>
-      <SettingsPage theme={theme} core={core} routing={routing} focus={null} />
+      <SettingsPage theme={theme} core={core} update={update} routing={routing} focus={null} />
     </ToastProvider>
   );
 }

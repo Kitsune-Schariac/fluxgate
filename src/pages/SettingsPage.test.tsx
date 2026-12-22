@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/Toast';
 import { useCoreStatus } from '../hooks/useCoreStatus';
 import type { ThemeController } from '../hooks/useTheme';
+import { useUpdate } from '../hooks/useUpdate';
 import {
   getCoreStatus,
   getRouting,
@@ -99,9 +100,10 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 // 导入导出的成功 / 失败提示走 toast，所以一起挂上 Provider
 function Harness() {
   const core = useCoreStatus();
+  const update = useUpdate();
   return (
     <ToastProvider>
-      <SettingsPage theme={theme} core={core} focus={null} />
+      <SettingsPage theme={theme} core={core} update={update} focus={null} />
     </ToastProvider>
   );
 }

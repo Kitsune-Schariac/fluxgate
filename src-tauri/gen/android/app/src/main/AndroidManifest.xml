@@ -14,6 +14,9 @@
          时 getInstalledApplications 只返回自己。系统不认这个权限时插件命令会回报 not_required -->
     <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
 
+    <!-- 应用内更新：调系统安装器装自己的新版本 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 

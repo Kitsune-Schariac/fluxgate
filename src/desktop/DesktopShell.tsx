@@ -8,9 +8,11 @@ import type { MainExitController } from '../hooks/useMainExit';
 import type { RealtimeTraffic } from '../hooks/useRealtimeTraffic';
 import type { RoutingController } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
+import type { UpdateController } from '../hooks/useUpdate';
 import { useToast } from '../hooks/useToast';
 import type { CompileStatus, Issue } from '../lib/ipc';
 import type { RulePrefill } from '../lib/routing';
+import { pendingRelease } from '../lib/update';
 import { NAV_ITEMS, type NavItem, type NavSection, type PageId } from '../navigation';
 import { Bus } from './Bus';
 import { ChainPage } from './ChainPage';
@@ -31,6 +33,7 @@ export interface DesktopShellProps {
   onGo: (page: PageId) => void;
   theme: ThemeController;
   core: CoreStatusController;
+  update: UpdateController;
   traffic: RealtimeTraffic;
   compile: CompileStatus | null;
   routing: RoutingController;
@@ -58,6 +61,7 @@ export function DesktopShell(props: DesktopShellProps) {
   const mode = core.status?.settings.mode ?? 'rule';
   const running = core.status?.core.state === 'running';
   const view = describeExit({ main, routing: ready?.routing ?? null, nodes, mode, running });
+  const hasUpdate = pendingRelease(props.update.status) !== null;
   const dark = theme.resolved === 'dark';
   const counts: Partial<Record<PageId, number>> =
     ready === null
@@ -113,6 +117,11 @@ export function DesktopShell(props: DesktopShellProps) {
       {counts[id] !== undefined && counts[id] > 0 && (
         <span aria-hidden className="ml-auto text-xs font-normal text-fg-muted">
           {counts[id]}
+        </span>
+      )}
+      {id === 'settings' && hasUpdate && (
+        <span className="dot ml-auto text-accent-text">
+          <span className="sr-only">有新版本</span>
         </span>
       )}
     </button>
@@ -218,7 +227,15 @@ function Page(props: DesktopShellProps & { view: ReturnType<typeof describeExit>
     case 'logs':
       return <LogsPage />;
     case 'settings':
-      return <SettingsPage theme={props.theme} core={core} routing={routing} focus={focus} />;
+      return (
+        <SettingsPage
+          theme={props.theme}
+          core={core}
+          update={props.update}
+          routing={routing}
+          focus={focus}
+        />
+      );
     // Android 才有的页到不了这里；存过这种页名的退回首页
     default:
       return (

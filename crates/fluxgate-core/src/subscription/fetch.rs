@@ -1,6 +1,5 @@
 //! 拉取订阅（本任务 design.md §4）。
 //!
-//! 直连必须 `.no_proxy()`：reqwest 默认读 `HTTP(S)_PROXY`，开发机上它指向 FlClash，会让「直连」悄悄走了别的代理。
 //! 错误消息一律用 `without_url()` 去掉 URL：订阅 URL 的路径和参数里通常就是 token，不能进日志和界面。
 
 use std::time::Duration;
@@ -10,9 +9,10 @@ use base64::engine::general_purpose::STANDARD;
 use percent_encoding::percent_decode_str;
 use reqwest::header::HeaderMap;
 
+use crate::http::{self, request_error};
+
 /// 与服务端配置上限一致：再大的订阅合并后也下发不了。
 pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `subscription-userinfo` 头。字段缺失就是 None。
@@ -32,21 +32,6 @@ pub struct Fetched {
     pub suggested_name: String,
 }
 
-/// Android 的 TLS：ring + 编进程序的 Mozilla 根证书（fg-mobile-spike V7 方案②）。
-/// 不认系统和用户安装的 CA，用私有 CA 签发证书的自建订阅在 Android 上会被拒绝。
-#[cfg(target_os = "android")]
-fn android_tls_config() -> Result<rustls::ClientConfig, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("无法初始化 TLS：{e}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(config)
-}
-
 /// 校验订阅 URL，返回主机名（用于日志和默认名称）。
 pub fn validate_url(url: &str) -> Result<String, String> {
     let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "订阅链接格式不正确".to_owned())?;
@@ -59,33 +44,15 @@ pub fn validate_url(url: &str) -> Result<String, String> {
         .ok_or_else(|| "订阅链接缺少主机名".to_owned())
 }
 
-/// `proxy` 为 Some 时经 FluxGate 自己的 mixed-port 拉取；第二个元素是 mixed-port 的鉴权凭据，
-/// Android 上必须带（本机其他应用也能连这个端口，V11）。
+/// `proxy` 为 Some 时经 FluxGate 自己的 mixed-port 拉取。
 pub async fn fetch(
     url: &str,
     user_agent: &str,
-    proxy: Option<(u16, Option<(String, String)>)>,
+    proxy: Option<http::MixedPort>,
 ) -> Result<Fetched, String> {
     let host = validate_url(url)?;
-    let builder = reqwest::Client::builder()
-        .user_agent(user_agent)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(TOTAL_TIMEOUT);
-    // Android 上的 reqwest 既没有加密实现也没有根证书（rustls-no-provider），https 要靠这份配好的 rustls
-    #[cfg(target_os = "android")]
-    let builder = builder.tls_backend_preconfigured(android_tls_config()?);
-    let builder = match proxy {
-        Some((port, auth)) => {
-            let mut proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
-                .map_err(|e| format!("代理设置无效：{e}"))?;
-            if let Some((user, pass)) = auth {
-                proxy = proxy.basic_auth(&user, &pass);
-            }
-            builder.proxy(proxy)
-        }
-        None => builder.no_proxy(),
-    };
-    let client = builder
+    let client = http::client_builder(user_agent, proxy)?
+        .timeout(TOTAL_TIMEOUT)
         .build()
         .map_err(|e| format!("无法创建 HTTP 客户端：{}", e.without_url()))?;
 
@@ -124,26 +91,6 @@ pub async fn fetch(
 
 fn too_large() -> String {
     format!("订阅内容超过 {} MiB 上限", MAX_BODY_BYTES / 1024 / 1024)
-}
-
-fn request_error(e: reqwest::Error) -> String {
-    if e.is_timeout() {
-        return "请求超时".into();
-    }
-    let e = e.without_url();
-    if e.is_connect() {
-        return format!("连接失败：{}", root_cause(&e));
-    }
-    format!("请求失败：{}", root_cause(&e))
-}
-
-/// reqwest 的顶层消息只有「error sending request」，真正有用的原因（DNS、证书、拒绝连接）在 source 链末端。
-fn root_cause(e: &(dyn std::error::Error + 'static)) -> String {
-    let mut cur = e;
-    while let Some(next) = cur.source() {
-        cur = next;
-    }
-    cur.to_string()
 }
 
 /// 解析 `upload=1; download=2; total=3; expire=4`。键大小写不敏感，容忍空格、缺项、小数；

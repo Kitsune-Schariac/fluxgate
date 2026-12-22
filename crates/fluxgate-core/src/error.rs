@@ -28,6 +28,10 @@ pub enum AppError {
     #[error("{0}")]
     Transfer(String),
 
+    /// 检查、下载、安装更新的失败，消息已经是面向用户的完整句子
+    #[error("{0}")]
+    Update(String),
+
     #[error("内部错误：{0}")]
     Internal(String),
 }

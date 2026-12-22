@@ -59,6 +59,8 @@ interface MobileShellProps {
   page: PageId;
   theme: ThemeController;
   compile: CompileStatus | null;
+  /** 有新版本：「更多」标签和里面的「设置」显示标记 */
+  hasUpdate: boolean;
   onLocate: (location: Issue['location']) => void;
   /** App 的页面分发；handlers 是外壳接管后的意图，页面照旧拿到同一份 props */
   renderPage: (item: NavItem, intents: PageIntents) => ReactNode;
@@ -138,7 +140,14 @@ function useKeepFocusAboveKeyboard() {
  * 二级页用栈表示（更多 → 设置 → 分应用代理）；标签切换会重置栈，和主流应用一致。
  * 桌面外壳仍然在 App.tsx 里，两边共用同一份页面组件。
  */
-export function MobileShell({ page, theme, compile, onLocate, renderPage }: MobileShellProps) {
+export function MobileShell({
+  page,
+  theme,
+  compile,
+  hasUpdate,
+  onLocate,
+  renderPage,
+}: MobileShellProps) {
   const { push, back, clear } = useBackStack();
   const ime = useImeBottom();
   const [route, setRoute] = useState<Route>(() => routeOf(page));
@@ -276,7 +285,7 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
     const item = navItemOf(currentPage);
     content = item === undefined ? null : renderPage(item, intents);
   } else if (route.tab === 'more') {
-    content = <MoreList onOpen={openPage} />;
+    content = <MoreList hasUpdate={hasUpdate} onOpen={openPage} />;
   } else {
     const item = navItemOf(route.tab);
     content = item === undefined ? null : renderPage(item, intents);
@@ -377,8 +386,17 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
                         />
                       )}
                       <Icon aria-hidden size={20} strokeWidth={active ? 2.2 : 1.8} />
+                      {id === 'more' && hasUpdate && (
+                        <span
+                          aria-hidden
+                          className="absolute top-0.5 right-3 size-2 rounded-full bg-accent-text"
+                        />
+                      )}
                     </span>
-                    <span className="text-xs">{label}</span>
+                    <span className="text-xs">
+                      {label}
+                      {id === 'more' && hasUpdate && <span className="sr-only">，有新版本</span>}
+                    </span>
                   </button>
                 );
               })}
@@ -479,7 +497,13 @@ function IssueBanner({ issues, onOpen }: { issues: Issues; onOpen: () => void })
 }
 
 /** 「更多」：订阅、统计、日志、设置、调试，一行一个入口 */
-function MoreList({ onOpen }: { onOpen: (page: PageId) => void }) {
+function MoreList({
+  hasUpdate,
+  onOpen,
+}: {
+  hasUpdate: boolean;
+  onOpen: (page: PageId) => void;
+}) {
   return (
     <ul aria-label="更多页面" className="flex flex-col rounded-xl bg-surface shadow-sm">
       {MORE_PAGES.map((page) => {
@@ -503,6 +527,12 @@ function MoreList({ onOpen }: { onOpen: (page: PageId) => void }) {
               <span className="flex min-w-0 flex-1 text-sm">
                 <span data-nav-title>{item.label}</span>
               </span>
+              {page === 'settings' && hasUpdate && (
+                <span className="flex shrink-0 items-center gap-1.5 text-xs text-fg-muted">
+                  <span aria-hidden className="size-2 rounded-full bg-accent-text" />
+                  有新版本
+                </span>
+              )}
               <ChevronRight aria-hidden size={16} className="shrink-0 text-fg-muted" />
             </button>
           </li>
