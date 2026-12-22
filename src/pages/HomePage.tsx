@@ -1,11 +1,12 @@
-import { ArrowLeftRight, ChevronRight, Pin, Power, TriangleAlert, Zap } from 'lucide-react';
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { ArrowLeftRight, Pin, Power, TriangleAlert, Zap } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { LatencyDot } from '../components/LatencyDot';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { TimeSeriesChart, type ChartLine } from '../components/TimeSeriesChart';
 import type { CoreStatusController } from '../hooks/useCoreStatus';
 import type { DelaysController } from '../hooks/useDelays';
+import { slideFollowers } from '../hooks/useListMotion';
 import type { MainExitController } from '../hooks/useMainExit';
 import type { RealtimeTraffic } from '../hooks/useRealtimeTraffic';
 import { useSubscriptions } from '../hooks/useSubscriptions';
@@ -23,7 +24,7 @@ import {
   type SwitchEvent,
 } from '../lib/ipc';
 import { formatSpeed, rangeOf } from '../lib/stats';
-import { BUTTON, CONTROL, PRIMARY_BUTTON } from '../lib/styles';
+import { BUTTON_TALL, CONTROL, PRIMARY_BUTTON_TALL } from '../lib/styles';
 import { expireText, formatBytes, usageOf } from '../lib/subscription';
 
 interface HomePageProps {
@@ -46,7 +47,7 @@ const RATE_LINES: readonly ChartLine[] = [
 /** 常用组卡片最多几张：再多首页就成了第二个代理页 */
 const COMMON_GROUP_LIMIT = 6;
 
-const CARD = 'rounded-xl bg-surface p-5 shadow-sm';
+const CARD = 'rounded-xl bg-surface shadow-sm';
 
 const MODE_OPTIONS: readonly SegmentOption<CoreMode>[] = [
   { value: 'rule', label: '规则' },
@@ -63,17 +64,14 @@ export function HomePage({ core, traffic, routing, delays, main, onOpenGroup }: 
     <div className="flex flex-col gap-4">
       {/* 手机上内核状态和速率只在首页这张卡片里，不常驻底部（design §2） */}
       <VpnCard core={core} traffic={traffic} />
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-4">
-        <ExitCard
-          running={running}
-          routing={routing}
-          nodes={nodes}
-          delays={delays}
-          main={main}
-          onOpenGroup={onOpenGroup}
-        />
-        <RateCard traffic={traffic} running={running} />
-      </div>
+      <ExitCard
+        running={running}
+        routing={routing}
+        nodes={nodes}
+        delays={delays}
+        main={main}
+        onOpenGroup={onOpenGroup}
+      />
 
       {routing !== null && (
         <CommonGroups
@@ -132,8 +130,22 @@ function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: Realt
       : stateText === '内核故障' || stateText === '连接失败'
         ? 'text-danger'
         : 'text-fg-muted';
-  const down = traffic.down.at(-1) ?? 0;
-  const up = traffic.up.at(-1) ?? 0;
+  const connecting = stateText === '连接中' || stateText === '断开中';
+  const connected = stateText === '已连接';
+
+  // 速率那一块随连接出现和消失：卡片高度变了，下面的卡片跟着平移过去，不跳
+  const showRate = on && coreRunning;
+  const cardRef = useRef<HTMLElement>(null);
+  const heightRef = useRef<{ showRate: boolean; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (card === null) return;
+    const height = card.offsetHeight;
+    const last = heightRef.current;
+    heightRef.current = { showRate, height };
+    if (last === null || last.showRate === showRate || typeof card.animate !== 'function') return;
+    slideFollowers(card, last.height - height);
+  }, [showRate]);
 
   const toggle = async () => {
     if (on) {
@@ -146,7 +158,7 @@ function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: Realt
   };
 
   return (
-    <section aria-label="VPN" className={[CARD, 'flex flex-col gap-3'].join(' ')}>
+    <section ref={cardRef} aria-label="VPN" className={[CARD, 'flex flex-col gap-3 p-4'].join(' ')}>
       <div className="flex items-center gap-3">
         <button
           type="button"
@@ -158,12 +170,46 @@ function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: Realt
             void toggle();
           }}
           className={[
-            'flex size-14 shrink-0 items-center justify-center rounded-full outline-none',
+            'relative isolate flex size-14 shrink-0 items-center justify-center rounded-full outline-none',
             'focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
-            'disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-colors',
-            on ? 'bg-accent text-accent-fg' : 'bg-surface-2 text-fg-muted',
+            'bg-surface-2 disabled:cursor-not-allowed motion-safe:transition-colors motion-safe:duration-300',
+            connected ? 'text-accent-fg' : connecting ? 'text-accent-text' : 'text-fg-muted',
+            disabled && !connecting ? 'opacity-50' : '',
           ].join(' ')}
         >
+          {/* 连上后强调色从中间铺满；断开时收回去。都是 CSS 过渡，状态来回变也接得上 */}
+          <span
+            aria-hidden
+            className={[
+              'absolute inset-0 -z-1 rounded-full bg-accent',
+              'motion-safe:transition-[scale,opacity] motion-safe:duration-400 motion-safe:ease-[cubic-bezier(.32,.72,0,1)]',
+              connected ? 'scale-100 opacity-100' : 'scale-50 opacity-0',
+            ].join(' ')}
+          />
+          {/* 连接中的转圈：连上时收拢进按钮里 */}
+          <span
+            aria-hidden
+            className={[
+              'absolute -inset-1 motion-safe:transition-[scale,opacity] motion-safe:duration-300',
+              connecting ? 'scale-100 opacity-100' : 'scale-75 opacity-0',
+            ].join(' ')}
+          >
+            <svg
+              viewBox="0 0 64 64"
+              className={['size-full text-accent', connecting ? 'motion-safe:animate-spin' : ''].join(' ')}
+            >
+              <circle
+                cx="32"
+                cy="32"
+                r="30.5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeDasharray="60 132"
+              />
+            </svg>
+          </span>
           <Power aria-hidden size={26} strokeWidth={2} />
         </button>
         <div className="min-w-0 flex-1">
@@ -171,25 +217,11 @@ function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: Realt
           <p className="mt-0.5 flex items-center gap-1.5 text-xs">
             <span
               aria-hidden
-              className={['size-1.5 rounded-full', on && coreRunning ? 'bg-ok' : 'bg-fg-muted'].join(' ')}
+              className={['size-1.5 rounded-full', connected ? 'bg-ok' : 'bg-fg-muted'].join(' ')}
             />
             <span className={stateTone}>{stateText}</span>
           </p>
         </div>
-        <dl className="flex shrink-0 gap-4 text-right">
-          <div>
-            <dt className="text-xs text-fg-muted">下载</dt>
-            <dd className="text-sm font-semibold tabular-nums">
-              {on ? formatSpeed(down) : '—'}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-xs text-fg-muted">上传</dt>
-            <dd className="text-sm font-semibold tabular-nums">
-              {on ? formatSpeed(up) : '—'}
-            </dd>
-          </div>
-        </dl>
       </div>
 
       <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
@@ -206,6 +238,8 @@ function VpnCard({ core, traffic }: { core: CoreStatusController; traffic: Realt
           }}
         />
       </div>
+
+      {showRate && <Rate traffic={traffic} />}
 
       {serviceError !== null && (
         <p role="alert" className="text-xs text-danger">
@@ -254,7 +288,7 @@ function ExitCard({
   };
 
   return (
-    <section aria-label="当前出口" className={[CARD, 'flex flex-col gap-3'].join(' ')}>
+    <section aria-label="当前出口" className={[CARD, 'flex flex-col gap-3 p-4'].join(' ')}>
       <p className="flex flex-wrap items-baseline gap-x-2 text-xs text-fg-muted">
         <span className="text-sm font-semibold text-fg">当前出口</span>
         {exit?.kind === 'group' && (
@@ -303,14 +337,19 @@ function ExitCard({
             )}
           </p>
           <div className="mt-auto flex flex-wrap gap-2">
-            <button type="button" className={BUTTON} disabled={finalNode === null} onClick={test}>
+            <button
+              type="button"
+              className={BUTTON_TALL}
+              disabled={finalNode === null}
+              onClick={test}
+            >
               <Zap aria-hidden size={14} />
               测速
             </button>
             {groupName !== null && (
               <button
                 type="button"
-                className={PRIMARY_BUTTON}
+                className={PRIMARY_BUTTON_TALL}
                 onClick={() => {
                   onOpenGroup(groupName);
                 }}
@@ -326,13 +365,13 @@ function ExitCard({
       {routing !== null && exit?.kind !== 'global' && (
         <label
           htmlFor={pinId}
-          className="mt-1 flex flex-wrap items-center gap-2 border-t border-line pt-3 text-xs text-fg-muted"
+          className="mt-1 flex items-center gap-2 border-t border-line pt-3 text-sm text-fg-muted"
         >
           <Pin aria-hidden size={13} />
           主出口
           <select
             id={pinId}
-            className={[CONTROL, 'h-7 text-xs'].join(' ')}
+            className={[CONTROL, 'min-w-0 flex-1'].join(' ')}
             value={main.pinned ?? ''}
             onChange={(e) => {
               main.pin(e.target.value === '' ? null : e.target.value);
@@ -354,40 +393,36 @@ function ExitCard({
   );
 }
 
-function RateCard({ traffic, running }: { traffic: RealtimeTraffic; running: boolean }) {
+/** VPN 卡片里的实时速率：两个数字、最近一分钟的曲线，以及今日流量和内核内存 */
+function Rate({ traffic }: { traffic: RealtimeTraffic }) {
   const { xs, up, down, memory, error } = traffic;
   const lastDown = down.at(-1) ?? 0;
   const lastUp = up.at(-1) ?? 0;
   const today = useTodayTraffic();
 
   return (
-    <section aria-label="实时速率" className={[CARD, 'flex flex-col gap-3'].join(' ')}>
-      <dl className="flex flex-wrap items-end gap-x-7 gap-y-2">
+    <div role="group" aria-label="实时速率" className="fade-in flex flex-col gap-2 border-t border-line pt-3">
+      <dl className="grid grid-cols-2 gap-x-4">
         <div>
           <dt className="text-xs text-fg-muted">下载</dt>
-          <dd className="text-2xl font-semibold tracking-tight text-accent-text tabular-nums">
-            {running ? formatSpeed(lastDown) : '—'}
+          <dd className="text-xl font-semibold tracking-tight text-accent-text tabular-nums">
+            {formatSpeed(lastDown)}
           </dd>
         </div>
         <div>
           <dt className="text-xs text-fg-muted">上传</dt>
-          <dd className="pb-0.5 text-base font-semibold tabular-nums">
-            {running ? formatSpeed(lastUp) : '—'}
-          </dd>
+          <dd className="text-xl font-semibold tracking-tight tabular-nums">{formatSpeed(lastUp)}</dd>
         </div>
       </dl>
-      {running ? (
-        <TimeSeriesChart
-          lines={RATE_LINES}
-          xs={xs}
-          data={[down, up]}
-          formatValue={formatSpeed}
-          label={`最近 60 秒的速率：当前下载 ${formatSpeed(lastDown)}，上传 ${formatSpeed(lastUp)}`}
-          height={110}
-        />
-      ) : (
-        <p className="py-6 text-sm text-fg-muted">内核未运行</p>
-      )}
+      <TimeSeriesChart
+        lines={RATE_LINES}
+        xs={xs}
+        data={[down, up]}
+        formatValue={formatSpeed}
+        label={`最近 60 秒的速率：当前下载 ${formatSpeed(lastDown)}，上传 ${formatSpeed(lastUp)}`}
+        height={56}
+        bare
+      />
       <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-fg-muted tabular-nums">
         <span>今日 {today === null ? '—' : formatBytes(today)}</span>
         <span>内核内存 {memory === null ? '—' : formatBytes(memory)}</span>
@@ -397,7 +432,7 @@ function RateCard({ traffic, running }: { traffic: RealtimeTraffic; running: boo
           订阅实时速率失败：{error}
         </p>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -445,7 +480,7 @@ function CommonGroups({
         </h2>
         <span className="text-xs text-fg-muted">点开直接换节点</span>
       </div>
-      <ul className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
+      <ul className="grid grid-cols-2 gap-3">
         {groups.map((g) => {
           const current = main.selections[g.name] ?? null;
           const final = current !== null && isGroup(routing, current) ? (main.selections[current] ?? current) : current;
@@ -458,22 +493,25 @@ function CommonGroups({
                 }}
                 className={[
                   CARD,
-                  'flex w-full flex-col gap-1.5 p-4 text-left outline-none',
+                  'flex w-full flex-col gap-1 px-3 py-3 text-left outline-none',
                   'hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
                 ].join(' ')}
               >
                 <span className="flex w-full items-center gap-2 text-xs text-fg-muted">
-                  <span className="min-w-0 flex-1 truncate">{g.name}</span>
-                  {groupKindText(g)}
-                  <ChevronRight aria-hidden size={13} />
+                  <span className="flex min-w-0 flex-1">
+                    <span data-nav-title className="truncate">
+                      {g.name}
+                    </span>
+                  </span>
                 </span>
-                <span className="w-full truncate text-base font-semibold">{current ?? '—'}</span>
-                <span className="text-xs text-fg-muted">
+                <span className="w-full truncate text-sm font-semibold">{current ?? '—'}</span>
+                <span className="flex w-full items-center justify-between gap-2 text-xs text-fg-muted">
                   {final === null ? (
                     '内核未运行'
                   ) : (
                     <LatencyDot delay={delays.delays[final]} testing={delays.testing.has(final)} />
                   )}
+                  {groupKindText(g)}
                 </span>
               </button>
             </li>
@@ -490,7 +528,7 @@ function QuotaCard({ subscription }: { subscription: Subscription | null }) {
   const usage = usageOf(subscription);
 
   return (
-    <section aria-label="主订阅流量" className={[CARD, 'flex flex-col gap-2.5'].join(' ')}>
+    <section aria-label="主订阅流量" className={[CARD, 'flex flex-col gap-2.5 p-4'].join(' ')}>
       <p className="flex items-baseline gap-2">
         <span className="truncate text-sm font-semibold">{subscription.name}</span>
         <span className="text-xs text-fg-muted">主订阅</span>
@@ -569,7 +607,7 @@ function SwitchEvents({ routing }: { routing: Routing | null }) {
   if (names.length === 0) return null;
 
   return (
-    <section aria-label="智能切换" className={[CARD, 'flex flex-col gap-2'].join(' ')}>
+    <section aria-label="智能切换" className={[CARD, 'flex flex-col gap-2 p-4'].join(' ')}>
       <p className="flex items-baseline gap-2">
         <span className="text-sm font-semibold">智能切换</span>
         <span className="text-xs text-fg-muted">引擎最近的决定</span>
@@ -614,8 +652,8 @@ function RegionBadge({ region, large = false }: { region: string | null; large?:
 }
 
 function groupKindText(group: GroupView): ReactNode {
-  if (group.smartId !== null) return <span>自建智能组</span>;
-  if (group.takenOver) return <span>引擎接管</span>;
+  if (group.smartId !== null) return <span>自建</span>;
+  if (group.takenOver) return <span>智能</span>;
   return null;
 }
 

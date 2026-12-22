@@ -158,7 +158,7 @@ function ToolbarButton({
       onClick={onClick}
       aria-pressed={pressed}
       className={[
-        'flex h-7 items-center gap-1.5 rounded-md border border-line px-2.5 text-sm outline-none',
+        'flex h-11 items-center gap-1.5 rounded-md border border-line px-2.5 text-sm outline-none',
         'hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
         pressed ? 'bg-surface-2' : '',
       ].join(' ')}

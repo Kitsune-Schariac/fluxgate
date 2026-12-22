@@ -173,6 +173,22 @@ describe('App shell on Android', () => {
     expect(vi.mocked(updateCoreSettings)).not.toHaveBeenCalled();
   });
 
+  it('stays in the connecting state until the service is actually running', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('switch', { name: 'VPN' }));
+
+    // 命令已经返回，服务还没起来：不能闪回「未连接」
+    await waitFor(() => {
+      expect(vi.mocked(vpnStatus).mock.calls.length).toBeGreaterThan(2);
+    });
+    expect(screen.getByText('连接中')).toBeDefined();
+    expect(screen.queryByText('未连接')).toBeNull();
+
+    vi.mocked(vpnStatus).mockResolvedValue({ running: true, error: null });
+    expect(await screen.findByText('已连接')).toBeDefined();
+  });
+
   it('does not start the service when VPN authorization is refused', async () => {
     const user = userEvent.setup();
     vi.mocked(vpnPrepare).mockResolvedValueOnce({ granted: false });

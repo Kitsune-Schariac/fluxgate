@@ -13,16 +13,27 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 
+import { Flip } from '../desktop/Flip';
 import { useBackStack } from '../hooks/useBackStack';
 import { useImeBottom } from '../hooks/useImeBottom';
 import { useLeaveGuard, type LeaveGuard } from '../hooks/useLeaveGuard';
+import { usePaneNav } from '../hooks/usePaneNav';
 import type { ThemeController } from '../hooks/useTheme';
 import type { CompileStatus, Issue } from '../lib/ipc';
+import type { PaneDirection } from '../lib/paneTransition';
 import { pageOfIssue, type RulePrefill } from '../lib/routing';
 import { ICON_BUTTON_TALL } from '../lib/styles';
 import { NAV_ITEMS_ANDROID, type NavItem, type PageId } from '../navigation';
+import { MobileNavContext, type MobileNav } from './MobileNav';
 import { Modal } from './Modal';
 
 /**
@@ -137,6 +148,8 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
   // 同一个组连点两次也要再进二级页：换 key 让代理页重新挂载
   const [proxyEpoch, setProxyEpoch] = useState(0);
   const [issuesOpen, setIssuesOpen] = useState(false);
+  // 页面自己的第二级（代理页的组 → 成员）的标题，显示在顶栏
+  const [detail, setDetail] = useState<string | null>(null);
   // 当前二级页注册的「离开前检查」；页面卸载时自己注销
   const guard = useLeaveGuard();
 
@@ -155,11 +168,27 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
     setRulePrefill(null);
   }, [clear]);
 
+  const pageKey = route.pages.at(-1) ?? route.tab;
+  const viewKey = detail === null ? pageKey : `${pageKey}/${detail}`;
+  const { paneRef, ghostRef, titleRef, headingRef, go, onPress, scrollToTop } = usePaneNav(viewKey);
+  const nav = useMemo<MobileNav>(() => ({ go, setDetail }), [go]);
+
   const selectTab = (tab: MobileTab) => {
+    // 再点一次当前标签：在下一级就退回来，已经在第一级就回到顶部
+    if (tab === route.tab && route.pages.length === 0) {
+      if (detail !== null) back();
+      else scrollToTop();
+      return;
+    }
+    const indexOf = (id: MobileTab) => TABS.findIndex((item) => item.id === id);
+    const direction: PaneDirection =
+      tab === route.tab ? 'pop' : indexOf(tab) > indexOf(route.tab) ? 'right' : 'left';
     const apply = () => {
-      guard.register(null);
-      reset();
-      setRoute({ tab, pages: [] });
+      go(direction, () => {
+        guard.register(null);
+        reset();
+        setRoute({ tab, pages: [] });
+      });
     };
     if (!allowLeave(apply)) return;
     apply();
@@ -170,8 +199,10 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
     const parent = route;
     const pop = () => {
       const proceed = () => {
-        guard.register(null);
-        setRoute(parent);
+        go('pop', () => {
+          guard.register(null);
+          setRoute(parent);
+        });
       };
       // 有未保存修改：先把退掉的历史补回来，确认框关掉之前页面不能丢
       if (!allowLeave(proceed)) {
@@ -181,7 +212,9 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
       proceed();
     };
     push(pop);
-    setRoute((current) => ({ tab: current.tab, pages: [...current.pages, target] }));
+    go('push', () => {
+      setRoute((current) => ({ tab: current.tab, pages: [...current.pages, target] }));
+    });
   };
 
   const intents: PageIntents = {
@@ -190,17 +223,22 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
     onOpenPage: openPage,
     onBeforeLeave: registerGuard,
     onOpenGroup: (name) => {
-      guard.register(null);
-      reset();
-      setOpenGroup(name);
-      setProxyEpoch((n) => n + 1);
-      setRoute({ tab: 'proxy', pages: [] });
+      go('push', () => {
+        guard.register(null);
+        reset();
+        setOpenGroup(name);
+        setProxyEpoch((n) => n + 1);
+        setRoute({ tab: 'proxy', pages: [] });
+      });
     },
     onAddRule: (prefill) => {
-      guard.register(null);
-      reset();
-      setRulePrefill(prefill);
-      setRoute({ tab: 'rules', pages: [] });
+      go('left', () => {
+        guard.register(null);
+        reset();
+        setRulePrefill(prefill);
+        setRoute({ tab: 'rules', pages: [] });
+        // 预填的输入行在页首，不停在上次看的位置
+      }, true);
     },
   };
 
@@ -208,20 +246,27 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
     // 链式问题在手机上落到代理页的链式面板（桌面跳到单独的链式代理页）
     const target = mobilePageOf(pageOfIssue(location.kind));
     if (isTabPage(target)) {
-      guard.register(null);
-      reset();
-      setRoute(routeOf(target));
+      const next = routeOf(target);
+      const indexOf = (id: MobileTab) => TABS.findIndex((item) => item.id === id);
+      go(indexOf(next.tab) >= indexOf(route.tab) ? 'right' : 'left', () => {
+        guard.register(null);
+        reset();
+        setRoute(next);
+        onLocate(location);
+      });
     } else {
       openPage(target);
+      onLocate(location);
     }
-    onLocate(location);
   };
 
   const currentPage = route.pages.at(-1) ?? null;
   const title =
-    currentPage !== null
+    detail ??
+    (currentPage !== null
       ? (navItemOf(currentPage)?.label ?? '')
-      : (TABS.find((tab) => tab.id === route.tab)?.label ?? '');
+      : (TABS.find((tab) => tab.id === route.tab)?.label ?? ''));
+  const canGoBack = currentPage !== null || detail !== null;
 
   const dark = theme.resolved === 'dark';
   const issues = issuesOf(compile);
@@ -238,122 +283,147 @@ export function MobileShell({ page, theme, compile, onLocate, renderPage }: Mobi
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="shrink-0 border-b border-line bg-canvas pt-safe">
-        <div className="flex h-12 items-center gap-1 px-2">
-          {currentPage !== null && (
+    <MobileNavContext value={nav}>
+      <div className="flex h-full flex-col overflow-hidden">
+        <header className="shrink-0 border-b border-line bg-canvas pt-safe">
+          <div className="flex h-12 items-center gap-1 px-2">
+            {canGoBack && (
+              <button
+                type="button"
+                aria-label="返回"
+                className={[ICON_BUTTON_TALL, 'fade-in'].join(' ')}
+                onClick={() => {
+                  back();
+                }}
+              >
+                <ArrowLeft aria-hidden size={20} />
+              </button>
+            )}
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="flex min-w-0 flex-1 px-2 text-base font-semibold tracking-tight outline-none"
+            >
+              <span ref={titleRef} className="truncate">
+                {title}
+              </span>
+            </h1>
             <button
               type="button"
-              aria-label="返回"
               className={ICON_BUTTON_TALL}
+              aria-label={dark ? '切换到浅色' : '切换到深色'}
               onClick={() => {
-                back();
+                theme.setPreference(dark ? 'light' : 'dark');
               }}
             >
-              <ArrowLeft aria-hidden size={20} />
+              {dark ? <Sun aria-hidden size={20} /> : <Moon aria-hidden size={20} />}
             </button>
-          )}
-          <h1 className="min-w-0 flex-1 truncate px-2 text-base font-semibold tracking-tight">
-            {title}
-          </h1>
-          <button
-            type="button"
-            className={ICON_BUTTON_TALL}
-            aria-label={dark ? '切换到浅色' : '切换到深色'}
-            onClick={() => {
-              theme.setPreference(dark ? 'light' : 'dark');
+          </div>
+        </header>
+
+        {/* 唯一的纵向滚动容器：页面里的长列表都在这里面滚（relative 让 sr-only 跟着它走）。
+            键盘弹出时底部让出键盘高度，输入框才有地方滚上来 */}
+        <div className="relative isolate min-h-0 flex-1 overflow-hidden">
+          {/* 切页时旧画面放在这一层，由 lib/paneTransition 填充和清空 */}
+          <div ref={ghostRef} aria-hidden inert className="pointer-events-none absolute inset-0" />
+          <div
+            ref={paneRef}
+            className="pane relative z-1 h-full overflow-y-auto overscroll-contain bg-canvas px-4 pt-3 pb-6"
+            style={ime > 0 ? { paddingBottom: ime + 24 } : undefined}
+            onClickCapture={onPress}
+          >
+            {/* 二级页不放：日志和分应用代理要吃满一屏，横幅会把底部的保存按钮挤出去 */}
+            {issues !== null && !canGoBack && (
+              <IssueBanner
+                issues={issues}
+                onOpen={() => {
+                  setIssuesOpen(true);
+                }}
+              />
+            )}
+            {/* 直接挂在滚动容器下（不套一层 div）：日志页要 h-full 吃满内容区的高度。
+                key 让同一页的重复跳转也能重新挂载（代理页的「打开某个组」） */}
+            <Fragment key={`${currentPage ?? route.tab}:${String(proxyEpoch)}`}>{content}</Fragment>
+          </div>
+        </div>
+
+        {/* 键盘弹出时收起标签栏：adjustResize 下 WebView 不缩，标签栏会刚好压在键盘上 */}
+        {ime === 0 && (
+          <nav aria-label="主导航" className="shrink-0 border-t border-line bg-sidebar pb-safe">
+            <div className="flex">
+              {TABS.map(({ id, label, icon: Icon }) => {
+                const active = route.tab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => {
+                      selectTab(id);
+                    }}
+                    className={[
+                      'flex h-14 flex-1 flex-col items-center justify-center gap-0.5 outline-none',
+                      'focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
+                      active ? 'text-accent-text' : 'text-fg-muted',
+                    ].join(' ')}
+                  >
+                    <span className="relative isolate flex h-7 w-14 items-center justify-center">
+                      {active && (
+                        <Flip
+                          id="mobile-tab"
+                          duration={400}
+                          stretch
+                          className="absolute inset-0 -z-1 rounded-full bg-accent-soft"
+                        />
+                      )}
+                      <Icon aria-hidden size={20} strokeWidth={active ? 2.2 : 1.8} />
+                    </span>
+                    <span className="text-xs">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
+
+        {issuesOpen && issues !== null && (
+          <Modal
+            title="配置状态"
+            busy={false}
+            onClose={() => {
+              setIssuesOpen(false);
             }}
           >
-            {dark ? <Sun aria-hidden size={20} /> : <Moon aria-hidden size={20} />}
-          </button>
-        </div>
-      </header>
-
-      {/* 唯一的纵向滚动容器：页面里的长列表都在这里面滚（relative 让 sr-only 跟着它走）。
-          键盘弹出时底部让出键盘高度，输入框才有地方滚上来 */}
-      <div
-        className="relative min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-6"
-        style={ime > 0 ? { paddingBottom: ime + 24 } : undefined}
-      >
-        {issues !== null && (
-          <IssueBanner
-            issues={issues}
-            onOpen={() => {
-              setIssuesOpen(true);
-            }}
-          />
-        )}
-        {/* 直接挂在滚动容器下（不套一层 div）：日志页要 h-full 吃满内容区的高度。
-            key 让同一页的重复跳转也能重新挂载（代理页的「打开某个组」） */}
-        <Fragment key={`${currentPage ?? route.tab}:${String(proxyEpoch)}`}>{content}</Fragment>
-      </div>
-
-      {/* 键盘弹出时收起标签栏：adjustResize 下 WebView 不缩，标签栏会刚好压在键盘上 */}
-      {ime === 0 && (
-        <nav aria-label="主导航" className="shrink-0 border-t border-line bg-sidebar pb-safe">
-          <div className="flex">
-            {TABS.map(({ id, label, icon: Icon }) => {
-              const active = route.tab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => {
-                    selectTab(id);
-                  }}
-                  className={[
-                    'flex h-14 flex-1 flex-col items-center justify-center gap-1 outline-none',
-                    'focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
-                    active ? 'text-accent-text' : 'text-fg-muted',
-                  ].join(' ')}
-                >
-                  <Icon aria-hidden size={20} strokeWidth={active ? 2.2 : 1.8} />
-                  <span className="text-xs">{label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </nav>
-      )}
-
-      {issuesOpen && issues !== null && (
-        <Modal
-          title="配置状态"
-          busy={false}
-          onClose={() => {
-            setIssuesOpen(false);
-          }}
-        >
-          <div className="flex flex-col gap-2 text-sm">
-            <p>
-              {issues.failed ? '没有应用，内核继续使用上一份配置' : '配置已生效，有几条提醒'}
-            </p>
-            <ul className="flex flex-col gap-1.5">
-              {issues.items.map((issue, index) => (
-                <li
-                  key={`${issue.message}-${String(index)}`}
-                  className="flex items-start gap-2 rounded-lg bg-surface-2 p-2 text-xs"
-                >
-                  <span className="min-w-0 flex-1 break-words select-text">{issue.message}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIssuesOpen(false);
-                      locate(issue.location);
-                    }}
-                    className="flex shrink-0 items-center gap-1 rounded-md bg-surface px-2 py-1 text-accent-text outline-none hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-accent"
+            <div className="flex flex-col gap-2 text-sm">
+              <p>
+                {issues.failed ? '没有应用，内核继续使用上一份配置' : '配置已生效，有几条提醒'}
+              </p>
+              <ul className="flex flex-col gap-1.5">
+                {issues.items.map((issue, index) => (
+                  <li
+                    key={`${issue.message}-${String(index)}`}
+                    className="flex items-start gap-2 rounded-lg bg-surface-2 p-2 text-xs"
                   >
-                    <LocateFixed aria-hidden size={13} />
-                    定位
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </Modal>
-      )}
-    </div>
+                    <span className="min-w-0 flex-1 break-words select-text">{issue.message}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIssuesOpen(false);
+                        locate(issue.location);
+                      }}
+                      className="flex shrink-0 items-center gap-1 rounded-md bg-surface px-2 py-1 text-accent-text outline-none hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <LocateFixed aria-hidden size={13} />
+                      定位
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </Modal>
+        )}
+      </div>
+    </MobileNavContext>
   );
 }
 
@@ -430,7 +500,9 @@ function MoreList({ onOpen }: { onOpen: (page: PageId) => void }) {
               ].join(' ')}
             >
               <Icon aria-hidden size={18} className="shrink-0 text-fg-muted" />
-              <span className="min-w-0 flex-1 text-sm">{item.label}</span>
+              <span className="flex min-w-0 flex-1 text-sm">
+                <span data-nav-title>{item.label}</span>
+              </span>
               <ChevronRight aria-hidden size={16} className="shrink-0 text-fg-muted" />
             </button>
           </li>

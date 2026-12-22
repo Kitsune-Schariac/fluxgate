@@ -1,5 +1,4 @@
 import {
-  ArrowLeft,
   Check,
   CircleAlert,
   Gauge,
@@ -13,15 +12,18 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { LatencyDot } from '../components/LatencyDot';
+import { useMobileNav } from '../components/MobileNav';
 import { RegionBadge } from '../components/RegionBadge';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
+import { Flip } from '../desktop/Flip';
 import { useBackStack } from '../hooks/useBackStack';
 import type { DelaysController } from '../hooks/useDelays';
+import { useListMotion } from '../hooks/useListMotion';
 import type { MainExitController } from '../hooks/useMainExit';
-import { useRouting } from '../hooks/useRouting';
+import { useRouting, type RoutingState } from '../hooks/useRouting';
 import { useToast } from '../hooks/useToast';
 import {
   errorMessage,
@@ -34,8 +36,8 @@ import {
   type RoutingSource,
   type SmartGroupView,
 } from '../lib/ipc';
-import { compareByLatency } from '../lib/latency';
-import { BUTTON, BUTTON_TALL, ICON_BUTTON_TALL, INPUT } from '../lib/styles';
+import { compareByLatency, type Delays } from '../lib/latency';
+import { BUTTON, BUTTON_TALL, INPUT } from '../lib/styles';
 import { regionName } from '../lib/subscription';
 import { ChainPanel } from './proxy/ChainPanel';
 import { DeleteSmartGroup } from './proxy/DeleteSmartGroup';
@@ -107,19 +109,25 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
   const [actionError, setActionError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortBy>('latency');
+  // 测速时结果一个个到：排序先按开始那一刻的延迟定住，测完再一次性重排，手指下的行不会跑掉
+  const [sortDelays, setSortDelays] = useState<Delays | null>(null);
   const searchId = useId();
   const sortLabelId = useId();
-  const { push, back } = useBackStack();
+  const { push, clear } = useBackStack();
+  const { go, setDetail } = useMobileNav();
 
   // 手机上组列表和成员是两级：进了二级页就压一层历史，系统返回键回到组列表（design §5 代理）
   const detailOpen = selectedKey !== null;
   useEffect(() => {
     if (!detailOpen) return;
     push(() => {
-      setSelectedKey(null);
-      setActionError(null);
+      go('pop', () => {
+        setSelectedKey(null);
+        setActionError(null);
+        setQuery('');
+      });
     });
-  }, [detailOpen, push]);
+  }, [detailOpen, push, go]);
 
   // 已经在这一页时又点了一次「定位」：页面不会重新挂载，要跟着新的定位换选中项
   if (focusKey !== seenFocus) {
@@ -139,6 +147,15 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
     if (state.status === 'ready') for (const c of state.routing.chains) map.set(c.nodeName, c);
     return map;
   }, [state]);
+
+  // 二级页的标题放在外壳顶栏。要在切页过渡量位置之前就位，所以用 layout effect
+  const detailTitle = selectedKey === null ? null : titleOf(selectedKey, state);
+  useLayoutEffect(() => {
+    setDetail(detailTitle);
+    return () => {
+      setDetail(null);
+    };
+  }, [detailTitle, setDetail]);
 
   if (state.status === 'loading') return <p className="text-sm text-fg-muted">正在读取…</p>;
   if (state.status === 'error') {
@@ -216,23 +233,31 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
         ? a.name.localeCompare(b.name, 'zh-CN')
         : // 组和内置出站没有延迟，排在节点后面；它们之间保持名字顺序
           Number(a.kind !== 'node') - Number(b.kind !== 'node') ||
-          compareByLatency(delays.delays, a.name, b.name),
+          compareByLatency(sortDelays ?? delays.delays, a.name, b.name),
     );
   const testable = visible.filter((r) => r.kind === 'node').map((r) => r.name);
   const testingCount = testable.filter((n) => delays.testing.has(n)).length;
 
   const test = () => {
-    delays.test(testable).catch((e: unknown) => {
-      toast.show(errorMessage(e), { tone: 'error' });
-    });
+    setSortDelays(delays.delays);
+    delays
+      .test(testable)
+      .catch((e: unknown) => {
+        toast.show(errorMessage(e), { tone: 'error' });
+      })
+      .finally(() => {
+        setSortDelays(null);
+      });
   };
   const closeDialog = () => {
     setDialog(null);
   };
   const pick = (key: string) => {
-    setSelectedKey(key);
-    setActionError(null);
-    setQuery('');
+    go('push', () => {
+      setSelectedKey(key);
+      setActionError(null);
+      setQuery('');
+    });
   };
 
   const listItem = (
@@ -256,7 +281,9 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
         ].join(' ')}
       >
         <span className="flex w-full min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-semibold">{name}</span>
+          <span data-nav-title className="truncate text-sm font-semibold">
+            {name}
+          </span>
           {badge !== null && (
             <span className="ml-auto shrink-0 text-xs text-fg-muted">{badge}</span>
           )}
@@ -322,7 +349,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
         </ul>
         <button
           type="button"
-          className="flex h-8 items-center gap-2 rounded-lg px-2.5 text-sm text-fg-muted outline-none hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex h-11 items-center gap-2 rounded-lg px-2.5 text-sm text-fg-muted outline-none hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent"
           onClick={() => {
             setDialog({ kind: 'edit', group: null });
           }}
@@ -336,6 +363,8 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
 
   const members = (
     <MemberList
+      // 换组就重建：不同组的同名节点不该互相滑来滑去
+      key={activeKey}
       label={
         activeKey === ALL_KEY
           ? '全部节点'
@@ -456,9 +485,6 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
           <header className="flex flex-wrap items-start gap-x-3 gap-y-2">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold">
-                  {activeKey === ALL_KEY ? '全部节点' : activeKey === GLOBAL_KEY ? 'GLOBAL' : selected?.name}
-                </h2>
                 {selected !== null && selected.name === exitName && (
                   <span className="rounded-md bg-accent px-1.5 text-xs leading-5 font-semibold text-accent-fg">
                     首页出口
@@ -501,7 +527,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
                 id={searchId}
                 type="search"
                 placeholder="名称或地区，例如 日本"
-                className={[INPUT, 'h-7 pl-8'].join(' ')}
+                className={[INPUT, 'pl-8'].join(' ')}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
@@ -550,37 +576,10 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
     </>
   );
 
-  const detailTitle =
-    activeKey === ALL_KEY
-      ? '全部节点'
-      : activeKey === GLOBAL_KEY
-        ? 'GLOBAL'
-        : activeKey === CHAIN_KEY
-          ? '链式代理'
-          : (selected?.name ?? selectedSmart?.name ?? '代理组');
-
   return (
     <>
-      <SourceNotice source={routing.source} />
-      <div className="flex flex-col gap-3">
-        {selectedKey !== null && (
-          // 二级页标题放在页面里而不是外壳顶栏：这一层由代理页自己管（组列表 / 成员）
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              aria-label="返回组列表"
-              className={ICON_BUTTON_TALL}
-              onClick={() => {
-                back();
-              }}
-            >
-              <ArrowLeft aria-hidden size={20} />
-            </button>
-            <h2 className="min-w-0 flex-1 truncate px-1 text-base font-semibold">{detailTitle}</h2>
-          </div>
-        )}
-        {selectedKey === null ? groupList : detail}
-      </div>
+      {selectedKey === null && <SourceNotice source={routing.source} />}
+      <div className="flex flex-col gap-3">{selectedKey === null ? groupList : detail}</div>
 
       {dialog?.kind === 'edit' && (
         <SmartGroupDialog
@@ -604,13 +603,28 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
           onClose={closeDialog}
           onDone={() => {
             closeDialog();
-            setSelectedKey(null);
+            // 这次不是按返回退出去的：作废那一层，下次返回键不会空按一次
+            clear();
+            go('pop', () => {
+              setSelectedKey(null);
+            });
             reload();
           }}
         />
       )}
     </>
   );
+}
+
+/** 二级页标题：按选中项取组名。组已经不在配置里时按名字打开的还能显示名字 */
+function titleOf(key: string, state: RoutingState): string {
+  if (key === ALL_KEY) return '全部节点';
+  if (key === GLOBAL_KEY) return 'GLOBAL';
+  if (key === CHAIN_KEY) return '链式代理';
+  if (key.startsWith('n:') || key.startsWith('g:')) return key.slice(2);
+  const smart =
+    state.status === 'ready' ? state.routing.smartGroups.find((s) => smartKey(s.id) === key) : undefined;
+  return smart?.name ?? '代理组';
 }
 
 /** 组成员列表。可切换的组是单选（radiogroup），其余只读 */
@@ -641,16 +655,20 @@ function MemberList({
   delays: DelaysController;
   onSelect: (member: string) => void;
 }) {
+  const radioRef = useRef<HTMLDivElement>(null);
+  const plainRef = useRef<HTMLUListElement>(null);
+  useListMotion(selectable ? radioRef : plainRef, rows.map((r) => r.name).join('\n'));
+
   if (total === 0) return <p className="text-sm text-fg-muted">{emptyText}</p>;
   if (rows.length === 0) return <p className="text-sm text-fg-muted">没有符合「{query}」的成员。</p>;
   if (blockedReason !== null) return <p className="text-sm text-fg-muted">{blockedReason}</p>;
 
-  // 不放协议和订阅：360px 宽度下五列会挤出横向滚动；成员可能有几百个，限高滚动，内边距给焦点环留位置
+  // 不放协议和订阅：360px 宽度下五列会挤出横向滚动。列表不自己限高：手机上只留页面这一层滚动
   const grid = 'grid grid-cols-[1rem_2.25rem_minmax(0,1fr)_4rem] items-center gap-2';
   const cells = (row: Row, isCurrent: boolean) => (
     <>
       <span className="flex text-accent-text">
-        {isCurrent && <Check aria-hidden size={15} strokeWidth={2.4} />}
+        {isCurrent && <Check aria-hidden size={15} strokeWidth={2.4} className="fade-in" />}
       </span>
       <RegionBadge region={row.node?.region ?? null} />
       <span className={['truncate', isCurrent ? 'font-semibold' : ''].join(' ')}>
@@ -668,15 +686,16 @@ function MemberList({
     </>
   );
 
-  const box = '-m-1 flex max-h-[28rem] flex-col gap-0.5 overflow-y-auto p-1';
+  const box = 'relative flex flex-col gap-0.5';
   if (selectable) {
     return (
-      <div role="radiogroup" aria-label={label} className={box}>
+      <div ref={radioRef} role="radiogroup" aria-label={label} className={box}>
         {rows.map((row) => {
           const checked = row.name === current;
           return (
             <button
               key={row.name}
+              data-motion-key={row.name}
               type="button"
               role="radio"
               aria-checked={checked}
@@ -686,11 +705,18 @@ function MemberList({
               }}
               className={[
                 grid,
-                'min-h-11 shrink-0 rounded-lg px-2 text-left text-sm outline-none',
+                'relative isolate min-h-11 shrink-0 rounded-lg px-2 text-left text-sm outline-none',
                 'focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 motion-safe:transition-colors',
-                checked ? 'bg-accent-soft' : 'hover:bg-surface-2',
+                checked ? '' : 'hover:bg-surface-2',
               ].join(' ')}
             >
+              {checked && (
+                <Flip
+                  id="proxy-member"
+                  duration={360}
+                  className="absolute inset-0 -z-1 rounded-lg bg-accent-soft"
+                />
+              )}
               {cells(row, checked)}
             </button>
           );
@@ -699,10 +725,11 @@ function MemberList({
     );
   }
   return (
-    <ul aria-label={label} className={box}>
+    <ul ref={plainRef} aria-label={label} className={box}>
       {rows.map((row) => (
         <li
           key={row.name}
+          data-motion-key={row.name}
           className={[grid, 'min-h-11 shrink-0 rounded-lg px-2 text-sm select-text'].join(' ')}
         >
           {cells(row, row.name === current)}

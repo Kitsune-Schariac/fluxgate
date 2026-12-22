@@ -116,22 +116,28 @@
   padding-bottom: var(--sa-bottom);
 }
 
-/* 底部弹层从下往上浮出：只动 transform 和 opacity。减弱动态效果时不加动画，直接出现 */
-@keyframes sheet-in {
+/* 手机上没有悬停，Tailwind 的 hover: 在触屏上不生效：统一给一个按下的反馈，代替系统的蓝色闪块 */
+:root[data-shell='mobile'] :is(button, summary) {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:root[data-shell='mobile'] :is(button, summary):active:not(:disabled) {
+  opacity: 0.6;
+}
+
+/* 手机切页时盖在上面的那一层：影子投在左边缘，静止时正好在屏幕外 */
+.pane {
+  box-shadow: -8px 0 24px rgb(0 0 0 / 0.08);
+}
+
+@keyframes fade-in {
   from {
-    transform: translateY(12%);
     opacity: 0;
-  }
-  to {
-    transform: translateY(0);
-    opacity: 1;
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .sheet-in {
-    animation: sheet-in 180ms ease-out;
-  }
+.fade-in {
+  animation: fade-in 200ms ease-out;
 }
 
 html,

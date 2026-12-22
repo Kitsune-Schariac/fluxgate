@@ -11,10 +11,13 @@ import {
 } from '../lib/ipc';
 import { IS_ANDROID } from '../lib/platform';
 
+/** 连接 / 断开命令返回后，最多再等服务这么久 */
+const SETTLE_MS = 10_000;
+
 export interface VpnController {
   /** 服务是否在跑、最近一次失败原因；还没读到为 null */
   state: VpnState | null;
-  /** 连接 / 断开请求进行中 */
+  /** 连接 / 断开进行中：从点下去到服务真的跑起来（或停掉、报错） */
   busy: boolean;
   /** 本次操作或服务回调给出的错误，界面直接显示 */
   error: string | null;
@@ -35,6 +38,9 @@ export interface VpnController {
 export function useVpn(): VpnController {
   const [state, setState] = useState<VpnState | null>(null);
   const [busy, setBusy] = useState(false);
+  // 连接 / 断开命令只是把系统服务叫起来，很快就返回，服务要再过一两秒才真的变。
+  // 这段时间记着要等到哪个状态，不然界面会闪回「未连接」
+  const [target, setTarget] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -55,6 +61,7 @@ export function useVpn(): VpnController {
     const timer = window.setInterval(read, 2000);
     onVpnError((message) => {
       if (cancelled) return;
+      setTarget(null);
       setError(message);
       setState((prev) => (prev === null ? prev : { ...prev, error: message }));
     })
@@ -72,6 +79,34 @@ export function useVpn(): VpnController {
       unlisten?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (target === null) return;
+    let cancelled = false;
+    const startedAt = Date.now();
+    let timer = 0;
+    const check = () => {
+      vpnStatus()
+        .then((next) => {
+          if (cancelled) return;
+          setState(next);
+          if (next.running === target) setTarget(null);
+        })
+        .catch(() => {
+          // 读不到就等下一轮，到时限为止
+        })
+        .finally(() => {
+          if (cancelled) return;
+          if (Date.now() - startedAt > SETTLE_MS) setTarget(null);
+          else timer = window.setTimeout(check, 250);
+        });
+    };
+    check();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [target]);
 
   const authorize = useCallback(async (): Promise<string | null> => {
     try {
@@ -98,7 +133,7 @@ export function useVpn(): VpnController {
       const denied = await authorize();
       if (denied !== null) return denied;
       await vpnConnect();
-      setState(await vpnStatus());
+      setTarget(true);
       return null;
     } catch (e: unknown) {
       const message = errorMessage(e);
@@ -114,7 +149,7 @@ export function useVpn(): VpnController {
     setError(null);
     try {
       await vpnDisconnect();
-      setState(await vpnStatus());
+      setTarget(false);
     } catch (e: unknown) {
       setError(errorMessage(e));
     } finally {
@@ -126,5 +161,5 @@ export function useVpn(): VpnController {
     setError(null);
   }, []);
 
-  return { state, busy, error, authorize, connect, disconnect, clearError };
+  return { state, busy: busy || target !== null, error, authorize, connect, disconnect, clearError };
 }
