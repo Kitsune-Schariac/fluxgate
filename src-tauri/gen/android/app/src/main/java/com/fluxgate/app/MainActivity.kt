@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -39,8 +41,20 @@ class MainActivity : TauriActivity() {
     // Activity 重建时 intent 还是最初那个：只在首次创建时消费，避免重复导入同一份配置
     if (savedInstanceState == null) handleIncomingIntent(intent)
     Log.i("FluxGate", "MainActivity.onCreate id=$id restored=${savedInstanceState != null}")
-    // Activity 被回收后 wry 删掉了它的 webview；Rust 发现 Tauri 还在、main 窗口没了就重建
-    NativeBridge.nativeOnActivityCreated()
+    // Activity 被回收后 wry 删掉了它的 webview；Rust 发现 Tauri 还在、main 窗口没了就重建。
+    // 旧 Activity 还没销毁时（覆盖升级后系统会带 CLEAR_TASK 自己重开一次）main 还挂在它身上，
+    // 这时建不了，留给它的 onDestroy 来通知
+    liveCount++
+    if (liveCount == 1) NativeBridge.nativeOnActivityCreated()
+  }
+
+  override fun onDestroy() {
+    super.onDestroy()
+    liveCount--
+    if (liveCount == 0) return
+    // 还有新的 Activity 在等窗口。wry 按窗口名清理旧 webview 的回调，消息走主线程的管道，刚刚才发出：
+    // 抢在它前面建，新窗口的回调会被一起清掉，页面拿不到脚本，还是白屏
+    Handler(Looper.getMainLooper()).postDelayed({ NativeBridge.nativeOnActivityCreated() }, 100)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -184,5 +198,8 @@ class MainActivity : TauriActivity() {
 
   private companion object {
     const val MAX_IMPORT_BYTES = 16 * 1024 * 1024
+
+    /** 已创建、还没销毁的 MainActivity 个数，只在主线程读写 */
+    var liveCount = 0
   }
 }
