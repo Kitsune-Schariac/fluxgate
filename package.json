@@ -17,7 +17,8 @@
     "check:android": "node scripts/check-android.mjs",
     "android:init": "node scripts/android.mjs init",
     "android:dev": "node scripts/android.mjs dev",
-    "android:build": "node scripts/android.mjs build --apk --target aarch64"
+    "android:build": "node scripts/android.mjs build --apk --target aarch64",
+    "release-manifest": "node scripts/release-manifest.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

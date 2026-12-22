@@ -10,7 +10,7 @@ import {
   Sun,
   Upload,
 } from 'lucide-react';
-import { useEffect, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 
 import {
   AndroidExportDialog,
@@ -21,10 +21,13 @@ import { Field } from '../components/Field';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
+import { UpdateDetails } from '../components/UpdateDetails';
+import { reducedMotion } from '../desktop/motion';
 import type { CoreStatusController } from '../hooks/useCoreStatus';
 import { useRouting } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
 import { useToast } from '../hooks/useToast';
+import type { UpdateController } from '../hooks/useUpdate';
 import {
   appListPermission,
   batteryOptimization as readBattery,
@@ -70,11 +73,13 @@ import {
   PRIMARY_BUTTON,
 } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
+import { BUSY_PHASES, pendingRelease, updateSummary } from '../lib/update';
 
 interface SettingsPageProps {
   theme: ThemeController;
   /** App 顶层的那一份：改端口、局域网共享后，别处看到的是同一个状态 */
   core: CoreStatusController;
+  update: UpdateController;
   focus: Issue['location'] | null;
   /** Android：打开「分应用代理」二级页 */
   onOpenPerApp?: () => void;
@@ -93,16 +98,34 @@ const DNS_OPTIONS: readonly SegmentOption<DnsMode>[] = [
 
 const OVERRIDE_PLACEHOLDER = 'log-level: debug\nsniffer:\n  enable: true';
 
-export function SettingsPage({ theme, core, focus, onOpenPerApp }: SettingsPageProps) {
+export function SettingsPage({ theme, core, update, focus, onOpenPerApp }: SettingsPageProps) {
   const routing = useRouting();
   const settings = routing.state.status === 'ready' ? routing.state.routing.settings : null;
   const source = routing.state.status === 'ready' ? routing.state.routing.source : null;
+  const release = pendingRelease(update.status);
+  const about = useRef<HTMLDivElement>(null);
   const dnsProvider =
     source?.providesDns === true ? (source.subscriptionName ?? '未命名订阅') : null;
 
   return (
     <>
       <div className="flex flex-col gap-4">
+        {/* 更新在最底下的「关于」里，从标记点进来要能一步到位 */}
+        {release !== null && (
+          <button
+            type="button"
+            onClick={() => {
+              about.current?.scrollIntoView({
+                block: 'start',
+                behavior: reducedMotion() ? 'auto' : 'smooth',
+              });
+            }}
+            className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-surface px-4 text-left text-sm shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <span className="min-w-0 flex-1">有新版本 {release.version}</span>
+            <ChevronRight aria-hidden size={16} className="shrink-0 text-fg-muted" />
+          </button>
+        )}
         <Panel title="外观">
           <div className="flex items-center justify-between gap-4">
             <span id="theme-label" className="text-sm">
@@ -189,7 +212,9 @@ export function SettingsPage({ theme, core, focus, onOpenPerApp }: SettingsPageP
         </Panel>
         {/* Android 的导出导入走系统文档选择器（design §7） */}
         <AndroidTransferPanel onImported={routing.reload} />
-        <AboutPanel core={core} />
+        <div ref={about}>
+          <AboutPanel core={core} update={update} />
+        </div>
       </div>
     </>
   );
@@ -554,7 +579,7 @@ function AndroidTransferPanel({ onImported }: { onImported: () => void }) {
 }
 
 /** 关于：版本、数据位置、内核运行方式。原来在概览页，日常用不到，放到设置最后 */
-function AboutPanel({ core }: { core: CoreStatusController }) {
+function AboutPanel({ core, update }: { core: CoreStatusController; update: UpdateController }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -612,6 +637,44 @@ function AboutPanel({ core }: { core: CoreStatusController }) {
           {status.error}
         </p>
       )}
+      <div className="mt-3 border-t border-line">
+        {/* 单独包一层：SettingRow 自带的下边线会贴着更新说明 */}
+        <div>
+          <SettingRow
+            title="检查更新"
+            hint=""
+            action={
+              <button
+                type="button"
+                className={BUTTON_TALL}
+                disabled={update.status === null || BUSY_PHASES.includes(update.status.state.phase)}
+                onClick={update.check}
+              >
+                检查更新
+              </button>
+            }
+          >
+            <p role="status" className="mt-0.5 text-xs leading-5 text-fg-muted">
+              {updateSummary(update.status)}
+            </p>
+          </SettingRow>
+        </div>
+        <UpdateDetails update={update} />
+        <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm">自动检查更新</p>
+            <p className="mt-0.5 text-xs leading-5 text-fg-muted">
+              启动后和每 24 小时检查一次，只提示，不会自动下载
+            </p>
+          </div>
+          <Switch
+            label="自动检查更新"
+            checked={update.status?.autoCheck ?? true}
+            disabled={update.status === null}
+            onChange={update.setAutoCheck}
+          />
+        </div>
+      </div>
     </Panel>
   );
 }

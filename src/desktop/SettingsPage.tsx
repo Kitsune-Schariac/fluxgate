@@ -12,11 +12,13 @@ import {
 import { ExportDialog, ImportConfirmDialog, ImportReportDialog } from '../components/ConfigTransfer';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
+import { UpdateDetails } from '../components/UpdateDetails';
 import { useAutostart } from '../hooks/useAutostart';
 import type { CoreStatusController } from '../hooks/useCoreStatus';
 import type { RoutingController } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
 import { useToast } from '../hooks/useToast';
+import type { UpdateController } from '../hooks/useUpdate';
 import { ACCENT_PRESETS, readableOn } from '../lib/accent';
 import {
   configBackupDir,
@@ -39,6 +41,7 @@ import {
 } from '../lib/ipc';
 import { SCORE_VARIABLES } from '../lib/routing';
 import type { ThemePreference } from '../lib/theme';
+import { BUSY_PHASES, pendingRelease, updateSummary } from '../lib/update';
 import { Flip } from './Flip';
 import { reducedMotion } from './motion';
 
@@ -67,11 +70,13 @@ type SectionId = (typeof SECTIONS)[number]['id'];
 export function SettingsPage({
   theme,
   core,
+  update,
   routing: { state, reload },
   focus,
 }: {
   theme: ThemeController;
   core: CoreStatusController;
+  update: UpdateController;
   routing: RoutingController;
   focus: Issue['location'] | null;
 }) {
@@ -131,6 +136,11 @@ export function SettingsPage({
             >
               {id === active && <Flip id="settings" className="thumb" />}
               {label}
+              {id === 'about' && pendingRelease(update.status) !== null && (
+                <span className="dot ml-auto text-accent-text">
+                  <span className="sr-only">有新版本</span>
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -218,7 +228,7 @@ export function SettingsPage({
           <Transfer onImported={reload} />
         </Section>
         <Section id="about">
-          <About core={core} />
+          <About core={core} update={update} />
         </Section>
       </div>
     </div>
@@ -864,7 +874,7 @@ function Transfer({ onImported }: { onImported: () => void }) {
   );
 }
 
-function About({ core }: { core: CoreStatusController }) {
+function About({ core, update }: { core: CoreStatusController; update: UpdateController }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { status } = core;
@@ -901,6 +911,27 @@ function About({ core }: { core: CoreStatusController }) {
         error={error === null ? null : `读取应用信息失败：${error}`}
       >
         <span className="text-fg-muted select-text">{info?.version}</span>
+      </Setting>
+      <div className="border-t border-line">
+        <Setting title="检查更新" hint={<span role="status">{updateSummary(update.status)}</span>}>
+          <button
+            type="button"
+            className="btn"
+            disabled={update.status === null || BUSY_PHASES.includes(update.status.state.phase)}
+            onClick={update.check}
+          >
+            检查更新
+          </button>
+        </Setting>
+        <UpdateDetails update={update} />
+      </div>
+      <Setting title="自动检查更新" hint="启动后和每 24 小时检查一次，只提示，不会自动下载">
+        <Switch
+          label="自动检查更新"
+          checked={update.status?.autoCheck ?? true}
+          disabled={update.status === null}
+          onChange={update.setAutoCheck}
+        />
       </Setting>
       <Setting title="数据目录">
         <span className="break-all text-fg-muted select-text">{info?.dataDir}</span>

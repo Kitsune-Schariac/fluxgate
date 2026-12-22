@@ -34,6 +34,8 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_BINARY, RRF_RT_REG_BINARY, RegGetValueW, RegSetKeyValueW,
 };
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// 设置了 KILL_ON_JOB_CLOSE 的 Job 对象。降级模式下 App 拉起的 fluxgate-svc 放进来，
 /// App 无论正常退出还是崩溃，句柄关闭时服务（以及它管理的内核）都会一并结束，不会残留一个监听端口的孤儿内核。
@@ -233,6 +235,28 @@ fn notify_settings_changed() {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// 打开网址或运行程序。程序要求管理员权限时会弹确认框，这里一直阻塞到用户选完；
+/// 用户点「否」返回 `ERROR_CANCELLED`。
+pub fn shell_open(target: &str, args: &str) -> io::Result<()> {
+    let (verb, target, args) = (wide("open"), wide(target), wide(args));
+    // SAFETY: 三个字符串都以 0 结尾，活到调用返回；窗口句柄和工作目录允许为空
+    let result = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            args.as_ptr(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // 返回值大于 32 才算成功，具体原因在 GetLastError 里
+    if result as usize <= 32 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub fn query_proxy() -> io::Result<ProxySnapshot> {

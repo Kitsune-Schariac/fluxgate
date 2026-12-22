@@ -1,6 +1,7 @@
 // 开发用的假后端：在普通浏览器里打开 `pnpm dev` 就能看到全部页面，不用起 Tauri 和内核。
 // 只由 main.tsx 在开发模式、且不在 Tauri 里时动态加载，生产构建不会带上。
-// 用 URL 的 ?scene= 换场景：off（没接管流量）、empty（没有订阅）、fault（内核故障）、many（500 条连接）、noproc（没开识别进程）
+// 用 URL 的 ?scene= 换场景：off（没接管流量）、empty（没有订阅）、fault（内核故障）、many（500 条连接）、noproc（没开识别进程）、
+// update（有新版本，能走完下载）、updatefail（检查和下载都失败）
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 
@@ -23,6 +24,9 @@ import type {
   Subscription,
   Target,
   TrafficPoint,
+  Release,
+  UpdateState,
+  UpdateStatus,
 } from '../lib/ipc';
 
 const scene = new URLSearchParams(window.location.search).get('scene') ?? '';
@@ -313,7 +317,62 @@ let realtime = false;
 let logLevel: string | null = null;
 type Args = Record<string, unknown>;
 
+const RELEASE: Release = {
+  version: '0.3.0',
+  publishedAt: '2026-12-30T03:00:00Z',
+  notes: '可以在应用里检查和安装更新了。\n修复 Android 升级后偶尔白屏。\n连接页在几千条连接时更省内存。',
+  asset: { url: '', size: 23_828_645, sha256: '' },
+};
+let update: UpdateStatus = {
+  currentVersion: '0.2.0',
+  autoCheck: true,
+  lastCheckedAt: now() - 7200,
+  state: scene === 'update' ? { phase: 'available', release: RELEASE } : { phase: 'idle' },
+};
+let cancelUpdate = false;
+const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+function setUpdate(state: UpdateState): UpdateStatus {
+  update = { ...update, state };
+  void emit('update-status', update);
+  return update;
+}
+async function mockCheck() {
+  setUpdate({ phase: 'checking' });
+  await pause(800);
+  if (scene === 'updatefail') {
+    return setUpdate({ phase: 'failed', message: '请求超时（经代理时：连接失败）', release: null });
+  }
+  update = { ...update, lastCheckedAt: now() };
+  return setUpdate(scene === 'update' ? { phase: 'available', release: RELEASE } : { phase: 'upToDate' });
+}
+async function mockDownload() {
+  cancelUpdate = false;
+  for (let i = 0; i <= 20; i += 1) {
+    setUpdate({ phase: 'downloading', release: RELEASE, received: (RELEASE.asset.size * i) / 20 });
+    await pause(200);
+    // 类型收窄看不到 await 期间的改写
+    if (cancelUpdate as boolean) return setUpdate({ phase: 'available', release: RELEASE });
+  }
+  return setUpdate({ phase: 'ready', release: RELEASE });
+}
+
 const handlers: Record<string, (args: Args) => unknown> = {
+  get_update_status: () => update,
+  check_update: mockCheck,
+  set_update_auto_check: (args) => {
+    update = { ...update, autoCheck: args.enabled as boolean };
+    return setUpdate(update.state);
+  },
+  download_update: mockDownload,
+  cancel_update_download: () => {
+    cancelUpdate = true;
+  },
+  install_update: async () => {
+    setUpdate({ phase: 'installing', release: RELEASE });
+    await pause(1500);
+    setUpdate({ phase: 'ready', release: RELEASE });
+  },
+  open_release_page: () => undefined,
   get_app_info: () => ({ version: '0.1.0', dataDir: 'C:\\ProgramData\\FluxGate', dbPath: 'C:\\ProgramData\\FluxGate\\fluxgate.db', schemaVersion: 14, platform: 'windows' }),
   list_network_interfaces: () => ({
     detected: '以太网',

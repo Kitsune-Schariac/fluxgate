@@ -13,6 +13,7 @@ import { useRealtimeTraffic, type RealtimeTraffic } from './hooks/useRealtimeTra
 import { useRouting } from './hooks/useRouting';
 import { useTheme, type ThemeController } from './hooks/useTheme';
 import { useToast } from './hooks/useToast';
+import { useUpdate, type UpdateController } from './hooks/useUpdate';
 import {
   configBackupDir,
   errorMessage,
@@ -24,6 +25,7 @@ import {
 import { IS_ANDROID } from './lib/platform';
 import { readLastPage, writeLastPage } from './lib/prefs';
 import { pageOfIssue, type RulePrefill } from './lib/routing';
+import { pendingRelease } from './lib/update';
 import type { NavItem, PageId } from './navigation';
 import { AndroidDebugPage } from './pages/AndroidDebugPage';
 import { ConnectionsPage } from './pages/ConnectionsPage';
@@ -39,6 +41,7 @@ import { SubscriptionsPage } from './pages/SubscriptionsPage';
 export interface Shared {
   theme: ThemeController;
   core: CoreStatusController;
+  update: UpdateController;
   traffic: RealtimeTraffic;
   routing: Routing | null;
   delays: DelaysController;
@@ -71,6 +74,7 @@ function Shell() {
   const core = useCoreStatus();
   const traffic = useRealtimeTraffic();
   const compile = useCompileStatus();
+  const update = useUpdate();
   const appliedAt = compile?.appliedAt ?? null;
   const running = core.status?.core.state === 'running';
   const routingState = useRouting();
@@ -125,6 +129,7 @@ function Shell() {
   const shared: Shared = {
     theme,
     core,
+    update,
     traffic,
     routing,
     delays,
@@ -146,6 +151,7 @@ function Shell() {
           page={page}
           theme={theme}
           compile={compile}
+          hasUpdate={pendingRelease(update.status) !== null}
           onLocate={onLocate}
           renderPage={(item, intents) => renderPage(item, { ...shared, ...intents })}
         />
@@ -161,6 +167,7 @@ function Shell() {
       onGo={go}
       theme={theme}
       core={core}
+      update={update}
       traffic={traffic}
       compile={compile}
       routing={routingState}
@@ -195,6 +202,7 @@ function renderPage(item: NavItem, shared: Shared) {
         <SettingsPage
           theme={shared.theme}
           core={shared.core}
+          update={shared.update}
           focus={shared.focus}
           onOpenPerApp={() => {
             shared.onOpenPage('per-app');

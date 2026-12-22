@@ -34,11 +34,13 @@ function renderShell({
   compile = OK,
   onLocate = vi.fn(),
   vetoLeave = false,
+  hasUpdate = false,
 }: {
   page?: 'home' | 'settings';
   compile?: CompileStatus;
   onLocate?: (location: Issue['location']) => void;
   vetoLeave?: boolean;
+  hasUpdate?: boolean;
 } = {}) {
   const openGroup = vi.fn();
   const addRule = vi.fn();
@@ -47,6 +49,7 @@ function renderShell({
       page={page}
       theme={theme}
       compile={compile}
+      hasUpdate={hasUpdate}
       onLocate={onLocate}
       renderPage={(item: NavItem, intents) => (
         <div>
@@ -121,6 +124,13 @@ describe('MobileShell', () => {
 
     await user.click(screen.getByRole('button', { name: '规则' }));
     expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
+  });
+
+  it('marks the way to settings when an update is available', async () => {
+    const user = userEvent.setup();
+    renderShell({ hasUpdate: true });
+    await user.click(screen.getByRole('button', { name: '更多，有新版本' }));
+    expect(screen.getByRole('button', { name: '设置有新版本' })).toBeDefined();
   });
 
   it('opens the more list and a secondary page, then goes back to the list', async () => {

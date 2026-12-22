@@ -15,6 +15,7 @@ use fluxgate_core::core::Mode;
 use fluxgate_core::error::{AppError, AppResult};
 use fluxgate_core::per_app::{self, PerAppConfig};
 use fluxgate_core::transfer::ImportReport;
+use fluxgate_core::update::{RELEASE_PAGE, UpdateManager};
 
 use super::call_vpn_plugin;
 
@@ -352,4 +353,35 @@ pub fn take_pending_import() -> PendingImport {
             error: None,
         },
     }
+}
+
+// ---- 应用更新的安装（12-22-app-update design §4） ----
+
+/// 调系统安装器。打开它就返回，状态退回「可以安装」：真装上时系统会结束本进程，没装还能再点。
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    updates: State<'_, Arc<UpdateManager>>,
+) -> AppResult<()> {
+    let (path, _) = updates.begin_install()?;
+    let result = call_vpn_plugin::<serde_json::Value>(
+        &app,
+        "install_apk",
+        serde_json::json!({ "path": path }),
+    )
+    .await;
+    updates.end_install();
+    result.map(|_| ()).map_err(AppError::Update)
+}
+
+#[tauri::command]
+pub async fn open_release_page(app: AppHandle) -> AppResult<()> {
+    call_vpn_plugin::<serde_json::Value>(
+        &app,
+        "open_url",
+        serde_json::json!({ "url": RELEASE_PAGE }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(AppError::Update)
 }

@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.util.Base64
 import android.util.Log
 import androidx.activity.result.ActivityResult
+import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.PermissionCallback
@@ -25,6 +26,7 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONArray
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.Executors
@@ -52,6 +54,10 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     /** 用户取消后末知文件名时用它回显 */
     @Volatile
     private var pendingExportName: String = "fluxgate-config.json"
+
+    /** 去授权「安装未知应用」期间记住要装的包，回来接着装 */
+    @Volatile
+    private var pendingApk: File? = null
 
     private companion object {
         /**
@@ -367,6 +373,75 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject().put("requested", true))
         } catch (e: Exception) {
             invoke.reject("系统没有电池优化设置页：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * 装更新包（已由 Rust 校验过）。没有「安装未知应用」授权时先打开本应用的授权页，回来再接着装；
+     * 有的系统会在授权后结束进程，那种情况下安装包还在，用户再点一次即可。
+     */
+    @Command
+    fun install_apk(invoke: Invoke) {
+        val file = File(invoke.getArgs().optString("path", ""))
+        if (!file.isFile) {
+            invoke.reject("安装包不见了，请重新下载")
+            return
+        }
+        pendingApk = file
+        if (packageManager.canRequestPackageInstalls()) {
+            openInstaller(invoke)
+            return
+        }
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${app.packageName}"),
+        )
+        try {
+            startActivityForResult(invoke, intent, "onInstallAllowed")
+        } catch (e: Exception) {
+            invoke.reject("系统没有「安装未知应用」设置页：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    @ActivityCallback
+    fun onInstallAllowed(invoke: Invoke, result: ActivityResult) {
+        // 这个设置页不返回结果码，直接看授权状态
+        if (packageManager.canRequestPackageInstalls()) {
+            openInstaller(invoke)
+        } else {
+            invoke.reject("需要先允许 FluxGate 安装未知应用")
+        }
+    }
+
+    private fun openInstaller(invoke: Invoke) {
+        val file = pendingApk
+        if (file == null) {
+            invoke.reject("安装包不见了，请重新下载")
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            // 不等安装器的结果：装上时本进程会被系统结束，取消时回调也可能丢，等着只会让按钮一直停用
+            app.startActivity(intent)
+            invoke.resolve()
+        } catch (e: Exception) {
+            Log.w(FluxVpnService.TAG, "打开系统安装器失败", e)
+            invoke.reject("无法打开系统安装器：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    @Command
+    fun open_url(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(invoke.getArgs().optString("url", "")))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            app.startActivity(intent)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("没有可用的浏览器：${e.message ?: e.javaClass.simpleName}")
         }
     }
 

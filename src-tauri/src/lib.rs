@@ -130,6 +130,7 @@ pub fn run() {
             app.manage(Arc::clone(core.engine()));
             app.manage(Arc::clone(core.stats()));
             app.manage(Arc::clone(core.subscriptions()));
+            app.manage(Arc::clone(core.updates()));
             #[cfg(windows)]
             build_tray(app.handle(), core.core())?;
             app.manage(core);
@@ -202,6 +203,15 @@ pub fn run() {
             commands::export_config,
             commands::import_config,
             commands::config_backup_dir,
+            commands::get_update_status,
+            commands::check_update,
+            commands::set_update_auto_check,
+            commands::download_update,
+            commands::cancel_update_download,
+            #[cfg(windows)]
+            commands::install_update,
+            #[cfg(windows)]
+            commands::open_release_page,
             // Android 专属（src/android/commands.rs）：desktop 构建里这些模块不存在，match 分支按 cfg 去掉
             #[cfg(target_os = "android")]
             android::commands::vpn_prepare,
@@ -241,6 +251,10 @@ pub fn run() {
             android::commands::save_export_text,
             #[cfg(target_os = "android")]
             android::commands::take_pending_import,
+            #[cfg(target_os = "android")]
+            android::commands::install_update,
+            #[cfg(target_os = "android")]
+            android::commands::open_release_page,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");
