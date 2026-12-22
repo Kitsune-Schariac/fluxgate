@@ -11,6 +11,7 @@ import {
 } from 'react';
 
 import { Switch } from '../components/Switch';
+import { useListMotion } from '../hooks/useListMotion';
 import { useRouting } from '../hooks/useRouting';
 import { useToast } from '../hooks/useToast';
 import {
@@ -30,7 +31,7 @@ import {
   type Target,
 } from '../lib/ipc';
 import { parseMatch } from '../lib/quickRule';
-import { indexAtCenters } from '../lib/reorder';
+import { indexAtCenters, reorderTo } from '../lib/reorder';
 import {
   inputOf,
   parseBaseRule,
@@ -73,6 +74,8 @@ interface Press {
   active: boolean;
   /** 按下时各行的中心 y（不含后来的平移），滚动时按 scrollTop 差修正 */
   centers: number[];
+  /** 被拖那一行占的高度（含行距）：让位的行就挪这么多 */
+  height: number;
   startScrollTop: number;
 }
 
@@ -88,11 +91,28 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
   const frameRef = useRef<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [dragOffset, setDragOffset] = useState(0);
+  const [dragHeight, setDragHeight] = useState(0);
+  // 松手后先按新顺序显示，不等后端回读；读到新的 routing 就以它为准
+  const [dropped, setDropped] = useState<{ ids: number[]; routing: Routing } | null>(null);
+  const [dropCount, setDropCount] = useState(0);
   // 减弱动态效果时不挪动行，只高亮落点
   const [reduceMotion] = useState(
     () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   );
   const focusKey = focus?.kind === 'rule' && focus.id !== null ? `rule-${String(focus.id)}` : null;
+
+  const routingNow = state.status === 'ready' ? state.routing : null;
+  const rules = useMemo(() => {
+    const list = routingNow?.overrideRules ?? [];
+    if (dropped === null || dropped.routing !== routingNow) return list;
+    return dropped.ids.flatMap((id) => list.find((r) => r.id === id) ?? []);
+  }, [routingNow, dropped]);
+  // dropCount：松手但顺序没变时也要让那一行滑回原位
+  const captureRows = useListMotion(
+    listRef,
+    `${rules.map((r) => String(r.id)).join()}|${String(dropCount)}`,
+    true,
+  );
 
   // 页面随时可能被切走：停掉还在跑的跟手循环和长按计时
   useEffect(
@@ -120,7 +140,6 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
   }
 
   const { routing, nodes } = state;
-  const rules = routing.overrideRules;
 
   const run = (p: Promise<unknown>) => {
     setError(null);
@@ -156,7 +175,7 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
   };
 
   // ---- 长按拖动 ----
-  // 行不参与换位：被找的那一行跟着手指平移（只改 transform），落点用高亮行表示，松手才一次性落库
+  // 被拖的那一行跟着手指平移，中间的行挪开一格让位，都只改 transform；松手才一次性落库
   const resetPress = () => {
     if (pressRef.current !== null) window.clearTimeout(pressRef.current.timer);
     pressRef.current = null;
@@ -185,7 +204,8 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
       press.index = next;
       setDropIndex(next);
     }
-    setDragOffset(press.y - press.startY);
+    // 自动滚动时整个列表在动，把滚掉的距离补上，行才一直贴着手指
+    setDragOffset(press.y - press.startY + shift);
     // 手指靠近上下边缘时自动滚动：长列表里拖动时目标行常常在屏幕外
     if (container !== null) {
       const rect = container.getBoundingClientRect();
@@ -205,6 +225,13 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
             const rect = item.getBoundingClientRect();
             return rect.top + rect.height / 2;
           });
+    const row = list?.children[press.index];
+    // 相邻两行顶边的距离就是一格；只有一行时用自己的高度
+    press.height =
+      row instanceof HTMLElement && list !== null
+        ? row.offsetHeight + (Number.parseFloat(getComputedStyle(list).rowGap) || 0)
+        : 0;
+    setDragHeight(press.height);
     press.startScrollTop = list === null ? 0 : (scrollParentOf(list)?.scrollTop ?? 0);
     press.active = true;
     setDragId(id);
@@ -228,6 +255,7 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
       index,
       active: false,
       centers: [],
+      height: 0,
       startScrollTop: 0,
       timer: window.setTimeout(() => {
         startPress(id);
@@ -248,16 +276,30 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
     const press = pressRef.current;
     if (press === null) return;
     const { active, id, index } = press;
+    if (active) {
+      captureRows();
+      setDropCount((n) => n + 1);
+    }
     resetPress();
     const from = rules.findIndex((r) => r.id === id);
     if (!active || index === from) return;
     setError(null);
+    setDropped({
+      ids: reorderTo(
+        rules.map((r) => r.id),
+        id,
+        index,
+      ),
+      routing,
+    });
     moveRuleTo(id, index)
       .then(reload)
       .catch((err: unknown) => {
+        setDropped(null);
         setError(errorMessage(err));
       });
   };
+  const dragFrom = dragId === null ? -1 : rules.findIndex((r) => r.id === dragId);
 
   return (
     <>
@@ -305,13 +347,22 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
               还没有覆盖规则。在上面输入域名，选好出口就能添加。
             </p>
           ) : (
-            <ol ref={listRef} className="flex flex-col gap-0.5" aria-label="覆盖规则列表">
+            <ol ref={listRef} className="relative flex flex-col gap-0.5" aria-label="覆盖规则列表">
               {rules.map((rule, index) => {
                 const invalid = rule.invalid;
                 const muted = !rule.enabled || invalid !== null;
                 const label = `第 ${String(index + 1)} 条规则`;
                 const dragging = dragId === rule.id;
-                const dropTarget = dragId !== null && dropIndex === index;
+                const dropTarget = reduceMotion && dragId !== null && dropIndex === index;
+                // 落点和原位之间的行往空出来的那一格挪
+                const yieldBy =
+                  reduceMotion || dragFrom < 0 || dropIndex === null || dragging
+                    ? 0
+                    : index > dragFrom && index <= dropIndex
+                      ? -dragHeight
+                      : index < dragFrom && index >= dropIndex
+                        ? dragHeight
+                        : 0;
                 const toggle = (enabled: boolean) => {
                   run(updateRule(rule.id, { ...inputOf(rule), enabled }));
                 };
@@ -319,11 +370,14 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
                   <li
                     key={rule.id}
                     id={`rule-${String(rule.id)}`}
+                    data-motion-key={String(rule.id)}
                     style={
                       // 只动 transform：不触发重排，滚动和绘制都稳
                       dragging && !reduceMotion
-                        ? { transform: `translateY(${String(dragOffset)}px) scale(0.98)` }
-                        : undefined
+                        ? { transform: `translateY(${String(dragOffset)}px)` }
+                        : yieldBy !== 0
+                          ? { transform: `translateY(${String(yieldBy)}px)` }
+                          : undefined
                     }
                     className={[
                       'flex flex-col gap-1 rounded-lg px-2 py-1',
@@ -331,6 +385,9 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
                       // 拖着的是浮起来的一张卡片，不能透出下面的行
                       dropTarget ? 'ring-2 ring-accent' : '',
                       dragging ? 'relative z-10 rounded-lg bg-surface shadow-lg' : '',
+                      dragId !== null && !dragging
+                        ? 'motion-safe:transition-transform motion-safe:duration-200'
+                        : '',
                       muted ? 'text-fg-muted' : '',
                     ].join(' ')}
                   >
@@ -593,7 +650,7 @@ function QuickAdd({
         <input
           id={inputId}
           // 输入框独占一行，否则「走」会被挤到行尾、和下拉框分开
-          className={[INPUT, 'h-11 font-mono text-xs'].join(' ')}
+          className={[INPUT, 'font-mono text-xs'].join(' ')}
           placeholder="openai.com"
           spellCheck={false}
           autoFocus={prefill !== null}
@@ -611,7 +668,7 @@ function QuickAdd({
         </label>
         <select
           id={targetId}
-          className={[CONTROL, 'h-11 max-w-48'].join(' ')}
+          className={[CONTROL, 'max-w-48'].join(' ')}
           value={targetKey(target)}
           disabled={busy}
           onChange={(e) => {
@@ -658,7 +715,7 @@ function QuickAdd({
         <button
           type="button"
           onClick={onService}
-          className="flex items-center gap-1 rounded text-accent-text outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex h-11 items-center gap-1 rounded text-accent-text outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
         >
           <Zap aria-hidden size={13} />
           按服务添加（Netflix、OpenAI…）
@@ -846,7 +903,7 @@ function Collapsible({
             onClick={() => {
               setOpen((v) => !v);
             }}
-            className="flex items-center gap-1.5 rounded-md px-1.5 py-0.5 outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent"
+            className="flex h-11 items-center gap-1.5 rounded-md px-1.5 outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent"
           >
             <ChevronRight
               aria-hidden

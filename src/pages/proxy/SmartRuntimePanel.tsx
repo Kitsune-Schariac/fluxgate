@@ -58,7 +58,7 @@ export function SmartRuntimePanel({ groupName }: SmartRuntimePanelProps) {
         {group.nodes.length > 0 && (
           // 十列指标平时用不上，默认收起，只在排查切换原因时展开
           <details className="group">
-            <summary className="flex w-fit cursor-pointer items-center gap-1 rounded-md text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-accent">
+            <summary className="flex h-11 w-fit cursor-pointer items-center gap-1 rounded-md text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-accent">
               <ChevronRight aria-hidden size={14} className="text-fg-muted group-open:rotate-90 motion-safe:transition-transform" />
               每个节点的指标与分数
             </summary>
@@ -216,7 +216,7 @@ function History({ events }: { events: SwitchEvent[] }) {
                     setOpen(expanded ? null : e.id);
                   }}
                   className={[
-                    'flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-1 text-left text-sm',
+                    'flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-1 py-1 text-left text-sm',
                     'outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent',
                     'disabled:cursor-default disabled:hover:bg-transparent motion-safe:transition-colors',
                   ].join(' ')}

@@ -12,7 +12,7 @@ object NativeBridge {
     /** 在 Tauri 初始化之前把两个目录交给 Rust：核心、内核和 VpnService 共用同一个 filesDir。 */
     @JvmStatic external fun nativeInit(filesDir: String, nativeLibraryDir: String)
 
-    /** Activity 重建时通知 Rust：Tauri 还活着但窗口随旧 Activity 没了，需要重建主窗口。 */
+    /** 有 Activity 在等窗口时通知 Rust：Tauri 还活着但窗口随旧 Activity 没了，需要重建主窗口。立即返回。 */
     @JvmStatic external fun nativeOnActivityCreated()
 
     /** detachFd() 之后 fd 的所有权交给 Rust；这个函数只记状态，不在主线程等内核。 */

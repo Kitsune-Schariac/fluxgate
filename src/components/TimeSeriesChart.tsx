@@ -22,6 +22,8 @@ interface TimeSeriesChartProps {
   /** 给读屏的说明：图表本身是 canvas，读不出内容 */
   label: string;
   height?: number;
+  /** 只画曲线，不要坐标轴和图例（手机首页：触屏上图例没有悬停可看） */
+  bare?: boolean;
 }
 
 /** uPlot 的薄封装：时序折线图，宽度跟随容器，主题切换时按新颜色重建。 */
@@ -32,6 +34,7 @@ export function TimeSeriesChart({
   formatValue,
   label,
   height = 180,
+  bare = false,
 }: TimeSeriesChartProps) {
   const ref = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
@@ -85,19 +88,23 @@ export function TimeSeriesChart({
             value: (_u: uPlot, v: number | null) => (v === null ? '—' : formatValue(v)),
           })),
         ],
+        legend: { show: !bare },
+        ...(bare ? { padding: [4, 0, 0, 0] as uPlot.Padding } : {}),
         axes: [
           {
             ...axis,
+            show: !bare,
             values: (_u, splits, _axis, _space, incr) =>
               splits.map((v) => formatAxisTime(v, incr)),
           },
           {
             ...axis,
+            show: !bare,
             size: 72,
             values: (_u, splits) => splits.map((v) => formatValue(v)),
           },
         ],
-        cursor: { drag: { x: false, y: false } },
+        cursor: { show: !bare, drag: { x: false, y: false } },
       },
       dataRef.current,
       el,
@@ -113,7 +120,7 @@ export function TimeSeriesChart({
       plotRef.current = null;
     };
     // theme 不在函数体里用到：它只负责在主题切换时触发重建，颜色从 CSS 变量重新读
-  }, [lines, formatValue, height, theme]);
+  }, [lines, formatValue, height, bare, theme]);
 
   useEffect(() => {
     dataRef.current = [[...xs], ...data.map((d) => [...d])];

@@ -1,6 +1,17 @@
 import { CircleAlert, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
+import { EASE, reducedMotion } from '../desktop/motion';
+import { playExit } from '../lib/exit';
+import { currentShift } from '../lib/paneTransition';
 import { IS_ANDROID } from '../lib/platform';
 import { ToastContext, type ToastApi, type ToastOptions } from '../lib/toast';
 
@@ -17,6 +28,44 @@ const UNDO_DURATION_MS = 6000;
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<ToastState | null>(null);
   const nextId = useRef(0);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const shownId = toast?.id ?? null;
+
+  // 手机上从标签栏上沿滑出来，消失时滑回去；桌面保持原样
+  useLayoutEffect(() => {
+    const pill = pillRef.current;
+    if (!IS_ANDROID || shownId === null || pill === null || typeof pill.animate !== 'function') return;
+    const hidden = reducedMotion() ? 'none' : 'translateY(24px)';
+    pill.animate(
+      [
+        { transform: hidden, opacity: 0 },
+        { transform: 'none', opacity: 1 },
+      ],
+      { duration: reducedMotion() ? 150 : 280, easing: EASE },
+    );
+    return () => {
+      const rect = pill.getBoundingClientRect();
+      const { y } = currentShift(pill);
+      const { opacity } = getComputedStyle(pill);
+      playExit(pill, () => {
+        Object.assign(pill.style, {
+          position: 'fixed',
+          left: `${rect.left}px`,
+          top: `${rect.top - y}px`,
+          width: `${rect.width}px`,
+          zIndex: '50',
+          pointerEvents: 'none',
+        });
+        return pill.animate(
+          [
+            { transform: `translateY(${y}px)`, opacity },
+            { transform: hidden, opacity: 0 },
+          ],
+          { duration: 160, fill: 'forwards' },
+        );
+      });
+    };
+  }, [shownId]);
 
   const show = useCallback((text: string, options: ToastOptions = {}) => {
     nextId.current += 1;
@@ -45,13 +94,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         role={toast?.tone === 'error' ? 'alert' : 'status'}
         className={[
           'pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4',
-          IS_ANDROID ? 'bottom-14' : 'bottom-6',
+          // 手机上让开标签栏（56px）和它下面的手势条
+          IS_ANDROID ? 'bottom-[calc(var(--sa-bottom)+64px)]' : 'bottom-6',
         ].join(' ')}
       >
         {toast !== null && (
           // 反色胶囊：两种主题下都和页面拉开对比；错误只在前面加图标，不换底色（红底白字在深色主题下不达标）
           <div
             key={toast.id}
+            ref={pillRef}
             className="pointer-events-auto flex max-w-xl items-center gap-3 rounded-xl bg-fg py-2 pr-2 pl-4 text-sm text-canvas shadow-lg"
           >
             {toast.tone === 'error' && <CircleAlert aria-hidden size={16} className="shrink-0" />}

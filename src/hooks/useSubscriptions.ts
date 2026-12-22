@@ -8,6 +8,7 @@ import {
   type Node,
   type Subscription,
 } from '../lib/ipc';
+import { readPageCache, writePageCache } from '../lib/pageCache';
 
 export type SubscriptionsState =
   | { status: 'loading' }
@@ -21,7 +22,9 @@ export interface SubscriptionsController {
 }
 
 export function useSubscriptions(): SubscriptionsController {
-  const [state, setState] = useState<SubscriptionsState>({ status: 'loading' });
+  const [state, setState] = useState<SubscriptionsState>(
+    () => (readPageCache('subscriptions') as SubscriptionsState | undefined) ?? { status: 'loading' },
+  );
   // 每次自增触发一次重新读取；事件和 reload 都走这里
   const [version, setVersion] = useState(0);
 
@@ -50,7 +53,10 @@ export function useSubscriptions(): SubscriptionsController {
     let cancelled = false;
     Promise.all([listSubscriptions(), listNodes()])
       .then(([subscriptions, nodes]) => {
-        if (!cancelled) setState({ status: 'ready', subscriptions, nodes });
+        if (cancelled) return;
+        const next: SubscriptionsState = { status: 'ready', subscriptions, nodes };
+        writePageCache('subscriptions', next);
+        setState(next);
       })
       .catch((e: unknown) => {
         if (!cancelled) setState({ status: 'error', message: errorMessage(e) });

@@ -15,7 +15,8 @@ mod platform;
 pub use platform::AndroidPlatform;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use fluxgate_core::core::{CoreManager, Mode, SettingsPatch};
 use fluxgate_core::engine::EngineManager;
@@ -35,8 +36,13 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 static FILES_DIR: OnceLock<PathBuf> = OnceLock::new();
 /// 内核可执行文件所在目录（`applicationInfo.nativeLibraryDir`）：Android 10 起只有这里的文件能 exec。
 static NATIVE_LIB_DIR: OnceLock<PathBuf> = OnceLock::new();
-/// Tauri 的 AppHandle。Activity 重建时要用它在主线程重建窗口（spike V1）。
+/// Tauri 的 AppHandle。Activity 重建时要用它重建窗口（spike V1）。
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+/// 重建主窗口一次只做一个
+static REBUILD: Mutex<()> = Mutex::new(());
+/// 等旧窗口除名：每 50ms 看一次，最多约 3 秒
+const REBUILD_INTERVAL: Duration = Duration::from_millis(50);
+const REBUILD_ATTEMPTS: u32 = 60;
 /// VpnService 回调没有 Tauri 参数，只能通过这个单例找到托管方。
 static PLATFORM: OnceLock<Arc<AndroidPlatform>> = OnceLock::new();
 /// 「用 FluxGate 打开」收到的配置文本（design §7）：Kotlin 在后台读好文件后交过来，
@@ -149,9 +155,11 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeInit(
 
 /// `MainActivity.onCreate` 在 Tauri 初始化之后（Activity 重建时）通知这里。
 ///
-/// JNI 调用就在 Android 主线程上，可以直接建窗；首次启动时 AppHandle 还是空的，
-/// 窗口由 Tauri setup 的 `show_main_window` 建。Activity 被回收后 wry 删掉了它的 webview，
-/// 不重建就是白屏（spike V1）。
+/// 首次启动时 AppHandle 还是空的，窗口由 Tauri setup 的 `show_main_window` 建。
+/// Activity 被回收后 wry 删掉了它的 webview，不重建就是白屏（spike V1）。
+///
+/// 旧窗口的销毁事件要经过 Tauri 的事件循环，这里可能比它先到：直接看窗口在不在会误以为不用建。
+/// 所以放到单独的线程上等它除名再建；一直在就说明窗口本来就好好的（比如转屏重建），什么都不做。
 #[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnActivityCreated(
@@ -162,7 +170,18 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnActivityCreate
         return;
     };
     tracing::info!("Activity 已创建，检查主窗口");
-    crate::show_main_window(app);
+    std::thread::spawn(move || {
+        // 两次通知可能挨得很近：排队，后一个会看到前一个建好的窗口
+        let _guard = REBUILD.lock().unwrap_or_else(PoisonError::into_inner);
+        for _ in 0..REBUILD_ATTEMPTS {
+            if app.get_webview_window(crate::MAIN_WINDOW).is_none() {
+                tracing::info!("主窗口不在，重建");
+                crate::show_main_window(app);
+                return;
+            }
+            std::thread::sleep(REBUILD_INTERVAL);
+        }
+    });
 }
 
 /// `FluxVpnService` 建好 TUN 后把 fd 交过来。只记状态立即返回，不在 Kotlin 主线程上等内核。

@@ -411,7 +411,9 @@ function AndroidPanel({
           className="flex min-h-14 w-full items-center gap-3 border-t border-line py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           <span className="min-w-0 flex-1">
-            <span className="block text-sm">分应用代理</span>
+            <span className="flex text-sm">
+              <span data-nav-title>分应用代理</span>
+            </span>
             <span className="mt-0.5 block text-xs text-fg-muted">
               只让选中的应用走 VPN，或者绕过选中的应用
             </span>
@@ -631,6 +633,8 @@ function coreStateText(status: CoreStatus): string {
 const SWATCH = [
   // 描边：石墨这类深色色块放在深色卡片上会和底色糊在一起
   'relative flex size-7 shrink-0 items-center justify-center rounded-full border border-line outline-none',
+  // 色块画 28px，热区扩到 36×44：再宽就和旁边的色块抢了（多出的 1px 是边框）
+  "before:absolute before:-inset-x-[5px] before:-inset-y-[9px] before:content-['']",
   'focus-visible:ring-2 focus-visible:ring-accent-text focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
 ].join(' ');
 const SWATCH_SELECTED = 'ring-2 ring-accent-text ring-offset-2 ring-offset-surface';
@@ -653,7 +657,7 @@ function AccentPicker({ theme }: { theme: ThemeController }) {
             按钮、开关、进度条、图表和关键数字使用这个颜色
           </p>
         </div>
-        <div role="group" aria-labelledby="accent-label" className="flex flex-wrap items-center gap-2">
+        <div role="group" aria-labelledby="accent-label" className="flex flex-wrap items-center gap-x-2 gap-y-4">
           {ACCENT_PRESETS.map((preset) => {
             const selected = current.kind === 'preset' && current.id === preset.id;
             return (
@@ -678,7 +682,7 @@ function AccentPicker({ theme }: { theme: ThemeController }) {
             title="自定义颜色"
             className={[
               SWATCH,
-              'cursor-pointer overflow-hidden focus-within:ring-2',
+              'cursor-pointer focus-within:ring-2',
               'focus-within:ring-accent-text focus-within:ring-offset-2 focus-within:ring-offset-surface',
               customSelected ? SWATCH_SELECTED : '',
             ].join(' ')}
@@ -696,7 +700,7 @@ function AccentPicker({ theme }: { theme: ThemeController }) {
               onChange={(e) => {
                 theme.setAccent({ kind: 'custom', color: e.target.value.toLowerCase() });
               }}
-              className="absolute inset-0 size-full cursor-pointer opacity-0"
+              className="absolute -inset-x-[5px] -inset-y-[9px] h-11 w-9 cursor-pointer opacity-0"
             />
           </label>
         </div>
@@ -1057,7 +1061,7 @@ function EngineSettingsForm({
         </p>
       )}
       <details className="text-xs text-fg-muted">
-        <summary className="cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        <summary className="min-h-11 cursor-pointer py-3.5 outline-none focus-visible:ring-2 focus-visible:ring-accent">
           可用变量与函数
         </summary>
         <ul className="mt-1.5 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">

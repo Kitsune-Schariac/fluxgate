@@ -343,7 +343,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
             onChange={(e) => {
               setQuery(e.target.value);
             }}
-            className={[INPUT, 'h-11 pl-8'].join(' ')}
+            className={[INPUT, 'pl-8'].join(' ')}
           />
         </label>
         <label className="flex shrink-0 items-center gap-2 text-xs text-fg-muted">

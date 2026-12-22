@@ -8,6 +8,7 @@ import {
 
 import { Switch } from '../components/Switch';
 import { useNow } from '../hooks/useNow';
+import type { RoutingState } from '../hooks/useRouting';
 import { useSubscriptions } from '../hooks/useSubscriptions';
 import { useToast } from '../hooks/useToast';
 import {
@@ -20,6 +21,7 @@ import {
   type Routing,
   type Subscription,
 } from '../lib/ipc';
+import { readPageCache } from '../lib/pageCache';
 import { BUTTON, ICON_BUTTON, PRIMARY_BUTTON } from '../lib/styles';
 import {
   expireText,
@@ -44,7 +46,10 @@ export function SubscriptionsPage() {
   const toast = useToast();
   const [dialog, setDialog] = useState<DialogState>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [routing, setRouting] = useState<Routing | null>(null);
+  const [routing, setRouting] = useState<Routing | null>(() => {
+    const cached = readPageCache('routing') as RoutingState | undefined;
+    return cached?.status === 'ready' ? cached.routing : null;
+  });
   const [mainBusy, setMainBusy] = useState(false);
   const now = useNow();
 
@@ -300,7 +305,7 @@ function MainCard({
         <RowButtons sub={sub} onRefresh={onRefresh} onToggle={onToggle} onEdit={onEdit} onDelete={onDelete} />
       </header>
 
-      <dl className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
+      <dl className="grid grid-cols-3 gap-2">
         <Stat
           label={usage !== null && usage.total > 0 ? '剩余流量' : '已用流量'}
           value={
@@ -375,11 +380,11 @@ function Stat({
   danger?: boolean;
 }) {
   return (
-    <div className="rounded-lg bg-surface-2 px-3.5 py-2.5">
+    <div className="min-w-0 rounded-lg bg-surface-2 px-3 py-2.5">
       <dt className="text-xs text-fg-muted">{label}</dt>
       <dd
         className={[
-          'text-xl font-semibold tabular-nums',
+          'truncate text-base font-semibold tabular-nums',
           danger ? 'text-danger' : accent ? 'text-accent-text' : '',
         ].join(' ')}
       >
@@ -462,7 +467,7 @@ function RowButtons({ sub, onRefresh, onToggle, onEdit, onDelete }: { sub: Subsc
           onClick={onRefresh}
         />
       ) : (
-        <span aria-hidden className="size-7" />
+        <span aria-hidden className="w-10" />
       )}
       <IconButton icon={Pencil} label={`编辑 ${sub.name}`} onClick={onEdit} />
       <IconButton icon={Trash2} label={`删除 ${sub.name}`} onClick={onDelete} />

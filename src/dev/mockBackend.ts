@@ -28,6 +28,7 @@ import type {
 const scene = new URLSearchParams(window.location.search).get('scene') ?? '';
 const now = () => Math.floor(Date.now() / 1000);
 const GB = 1024 ** 3;
+let vpnRunning = scene !== 'off';
 
 const NODE_ROWS: readonly [string, string, string, number | null, number][] = [
   ['香港 01 IEPL', 'HK', 'trojan', 38, 1],
@@ -413,7 +414,17 @@ const handlers: Record<string, (args: Args) => unknown> = {
   export_config: () => undefined,
   import_config: () => ({ subscriptions: 3, overrideRules: 8, smartGroups: 1, nodeFronts: 4, refreshFailed: [{ name: '备用机场', reason: '连接超时' }], unresolved: [{ source: 'rule', owner: '规则 #7 RULE-SET streaming', node: '新加坡 09' }], warnings: [], backupPath: 'C:\\ProgramData\\FluxGate\\backups\\2026-12-22.json' }),
   take_pending_import: () => ({ text: null, error: null }),
-  vpn_status: () => ({ running: true, error: null }),
+  vpn_status: () => ({ running: vpnRunning, error: null }),
+  vpn_prepare: () => ({ granted: true }),
+  // 和真机一样：命令马上返回，服务过一会儿才真的变
+  vpn_connect: () => {
+    setTimeout(() => (vpnRunning = true), 1200);
+    return null;
+  },
+  vpn_disconnect: () => {
+    setTimeout(() => (vpnRunning = false), 500);
+    return null;
+  },
   notification_permission: () => ({ state: 'granted' }),
   app_list_permission: () => ({ state: 'granted' }),
   battery_optimization: () => ({ ignoring: true }),
