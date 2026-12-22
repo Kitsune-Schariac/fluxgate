@@ -1,4 +1,5 @@
 # AI 工作流 / 工具私有目录：只在本地维护，不入仓库
+.kitsune-ai/
 .trellis/
 .claude/
 .codex/
