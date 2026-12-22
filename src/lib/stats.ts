@@ -77,6 +77,31 @@ export function bucketize(points: readonly TrafficPoint[], starts: readonly numb
   return { xs: [...starts], up, down };
 }
 
+/** 柱状图的分桶：今天每小时一根，7 天和 30 天每天一根，90 天每 7 天一根。包括还没到的时间，一天总是 24 根 */
+export function barStarts(id: RangeId, range: TimeRange): number[] {
+  const starts: number[] = [];
+  if (id === 'today') {
+    for (let t = range.from; t < range.to; t += 3600) starts.push(t);
+    return starts;
+  }
+  const first = new Date(range.from * 1000);
+  const step = id === '90d' ? 7 : 1;
+  for (let i = 0; ; i += step) {
+    const t = localMidnight(first, i);
+    if (t >= range.to) return starts;
+    starts.push(t);
+  }
+}
+
+/** 柱状图的刻度间隔：最多 4 格，数值取 1024 进制下的整数，标签不出现 3.7 GB 这种数 */
+export function axisStep(max: number): number {
+  for (let unit = 1; ; unit *= 1024) {
+    for (const n of [1, 2, 5, 10, 20, 50, 100, 200, 250, 500]) {
+      if (max / (n * unit) <= 4) return n * unit;
+    }
+  }
+}
+
 export function formatSpeed(bytesPerSec: number): string {
   return `${formatBytes(bytesPerSec)}/s`;
 }

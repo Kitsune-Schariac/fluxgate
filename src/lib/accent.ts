@@ -1,3 +1,4 @@
+import { IS_ANDROID } from './platform';
 import type { ResolvedTheme } from './theme';
 
 export interface AccentPreset {
@@ -7,8 +8,8 @@ export interface AccentPreset {
   color: string;
 }
 
-// 苹果系统色里在白底上对比度达标的那一档。第一个是默认值
-export const ACCENT_PRESETS: readonly AccentPreset[] = [
+// 苹果系统色里在白底上对比度达标的那一档。第一个是手机端的默认值
+const SYSTEM_PRESETS: readonly AccentPreset[] = [
   { id: 'blue', label: '蓝色', color: '#0071e3' },
   { id: 'indigo', label: '靛蓝', color: '#5856d6' },
   { id: 'purple', label: '紫色', color: '#8944ab' },
@@ -19,10 +20,28 @@ export const ACCENT_PRESETS: readonly AccentPreset[] = [
   { id: 'graphite', label: '石墨', color: '#3a3a3c' },
 ];
 
+// 桌面端调色盘：第一个是默认值，和路牌同色
+const ROAD_PRESETS: readonly AccentPreset[] = [
+  { id: 'route', label: '高速绿', color: '#006b47' },
+  { id: 'sea', label: '海蓝', color: '#0b6bcb' },
+  { id: 'iris', label: '靛紫', color: '#5b4bc4' },
+  { id: 'rose', label: '玫红', color: '#c2255c' },
+  { id: 'ochre', label: '赭橙', color: '#b45309' },
+  { id: 'slate', label: '石墨', color: '#4b5563' },
+];
+
+/** 设置页调色盘列哪些 */
+export const ACCENT_PRESETS = IS_ANDROID ? SYSTEM_PRESETS : ROAD_PRESETS;
+// 两份都认：以前在桌面选过「靛蓝」的，换了调色盘也继续用他选的颜色
+const KNOWN_PRESETS = [...SYSTEM_PRESETS, ...ROAD_PRESETS];
+
 export type AccentPreference = { kind: 'preset'; id: string } | { kind: 'custom'; color: string };
 
-export const DEFAULT_ACCENT: AccentPreference = { kind: 'preset', id: 'blue' };
-const DEFAULT_COLOR = '#0071e3';
+export const DEFAULT_ACCENT: AccentPreference = {
+  kind: 'preset',
+  id: IS_ANDROID ? 'blue' : 'route',
+};
+const DEFAULT_COLOR = IS_ANDROID ? '#0071e3' : '#006b47';
 
 export interface AccentTokens {
   /** 填充：主按钮、开关、进度条。和底色对比度 ≥ 3:1（WCAG 非文字元素） */
@@ -40,7 +59,7 @@ const HEX = /^#[0-9a-f]{6}$/;
 
 // 派生时对照的底色：浅色取画布（比卡片的白更暗，是更难达标的一侧），深色取卡片
 const REFERENCE: Record<ResolvedTheme, Rgb> = {
-  light: [0xf5, 0xf5, 0xf7],
+  light: IS_ANDROID ? [0xf5, 0xf5, 0xf7] : [0xe7, 0xeb, 0xe9],
   dark: [0x2c, 0x2c, 0x2e],
 };
 const INK: Rgb = [0x1d, 0x1d, 0x1f];
@@ -55,17 +74,17 @@ export function parseAccent(raw: string | null): AccentPreference {
     const color = raw.slice('custom:'.length).toLowerCase();
     return HEX.test(color) ? { kind: 'custom', color } : DEFAULT_ACCENT;
   }
-  return ACCENT_PRESETS.some((p) => p.id === raw) ? { kind: 'preset', id: raw } : DEFAULT_ACCENT;
+  return KNOWN_PRESETS.some((p) => p.id === raw) ? { kind: 'preset', id: raw } : DEFAULT_ACCENT;
 }
 
 export function serializeAccent(pref: AccentPreference): string {
   return pref.kind === 'custom' ? `custom:${pref.color}` : pref.id;
 }
 
-/** 偏好对应的基准色。预设 id 失效时（理论上 parseAccent 已拦住）退回默认蓝 */
+/** 偏好对应的基准色。预设 id 失效时（理论上 parseAccent 已拦住）退回默认色 */
 export function accentColor(pref: AccentPreference): string {
   if (pref.kind === 'custom') return pref.color;
-  return ACCENT_PRESETS.find((p) => p.id === pref.id)?.color ?? DEFAULT_COLOR;
+  return KNOWN_PRESETS.find((p) => p.id === pref.id)?.color ?? DEFAULT_COLOR;
 }
 
 // 和主题偏好一样只是界面偏好，存储不可用时退回默认值（见 lib/theme.ts）

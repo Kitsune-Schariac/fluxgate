@@ -1,6 +1,7 @@
 import { CircleAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { IS_ANDROID } from '../lib/platform';
 import { ToastContext, type ToastApi, type ToastOptions } from '../lib/toast';
 
 interface ToastState extends ToastOptions {
@@ -42,7 +43,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {/* 读屏区域常驻，内容变化才会被播报 */}
       <div
         role={toast?.tone === 'error' ? 'alert' : 'status'}
-        className="pointer-events-none fixed inset-x-0 bottom-14 z-50 flex justify-center px-4"
+        className={[
+          'pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4',
+          IS_ANDROID ? 'bottom-14' : 'bottom-6',
+        ].join(' ')}
       >
         {toast !== null && (
           // 反色胶囊：两种主题下都和页面拉开对比；错误只在前面加图标，不换底色（红底白字在深色主题下不达标）

@@ -1,15 +1,20 @@
-import { Search } from 'lucide-react';
+import { Search, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 
+import { growFrom } from '../desktop/motion';
+import { Region } from '../desktop/ui';
 import type { DelaysController } from '../hooks/useDelays';
 import type { MainExitController } from '../hooks/useMainExit';
 import { useToast } from '../hooks/useToast';
-import type { Node, Routing } from '../lib/ipc';
-import { latencyText } from '../lib/latency';
-import { regionName } from '../lib/subscription';
+import { errorMessage, type Node, type Routing } from '../lib/ipc';
+import { compareByLatency, latencyText } from '../lib/latency';
+import { followSelection } from '../lib/mainExit';
+import { matchNode } from '../lib/nodes';
 import { NAV_ITEMS, type PageId } from '../navigation';
 
 interface CommandPaletteProps {
+  /** 从哪个控件长出来；null 就原地淡入 */
+  from?: DOMRect | null;
   routing: Routing | null;
   nodes: readonly Node[];
   delays: DelaysController;
@@ -24,6 +29,9 @@ interface Command {
   kind: '页面' | '代理组' | '节点';
   title: string;
   detail: string;
+  icon?: LucideIcon;
+  /** 节点和代理组左边的地区牌；页面没有 */
+  region?: string | null;
   /** 不能执行时的原因，例如主出口是直连 */
   disabledReason: string | null;
   run: () => void;
@@ -37,6 +45,7 @@ const LIMIT = 30;
  * 选组就到代理页打开它，选页面就跳过去。原生 <dialog> 提供焦点约束、Esc 和遮罩。
  */
 export function CommandPalette({
+  from = null,
   routing,
   nodes,
   delays,
@@ -48,6 +57,7 @@ export function CommandPalette({
   const toast = useToast();
   const ref = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const plateRef = useRef<HTMLElement>(null);
   const listId = useId();
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -62,6 +72,11 @@ export function CommandPalette({
       if (previous instanceof HTMLElement) previous.focus();
     };
   }, []);
+
+  // 在 showModal 之后量位置：上面的 effect 先跑完，对话框才有尺寸
+  useEffect(() => {
+    if (ref.current !== null && plateRef.current !== null) growFrom(ref.current, plateRef.current, from);
+  }, [from]);
 
   const commands = buildCommands({ query, routing, nodes, delays, main, onGo, onOpenGroup, onClose, toast });
   const current = Math.min(active, Math.max(commands.length - 1, 0));
@@ -84,10 +99,11 @@ export function CommandPalette({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="mx-auto mt-[12vh] w-[min(36rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-line bg-surface p-0 text-fg shadow-2xl backdrop:bg-scrim"
+      className="dialog isolate mx-auto mt-[88px] w-[min(520px,calc(100vw-2rem))] overflow-visible bg-transparent p-2 shadow-none"
     >
-      <div className="flex items-center gap-2.5 border-b border-line px-4">
-        <Search aria-hidden size={17} className="shrink-0 text-fg-muted" />
+      <i ref={plateRef} aria-hidden className="pop-bg" />
+      <div className="find">
+        <Search aria-hidden size={16} />
         <input
           role="combobox"
           aria-label="搜索页面、代理组和节点"
@@ -98,7 +114,7 @@ export function CommandPalette({
           ref={inputRef}
           spellCheck={false}
           placeholder="输入节点、代理组或页面，例如 新加坡"
-          className="h-13 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-fg-muted"
+          className="input h-10"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -116,10 +132,9 @@ export function CommandPalette({
             }
           }}
         />
-        <kbd className="shrink-0 rounded-md bg-surface-2 px-1.5 font-mono text-xs text-fg-muted">Esc</kbd>
       </div>
 
-      <ul id={listId} role="listbox" aria-label="搜索结果" className="max-h-[50vh] overflow-y-auto p-1.5">
+      <ul id={listId} role="listbox" aria-label="搜索结果" className="mt-2 max-h-[min(420px,calc(100vh-200px))] overflow-y-auto">
         {commands.map((command, i) => (
           // 选项只用鼠标点；键盘焦点始终留在输入框，靠 aria-activedescendant 告诉读屏当前项
           <li
@@ -134,30 +149,33 @@ export function CommandPalette({
             onClick={() => {
               run(command);
             }}
+            data-active={i === current}
             className={[
-              'flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-sm',
-              i === current ? 'bg-accent-soft' : '',
-              command.disabledReason !== null ? 'cursor-not-allowed opacity-60' : '',
+              'pop-item',
+              command.disabledReason !== null ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
             ].join(' ')}
           >
-            <span className="w-10 shrink-0 text-xs text-fg-muted">{command.kind}</span>
-            <span className="min-w-0 flex-1 truncate font-medium">{command.title}</span>
+            {command.icon ? (
+              <span className="flex w-7 shrink-0 justify-center text-fg-muted">
+                <command.icon aria-hidden size={16} strokeWidth={1.75} />
+              </span>
+            ) : (
+              <Region code={command.region} />
+            )}
+            <span className="min-w-0 flex-1 truncate">{command.title}</span>
             <span className="shrink-0 truncate text-xs text-fg-muted">
               {command.disabledReason ?? command.detail}
             </span>
           </li>
         ))}
         {commands.length === 0 && (
-          <li role="presentation" className="px-3 py-4 text-sm text-fg-muted">
+          <li role="presentation" className="px-3 py-3 text-fg-muted">
             没有找到「{query.trim()}」。
           </li>
         )}
       </ul>
 
-      <p className="flex flex-wrap gap-x-4 border-t border-line px-4 py-2 text-xs text-fg-muted">
-        <span>↑↓ 选择 · 回车执行</span>
-        <span>选节点会把主出口切过去</span>
-      </p>
+      <p className="px-3 pt-2 pb-1 text-xs text-fg-muted">↑↓ 选择，回车执行。选节点会把主出口切过去</p>
     </dialog>
   );
 }
@@ -188,7 +206,8 @@ function buildCommands({
     id: `page:${p.id}`,
     kind: '页面',
     title: p.label,
-    detail: `Ctrl+${String(NAV_ITEMS.indexOf(p) + 1)}`,
+    detail: `Ctrl ${String(NAV_ITEMS.indexOf(p) + 1)}`,
+    icon: p.icon,
     disabledReason: null,
     run: () => {
       onClose();
@@ -198,6 +217,7 @@ function buildCommands({
   // 没输入时只列页面，当作一个更快的导航
   if (q === '') return pages;
 
+  const byName = new Map(nodes.map((n) => [n.name, n]));
   const groups: Command[] = (routing?.groups ?? [])
     .filter((g) => g.name.toLowerCase().includes(q))
     .map((g) => ({
@@ -205,6 +225,7 @@ function buildCommands({
       kind: '代理组',
       title: g.name,
       detail: main.selections[g.name] ?? '打开',
+      region: byName.get(followSelection(main.selections, g.name))?.region ?? null,
       disabledReason: null,
       run: () => {
         onClose();
@@ -222,19 +243,14 @@ function buildCommands({
         ? exitGroup.members.filter((m) => m.kind === 'node').map((m) => m.name)
         : nodes.map((n) => n.name);
   const exitLabel = exit?.kind === 'global' ? 'GLOBAL' : exit?.kind === 'group' ? exit.name : null;
-  const byName = new Map(nodes.map((n) => [n.name, n]));
   const nodeCommands: Command[] = candidates
-    .filter((name) => {
-      const region = byName.get(name)?.region ?? null;
-      return (
-        name.toLowerCase().includes(q) ||
-        (region !== null && (region.toLowerCase() === q || regionName(region).includes(q)))
-      );
-    })
+    .filter((name) => matchNode(q, name, byName.get(name)?.region ?? null))
+    .sort((a, b) => compareByLatency(delays.delays, a, b))
     .map((name) => ({
       id: `node:${name}`,
       kind: '节点',
       title: name,
+      region: byName.get(name)?.region ?? null,
       detail:
         name === main.current
           ? `「${exitLabel ?? ''}」当前在用`
@@ -253,7 +269,7 @@ function buildCommands({
             toast.show(`「${exitLabel ?? ''}」已切换到 ${name}`);
           })
           .catch((e: unknown) => {
-            toast.show(e instanceof Error ? e.message : String(e), { tone: 'error' });
+            toast.show(errorMessage(e), { tone: 'error' });
           });
       },
     }));

@@ -12,6 +12,9 @@ import {
 } from '../lib/ipc';
 import { ConnectionsPage } from './ConnectionsPage';
 
+// 这里的页面只给手机用，桌面的在 src/desktop
+vi.mock('../lib/platform', () => ({ IS_ANDROID: true }));
+
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
   onConnections: vi.fn(),
@@ -73,7 +76,7 @@ describe('ConnectionsPage', () => {
     ]);
 
     expect(screen.getByText('活动连接（2）')).toBeDefined();
-    expect(screen.getByTitle('智能组 → 香港 01')).toBeDefined();
+    expect(screen.getByRole('button', { name: /b\.test.*智能组 → 香港 01/ })).toBeDefined();
 
     await user.type(screen.getByRole('searchbox', { name: '搜索连接' }), 'chrome');
     expect(screen.getByText('活动连接（1 / 2）')).toBeDefined();
@@ -85,7 +88,9 @@ describe('ConnectionsPage', () => {
     const user = userEvent.setup();
     await renderWith([conn('abc-1', 'a.example.com'), conn('abc-2', '')]);
 
-    await user.click(screen.getByRole('button', { name: '断开 未知' }));
+    await user.click(screen.getByRole('button', { name: /^未知/ }));
+    const sheet = screen.getByRole('dialog', { name: '未知' });
+    await user.click(within(sheet).getByRole('button', { name: '断开' }));
 
     expect(closeConnection).toHaveBeenCalledWith('abc-2');
   });
@@ -123,12 +128,15 @@ describe('ConnectionsPage', () => {
       ]);
     });
 
-    await user.click(screen.getByRole('button', { name: '为 b.test 加规则' }));
+    await user.click(screen.getByRole('button', { name: /^b\.test/ }));
+    await user.click(screen.getByRole('button', { name: '为它加规则' }));
     expect(onAddRule).toHaveBeenCalledWith({ host: 'b.test', group: '智能组' });
-    await user.click(screen.getByRole('button', { name: '为 c.test 加规则' }));
+    await user.click(screen.getByRole('button', { name: /^c\.test/ }));
+    await user.click(screen.getByRole('button', { name: '为它加规则' }));
     expect(onAddRule).toHaveBeenLastCalledWith({ host: 'c.test', group: null });
 
-    await user.click(screen.getByRole('button', { name: '智能组' }));
+    await user.click(screen.getByRole('button', { name: /^b\.test/ }));
+    await user.click(screen.getByRole('button', { name: '打开所在组' }));
     expect(onOpenGroup).toHaveBeenCalledWith('智能组');
   });
 });

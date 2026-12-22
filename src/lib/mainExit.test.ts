@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { matchTarget, resolveMainExit } from './mainExit';
+import { followSelection, matchTarget, resolveMainExit } from './mainExit';
 
 const groups = [{ name: '节点选择' }, { name: '流媒体' }, { name: 'AI' }];
 const baseRules = ['GEOSITE,openai,AI', 'GEOIP,CN,DIRECT', 'MATCH,节点选择'];
@@ -52,5 +52,17 @@ describe('mainExit', () => {
   it('reads the last MATCH rule and tolerates spaces', () => {
     expect(matchTarget(['MATCH,旧', 'DOMAIN,a.com,AI', ' match , 新组 '])).toBe('新组');
     expect(matchTarget(['DOMAIN,a.com,AI'])).toBeNull();
+  });
+});
+
+describe('followSelection', () => {
+  it('walks nested groups down to the node', () => {
+    const selections = { 节点选择: '自动选择', 自动选择: '东京 01' };
+    expect(followSelection(selections, '节点选择')).toBe('东京 01');
+    expect(followSelection(selections, '东京 01')).toBe('东京 01');
+  });
+
+  it('stops when groups select each other', () => {
+    expect(followSelection({ A: 'B', B: 'A' }, 'A')).toBe('A');
   });
 });

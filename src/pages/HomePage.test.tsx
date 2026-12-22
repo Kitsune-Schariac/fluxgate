@@ -10,6 +10,9 @@ import type { CoreStatus, GroupView, Node, Routing } from '../lib/ipc';
 import type { MainExit } from '../lib/mainExit';
 import { HomePage } from './HomePage';
 
+// 这里的页面只给手机用，桌面的在 src/desktop
+vi.mock('../lib/platform', () => ({ IS_ANDROID: true }));
+
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
   listSubscriptions: vi.fn(() => Promise.resolve([])),

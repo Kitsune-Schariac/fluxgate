@@ -82,6 +82,9 @@ const routing: Routing = {
   settings: compilerSettings,
 };
 
+// 这里的页面只给手机用，桌面的在 src/desktop
+vi.mock('../lib/platform', () => ({ IS_ANDROID: true }));
+
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
   listSubscriptions: vi.fn(),

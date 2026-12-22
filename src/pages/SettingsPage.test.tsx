@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,20 +6,13 @@ import { ToastProvider } from '../components/Toast';
 import { useCoreStatus } from '../hooks/useCoreStatus';
 import type { ThemeController } from '../hooks/useTheme';
 import {
-  configBackupDir,
-  exportConfig,
   getCoreStatus,
   getRouting,
-  importConfig,
-  listNetworkInterfaces,
-  pickExportPath,
-  pickImportPath,
   updateCompilerSettings,
   updateCoreSettings,
   validateScore,
   type CompilerSettings,
   type CoreStatus,
-  type NetworkInterfacesView,
   type Routing,
 } from '../lib/ipc';
 import { SettingsPage } from './SettingsPage';
@@ -68,13 +61,8 @@ const routing: Routing = {
   settings: compilerSettings,
 };
 
-const networkInterfaces: NetworkInterfacesView = {
-  detected: '以太网',
-  interfaces: [
-    { name: '以太网', description: 'Realtek PCIe GbE', up: true, hasDefaultRoute: true },
-    { name: 'WLAN', description: 'WiFi 6', up: false, hasDefaultRoute: true },
-  ],
-};
+// 这里的页面只给手机用，桌面的在 src/desktop
+vi.mock('../lib/platform', () => ({ IS_ANDROID: true }));
 
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
@@ -82,7 +70,6 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   onCoreStatus: vi.fn(() => Promise.resolve(() => undefined)),
   updateCoreSettings: vi.fn(),
   getRouting: vi.fn(),
-  listNetworkInterfaces: vi.fn(() => Promise.resolve(networkInterfaces)),
   listNodes: vi.fn(() => Promise.resolve([])),
   listSubscriptions: vi.fn(() => Promise.resolve([])),
   onSubscriptionsChanged: vi.fn(() => Promise.resolve(() => undefined)),
@@ -93,13 +80,13 @@ vi.mock('../lib/ipc', async (importOriginal) => ({
   updateCompilerSettings: vi.fn(),
   validateScore: vi.fn(() => Promise.resolve()),
   getAppInfo: vi.fn(() =>
-    Promise.resolve({ version: '0.1.0', dataDir: 'D:/data', dbPath: 'D:/data/db', schemaVersion: 7, platform: 'windows' }),
+    Promise.resolve({ version: '0.1.0', dataDir: 'D:/data', dbPath: 'D:/data/db', schemaVersion: 7, platform: 'android' }),
   ),
-  pickExportPath: vi.fn(),
-  pickImportPath: vi.fn(),
-  exportConfig: vi.fn(),
-  importConfig: vi.fn(),
-  configBackupDir: vi.fn(),
+  // Android 分组一挂载就读这几项
+  vpnStatus: vi.fn(() => Promise.resolve({ running: false, error: null })),
+  notificationPermission: vi.fn(() => Promise.resolve({ state: 'granted' })),
+  appListPermission: vi.fn(() => Promise.resolve({ state: 'not_required' })),
+  batteryOptimization: vi.fn(() => Promise.resolve({ ignoring: true })),
 }));
 
 // 对话框插件在 jsdom 里没有实现，页面只通过 ipc 层的封装调用它
@@ -336,141 +323,5 @@ describe('SettingsPage accent color', () => {
     await user.click(within(group).getByRole('button', { name: '粉色' }));
 
     expect(theme.setAccent).toHaveBeenCalledWith({ kind: 'preset', id: 'pink' });
-  });
-});
-
-describe('SettingsPage outbound interface', () => {
-  beforeEach(() => {
-    vi.mocked(getCoreStatus).mockResolvedValue(status);
-    vi.mocked(getRouting).mockResolvedValue(routing);
-    vi.mocked(listNetworkInterfaces).mockResolvedValue(networkInterfaces);
-    vi.mocked(updateCompilerSettings).mockReset();
-    vi.mocked(updateCompilerSettings).mockImplementation((next) => Promise.resolve(next));
-  });
-
-  it('shows auto-detected interface and saves manual selection', async () => {
-    const user = userEvent.setup();
-    render(<Harness />);
-
-    const select = await screen.findByRole('combobox', { name: 'TUN 出站网卡' });
-    expect(select).toHaveProperty('value', '');
-    expect(await screen.findByText(/当前自动选择「以太网」/)).toBeTruthy();
-
-    await user.selectOptions(select, '以太网');
-    expect(vi.mocked(updateCompilerSettings)).toHaveBeenCalledWith({
-      ...compilerSettings,
-      outboundInterface: '以太网',
-    });
-  });
-
-  it('keeps an unavailable saved interface option visible', async () => {
-    vi.mocked(getRouting).mockResolvedValue({
-      ...routing,
-      settings: { ...compilerSettings, outboundInterface: 'USB 有线网卡' },
-    });
-    render(<Harness />);
-
-    const select = await screen.findByRole('combobox', { name: 'TUN 出站网卡' });
-    expect(select).toHaveProperty('value', 'USB 有线网卡');
-    expect(screen.getByRole('option', { name: 'USB 有线网卡（当前不可用）' })).toBeTruthy();
-  });
-});
-
-describe('SettingsPage config transfer', () => {
-  beforeEach(() => {
-    vi.mocked(getCoreStatus).mockResolvedValue(status);
-    vi.mocked(getRouting).mockResolvedValue(routing);
-    vi.mocked(pickExportPath).mockReset();
-    vi.mocked(pickImportPath).mockReset();
-    vi.mocked(exportConfig).mockReset();
-    vi.mocked(importConfig).mockReset();
-    vi.mocked(configBackupDir).mockReset();
-    vi.mocked(configBackupDir).mockResolvedValue('D:/data/backups');
-  });
-
-  it('warns that the exported file contains tokens', async () => {
-    const user = userEvent.setup();
-    render(<Harness />);
-
-    await user.click(await screen.findByRole('button', { name: '导出配置' }));
-    const dialog = await screen.findByRole('dialog', { name: '导出配置' });
-    expect(within(dialog).getByText(/等同于密码/)).toBeTruthy();
-
-    await user.click(within(dialog).getByRole('button', { name: '取消' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(vi.mocked(pickExportPath)).not.toHaveBeenCalled();
-  });
-
-  it('exports to the path chosen in the save dialog', async () => {
-    const user = userEvent.setup();
-    vi.mocked(pickExportPath).mockResolvedValue('D:/out.json');
-    vi.mocked(exportConfig).mockResolvedValue(undefined);
-    render(<Harness />);
-
-    await user.click(await screen.findByRole('button', { name: '导出配置' }));
-    const dialog = await screen.findByRole('dialog', { name: '导出配置' });
-    await user.click(within(dialog).getByRole('button', { name: '选择保存位置' }));
-
-    expect(vi.mocked(exportConfig)).toHaveBeenCalledWith('D:/out.json');
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).toBeNull();
-    });
-  });
-
-  it('says what import replaces and where the backup goes', async () => {
-    const user = userEvent.setup();
-    vi.mocked(pickImportPath).mockResolvedValue('D:/in.json');
-    render(<Harness />);
-
-    await user.click(await screen.findByRole('button', { name: '导入配置' }));
-    const dialog = await screen.findByRole('dialog', { name: '导入配置' });
-    expect(within(dialog).getByText(/整体替换/)).toBeTruthy();
-    expect(within(dialog).getByText('D:/data/backups')).toBeTruthy();
-    // 点了确认才真正导入
-    expect(vi.mocked(importConfig)).not.toHaveBeenCalled();
-  });
-
-  it('lists failed refreshes and unresolved refs after import', async () => {
-    const user = userEvent.setup();
-    vi.mocked(pickImportPath).mockResolvedValue('D:/in.json');
-    vi.mocked(importConfig).mockResolvedValue({
-      subscriptions: 2,
-      overrideRules: 3,
-      smartGroups: 1,
-      nodeFronts: 1,
-      refreshFailed: [{ name: '机场A', reason: '连接失败：请求超时' }],
-      unresolved: [{ source: 'rule', owner: '规则 #1 DOMAIN-SUFFIX example.com', node: '日本 01' }],
-      warnings: [],
-      backupPath: 'D:/data/backups/config-1797665131.json',
-    });
-    render(<Harness />);
-
-    await user.click(await screen.findByRole('button', { name: '导入配置' }));
-    const confirm = await screen.findByRole('dialog', { name: '导入配置' });
-    await user.click(within(confirm).getByRole('button', { name: '导入' }));
-
-    const report = await screen.findByRole('dialog', { name: '导入完成' });
-    expect(within(report).getByText(/已导入 2 个订阅/)).toBeTruthy();
-    expect(within(report).getByText(/这些节点暂时没找到/)).toBeTruthy();
-    expect(within(report).getByText('日本 01')).toBeTruthy();
-    expect(within(report).getByText(/机场A/)).toBeTruthy();
-    expect(within(report).getByText(/请求超时/)).toBeTruthy();
-    expect(within(report).getByText(/config-1797665131\.json/)).toBeTruthy();
-  });
-
-  it('closes the confirm dialog and toasts the backend error when import fails', async () => {
-    const user = userEvent.setup();
-    vi.mocked(pickImportPath).mockResolvedValue('D:/in.json');
-    vi.mocked(importConfig).mockRejectedValue('不是 FluxGate 配置文件');
-    render(<Harness />);
-
-    await user.click(await screen.findByRole('button', { name: '导入配置' }));
-    const confirm = await screen.findByRole('dialog', { name: '导入配置' });
-    await user.click(within(confirm).getByRole('button', { name: '导入' }));
-
-    expect((await screen.findByRole('alert')).textContent).toContain('不是 FluxGate 配置文件');
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).toBeNull();
-    });
   });
 });

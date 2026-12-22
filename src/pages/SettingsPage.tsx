@@ -14,7 +14,6 @@ import { useEffect, useState, type ReactNode, type SyntheticEvent } from 'react'
 
 import {
   AndroidExportDialog,
-  ExportDialog,
   ImportConfirmDialog,
   ImportReportDialog,
 } from '../components/ConfigTransfer';
@@ -22,7 +21,6 @@ import { Field } from '../components/Field';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
-import { useAutostart } from '../hooks/useAutostart';
 import type { CoreStatusController } from '../hooks/useCoreStatus';
 import { useRouting } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
@@ -33,11 +31,8 @@ import {
   configBackupDir,
   errorMessage,
   getAppInfo,
-  importConfig,
   importConfigText,
-  listNetworkInterfaces,
   notificationPermission,
-  pickImportPath,
   pickImportText,
   requestAppListPermission,
   requestIgnoreBatteryOptimization,
@@ -57,8 +52,6 @@ import {
   type EngineSettings,
   type DnsMode,
   type Issue,
-  type NetworkInterface,
-  type NetworkInterfacesView,
 } from '../lib/ipc';
 import { ACCENT_PRESETS, accentColor, readableOn } from '../lib/accent';
 import {
@@ -68,13 +61,11 @@ import {
   permissionCanRequest,
   permissionText,
 } from '../lib/android';
-import { IS_ANDROID } from '../lib/platform';
 import { SCORE_VARIABLES } from '../lib/routing';
 import {
   BUTTON,
   BUTTON_TALL,
   CONTROL,
-  ICON_BUTTON,
   INPUT,
   PRIMARY_BUTTON,
 } from '../lib/styles';
@@ -82,10 +73,10 @@ import type { ThemePreference } from '../lib/theme';
 
 interface SettingsPageProps {
   theme: ThemeController;
-  /** App 顶层的那一份：状态栏和这里改端口、局域网共享，看到的是同一个状态 */
+  /** App 顶层的那一份：改端口、局域网共享后，别处看到的是同一个状态 */
   core: CoreStatusController;
   focus: Issue['location'] | null;
-  /** Android：打开「分应用代理」二级页（桌面不渲染这个入口） */
+  /** Android：打开「分应用代理」二级页 */
   onOpenPerApp?: () => void;
 }
 
@@ -103,36 +94,7 @@ const DNS_OPTIONS: readonly SegmentOption<DnsMode>[] = [
 const OVERRIDE_PLACEHOLDER = 'log-level: debug\nsniffer:\n  enable: true';
 
 export function SettingsPage({ theme, core, focus, onOpenPerApp }: SettingsPageProps) {
-  const autostart = useAutostart();
   const routing = useRouting();
-  const [netState, setNetState] = useState<{
-    data: NetworkInterfacesView | null;
-    loading: boolean;
-    error: string | null;
-  }>({ data: null, loading: true, error: null });
-  const [netReload, setNetReload] = useState(0);
-
-  useEffect(() => {
-    // Android 上没有「TUN 出站网卡」这项设置，不必枚举网卡
-    if (IS_ANDROID) return;
-    let cancelled = false;
-    listNetworkInterfaces()
-      .then((data) => {
-        if (!cancelled) setNetState({ data, loading: false, error: null });
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setNetState((prev) => ({ data: prev.data, loading: false, error: errorMessage(e) }));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [netReload]);
-
-  const refreshInterfaces = () => {
-    setNetState((prev) => ({ ...prev, loading: true, error: null }));
-    setNetReload((n) => n + 1);
-  };
-
   const settings = routing.state.status === 'ready' ? routing.state.routing.settings : null;
   const source = routing.state.status === 'ready' ? routing.state.routing.source : null;
   const dnsProvider =
@@ -156,29 +118,7 @@ export function SettingsPage({ theme, core, focus, onOpenPerApp }: SettingsPageP
           <AccentPicker theme={theme} />
         </Panel>
         {/* Android 专属：VPN 授权、通知、读取应用列表、电池豁免和分应用代理入口（design §5） */}
-        {IS_ANDROID && <AndroidPanel onOpenPerApp={onOpenPerApp} />}
-        {/* Android 上没有开机自启（prd 对齐表），系统也不允许没有界面的自启拉起 VPN */}
-        {!IS_ANDROID && (
-          <Panel title="启动">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <p className="text-sm">开机自启</p>
-                <p className="mt-0.5 text-xs text-fg-muted">登录 Windows 后在后台启动，只显示托盘图标</p>
-              </div>
-              <Switch
-                label="开机自启"
-                checked={autostart.enabled ?? false}
-                disabled={autostart.enabled === null || autostart.busy}
-                onChange={autostart.setEnabled}
-              />
-            </div>
-            {autostart.error !== null && (
-              <p role="alert" className="mt-2 text-xs text-danger">
-                开机自启设置失败：{autostart.error}
-              </p>
-            )}
-          </Panel>
-        )}
+        <AndroidPanel onOpenPerApp={onOpenPerApp} />
         <Panel title="网络">
           {core.status === null ? (
             <p className="text-sm text-fg-muted">正在读取…</p>
@@ -220,10 +160,6 @@ export function SettingsPage({ theme, core, focus, onOpenPerApp }: SettingsPageP
               key={JSON.stringify(settings)}
               settings={settings}
               dnsProvider={dnsProvider}
-              networkInterfaces={netState.data}
-              networkLoading={netState.loading}
-              networkError={netState.error}
-              onRefreshInterfaces={refreshInterfaces}
               highlighted={focus?.kind === 'override'}
               onSaved={routing.reload}
             />
@@ -251,105 +187,11 @@ export function SettingsPage({ theme, core, focus, onOpenPerApp }: SettingsPageP
             <p className="text-sm text-fg-muted">正在读取…</p>
           )}
         </Panel>
-        {/* Android 的导出导入走系统文档选择器（design §7）；桌面仍用 plugin-dialog 的文件对话框 */}
-        {IS_ANDROID ? (
-          <AndroidTransferPanel onImported={routing.reload} />
-        ) : (
-          <ConfigTransferPanel onImported={routing.reload} />
-        )}
+        {/* Android 的导出导入走系统文档选择器（design §7） */}
+        <AndroidTransferPanel onImported={routing.reload} />
         <AboutPanel core={core} />
       </div>
     </>
-  );
-}
-
-/** 配置迁移：导出一个文件带走，换台设备导入还原。导出前提醒文件里有 token，导入前说明会整体替换并先把旧配置备份 */
-function ConfigTransferPanel({ onImported }: { onImported: () => void }) {
-  const toast = useToast();
-  const [exportOpen, setExportOpen] = useState(false);
-  const [importPath, setImportPath] = useState<string | null>(null);
-  const [backupDir, setBackupDir] = useState('');
-  const [report, setReport] = useState<ImportReport | null>(null);
-  const [picking, setPicking] = useState(false);
-
-  const chooseImport = () => {
-    setPicking(true);
-    pickImportPath()
-      // 先取备份目录再弹确认框：用户要知道备份会出现在哪，才决定要不要导入
-      .then(async (path) => {
-        if (path === null) return;
-        setBackupDir(await configBackupDir());
-        setImportPath(path);
-      })
-      .catch((e: unknown) => {
-        toast.show(errorMessage(e), { tone: 'error' });
-      })
-      .finally(() => {
-        setPicking(false);
-      });
-  };
-
-  return (
-    <Panel title="配置迁移">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <p className="text-sm">导出配置</p>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            订阅、覆盖规则、智能组、链式代理和设置导出成一个文件，换台设备导入即可还原
-          </p>
-        </div>
-        <button type="button" className={BUTTON} onClick={() => {
-            setExportOpen(true);
-          }}>
-          <Download aria-hidden size={14} />
-          导出配置
-        </button>
-      </div>
-      <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3">
-        <div>
-          <p className="text-sm">导入配置</p>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            整体替换当前的配置，导入前会自动备份；订阅刷新失败时先保留名称快照，之后刷新成功会自动接回
-          </p>
-        </div>
-        <button type="button" className={BUTTON} disabled={picking} onClick={chooseImport}>
-          <Upload aria-hidden size={14} />
-          导入配置
-        </button>
-      </div>
-      {exportOpen && (
-        <ExportDialog
-          onClose={() => {
-            setExportOpen(false);
-          }}
-          onDone={(path) => {
-            setExportOpen(false);
-            toast.show(`已导出到 ${path}`);
-          }}
-        />
-      )}
-      {importPath !== null && (
-        <ImportConfirmDialog
-          backupDir={backupDir}
-          onImport={() => importConfig(importPath)}
-          onClose={() => {
-            setImportPath(null);
-          }}
-          onDone={(next) => {
-            setImportPath(null);
-            setReport(next);
-            onImported();
-          }}
-          onError={(message) => {
-            setImportPath(null);
-            toast.show(message, { tone: 'error' });
-          }}
-        />
-      )}
-      {report !== null && <ImportReportDialog report={report} onClose={() => {
-            setReport(null);
-          }} />}
-    </Panel>
   );
 }
 
@@ -747,12 +589,6 @@ function AboutPanel({ core }: { core: CoreStatusController }) {
       <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-y-2 text-sm">
         <dt className="text-fg-muted">内核</dt>
         <dd>{status === null ? '读取中…' : coreStateText(status)}</dd>
-        {!IS_ANDROID && (
-          <>
-            <dt className="text-fg-muted">运行方式</dt>
-            <dd>{status === null ? '读取中…' : backendText(status)}</dd>
-          </>
-        )}
         {info !== null && (
           <>
             <dt className="text-fg-muted">版本</dt>
@@ -789,17 +625,6 @@ function coreStateText(status: CoreStatus): string {
       return `故障：${core.reason}`;
     case 'stopped':
       return '未运行';
-  }
-}
-
-function backendText(status: CoreStatus): string {
-  switch (status.backend) {
-    case 'service':
-      return 'FluxGate 服务（系统权限）';
-    case 'user':
-      return '降级模式（未安装服务，以当前用户权限运行）';
-    case 'unavailable':
-      return '未连接';
   }
 }
 
@@ -950,29 +775,15 @@ function PortForm({
   );
 }
 
-function formatInterfaceOption(iface: NetworkInterface): string {
-  if (iface.up && iface.hasDefaultRoute) return `${iface.name}（已连接 · 默认路由）`;
-  if (iface.up) return `${iface.name}（已连接）`;
-  return `${iface.name}（未连接）`;
-}
-
 function CompilerSettingsForm({
   settings,
   dnsProvider,
-  networkInterfaces,
-  networkLoading,
-  networkError,
-  onRefreshInterfaces,
   highlighted,
   onSaved,
 }: {
   settings: CompilerSettings;
   /** 自带 DNS 的主订阅名；为 null 时 TUN 模式用 FluxGate 的默认 DNS */
   dnsProvider: string | null;
-  networkInterfaces: NetworkInterfacesView | null;
-  networkLoading: boolean;
-  networkError: string | null;
-  onRefreshInterfaces: () => void;
   highlighted: boolean;
   onSaved: () => void;
 }) {
@@ -1049,68 +860,6 @@ function CompilerSettingsForm({
           }}
         />
       </div>
-      {!IS_ANDROID && (
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <label htmlFor="outbound-interface" className="text-sm">
-              TUN 出站网卡
-            </label>
-            <p className="mt-0.5 text-xs text-fg-muted">
-              {settings.outboundInterface !== null
-                ? `仅在 TUN 模式下生效；已固定使用「${settings.outboundInterface}」，切换网络时不会自动更换`
-                : networkInterfaces?.detected != null
-                  ? `仅在 TUN 模式下生效；当前自动选择「${networkInterfaces.detected}」，切换网络时会自动跟随`
-                  : '仅在 TUN 模式下生效；自动选择在线且带默认路由的网卡，避免误选已断开的网卡'}
-            </p>
-            {networkError !== null && (
-              <p role="alert" className="mt-1 text-xs text-danger">
-                读取本机网卡列表失败：{networkError}
-              </p>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <select
-              id="outbound-interface"
-              className={[CONTROL, 'max-w-64'].join(' ')}
-              value={settings.outboundInterface ?? ''}
-              disabled={busy}
-              onChange={(e) => {
-                const next = e.target.value;
-                save({ ...settings, outboundInterface: next === '' ? null : next });
-              }}
-            >
-              <option value="">自动（推荐）</option>
-              {settings.outboundInterface !== null &&
-                !(networkInterfaces?.interfaces ?? []).some(
-                  (iface) => iface.name === settings.outboundInterface,
-                ) && (
-                  <option value={settings.outboundInterface}>
-                    {settings.outboundInterface}（当前不可用）
-                  </option>
-                )}
-              {(networkInterfaces?.interfaces ?? []).map((iface) => (
-                <option key={iface.name} value={iface.name} title={iface.description || undefined}>
-                  {formatInterfaceOption(iface)}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className={ICON_BUTTON}
-              aria-label="刷新网卡列表"
-              title="刷新网卡列表"
-              disabled={networkLoading}
-              onClick={onRefreshInterfaces}
-            >
-              <RotateCw
-                aria-hidden
-                size={15}
-                className={networkLoading ? 'motion-safe:animate-spin' : undefined}
-              />
-            </button>
-          </div>
-        </div>
-        )}
       <form
         className="flex flex-col gap-1"
         onSubmit={(e) => {

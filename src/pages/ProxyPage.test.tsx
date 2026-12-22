@@ -171,6 +171,9 @@ const withSmart: Routing = {
 
 const okStatus: CompileStatus = { state: 'ok', issues: [], warnings: [], appliedAt: 1, pending: false };
 
+// 这里的页面只给手机用，桌面的在 src/desktop
+vi.mock('../lib/platform', () => ({ IS_ANDROID: true }));
+
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
   getRouting: vi.fn(),
@@ -507,40 +510,6 @@ describe('ProxyPage', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('数据库损坏');
   });
 
-  describe('group tabs', () => {
-    it('selects the first group by default and keeps the tab strip inside the page', async () => {
-      render(<Harness />);
-
-      // 没有左侧组列表，也不用先选组：直接停在第一个组上
-      expect(await screen.findByRole('heading', { name: '节点选择' })).toBeTruthy();
-      expect(await screen.findByRole('radiogroup', { name: '节点选择 的成员' })).toBeTruthy();
-      expect(screen.queryByText('从左侧选择一个代理组。')).toBeNull();
-      // jsdom 里 scrollWidth 为 0：不能滚的方向不渲染箭头
-      expect(screen.queryByRole('button', { name: '向左滚动代理组' })).toBeNull();
-      expect(screen.queryByRole('button', { name: '向右滚动代理组' })).toBeNull();
-    });
-
-    it('defaults to the group the home exit points at', async () => {
-      const exitRouting: Routing = { ...routing, baseRules: ['MATCH,落地'] };
-      vi.mocked(getRouting).mockResolvedValue(exitRouting);
-      render(<Harness exitRouting={exitRouting} />);
-
-      expect(await screen.findByRole('list', { name: '落地 的成员' })).toBeTruthy();
-      expect(screen.getByRole('heading', { name: '落地' })).toBeTruthy();
-      expect(screen.getByText('首页出口')).toBeTruthy();
-    });
-
-    it('switches a group by clicking a card', async () => {
-      const user = userEvent.setup();
-      render(<Harness />);
-
-      const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
-      await user.click(within(choices).getByRole('radio', { name: /新加坡 01/ }));
-
-      expect(vi.mocked(selectGroupMember)).toHaveBeenCalledWith('节点选择', '新加坡 01');
-    });
-  });
-
   describe('members', () => {
     it('shows latency, filters by region name and sorts by latency', async () => {
       const user = userEvent.setup();
@@ -579,7 +548,6 @@ describe('ProxyPage', () => {
       await user.click(await screen.findByRole('button', { name: /全部节点/ }));
       const all = screen.getByRole('list', { name: '全部节点' });
       expect(within(all).getAllByRole('listitem')).toHaveLength(2);
-      expect(within(all).getAllByText('机场A')).toHaveLength(2);
       expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
     });
 

@@ -1,7 +1,7 @@
 // 代理组页、规则页、设置页共用的纯逻辑：规则类型、目标显示、底规则拆列、问题定位。不引用 React，配有单测。
 
 import type { PageId } from '../navigation';
-import type { IssueKind, Node, RuleInput, RuleType, Target } from './ipc';
+import type { IssueKind, Node, OverrideRule, RuleInput, RuleType, Target } from './ipc';
 
 /** 与 src-tauri/src/compiler/score.rs 的 VARIABLES 一致，设置页作为提示 */
 export const SCORE_VARIABLES: readonly { name: string; label: string }[] = [
@@ -52,6 +52,17 @@ export function defaultRule(): RuleInput {
     target: { kind: 'direct' },
     noResolve: false,
     enabled: true,
+  };
+}
+
+/** 已有规则 → 提交用的输入：改开关、撤销删除时原样带回其余字段 */
+export function inputOf(rule: OverrideRule): RuleInput {
+  return {
+    ruleType: rule.ruleType,
+    payload: rule.payload,
+    target: rule.target,
+    noResolve: rule.noResolve,
+    enabled: rule.enabled,
   };
 }
 

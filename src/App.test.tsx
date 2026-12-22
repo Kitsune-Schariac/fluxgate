@@ -93,11 +93,6 @@ vi.mock('./lib/ipc', async (importOriginal) => ({
   ),
 }));
 
-// uPlot 要画 canvas，jsdom 里没有
-vi.mock('./components/TimeSeriesChart', () => ({
-  TimeSeriesChart: ({ label }: { label: string }) => <div role="img" aria-label={label} />,
-}));
-
 vi.mock('@tauri-apps/plugin-autostart', () => ({
   isEnabled: vi.fn(() => Promise.resolve(false)),
   enable: vi.fn(() => Promise.resolve()),
@@ -109,8 +104,7 @@ describe('App shell', () => {
     render(<App />);
 
     expect(screen.getByRole('heading', { level: 1, name: '首页' })).toBeDefined();
-    const exit = screen.getByRole('region', { name: '当前出口' });
-    expect(await within(exit).findByText('还没有启用任何订阅，所有流量都直连。')).toBeDefined();
+    expect(await screen.findByText('还没有启用任何订阅，所有流量都直连。')).toBeDefined();
   });
 
   it('shows app info under settings', async () => {
@@ -118,8 +112,8 @@ describe('App shell', () => {
     render(<App />);
     await user.click(screen.getByRole('button', { name: '设置' }));
 
-    expect(await screen.findByText('v0.1.0')).toBeDefined();
-    expect(screen.getByText('v1')).toBeDefined();
+    expect(await screen.findByText('0.1.0')).toBeDefined();
+    expect(screen.getByText('数据库版本 1')).toBeDefined();
   });
 
   it('navigates between pages from the grouped sidebar', async () => {
@@ -174,23 +168,24 @@ describe('App shell', () => {
     expect(document.documentElement.dataset.theme).toBe('light');
   });
 
-  it('shows degraded mode and disables TUN in the status bar with a reason', async () => {
+  it('shows degraded mode and disables TUN with a reason', async () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByRole('button', { name: '设置' }));
 
-    expect(await screen.findByText('降级模式（未安装服务，以当前用户权限运行）')).toBeDefined();
-    const bar = screen.getByRole('contentinfo', { name: '状态栏' });
-    expect(within(bar).getByText('内核运行中')).toBeDefined();
-    const tun = within(bar).getByRole('switch', { name: 'TUN 模式' });
+    expect(await screen.findByText(/降级模式（未安装服务，以当前用户权限运行）/)).toBeDefined();
+    const state = screen.getByRole('group', { name: '运行状态' });
+    expect(within(state).getByText('内核运行中')).toBeDefined();
+    const line = screen.getByRole('banner', { name: '线路' });
+    const tun = within(line).getByRole('switch', { name: 'TUN 模式' });
     expect((tun as HTMLButtonElement).disabled).toBe(true);
-    expect(within(bar).getByText('未安装服务')).toBeDefined();
+    expect(within(line).getByText('未安装服务')).toBeDefined();
   });
 
-  it('changes settings from the status bar and reflects the backend result', async () => {
+  it('changes settings from the top line and reflects the backend result', async () => {
     const user = userEvent.setup();
     render(<App />);
-    const bar = screen.getByRole('contentinfo', { name: '状态栏' });
+    const bar = screen.getByRole('banner', { name: '线路' });
     const proxy = await within(bar).findByRole('switch', { name: '系统代理' });
 
     await user.click(proxy);
@@ -203,7 +198,15 @@ describe('App shell', () => {
     expect(vi.mocked(updateCoreSettings)).toHaveBeenCalledWith({ mode: 'global' });
   });
 
-  it('locates a compile warning from the status bar on another page', async () => {
+  it('explains in a toast why the backend rejected a change', async () => {
+    const user = userEvent.setup();
+    vi.mocked(updateCoreSettings).mockRejectedValueOnce('端口 17890 已被其他程序占用');
+    render(<App />);
+    await user.click(await screen.findByRole('switch', { name: '系统代理' }));
+    expect(await screen.findByText('端口 17890 已被其他程序占用')).toBeDefined();
+  });
+
+  it('locates a compile warning from the sidebar on another page', async () => {
     const user = userEvent.setup();
     vi.mocked(getCompileStatus).mockResolvedValueOnce({
       state: 'ok',
@@ -213,9 +216,9 @@ describe('App shell', () => {
       pending: false,
     });
     render(<App />);
-    const bar = screen.getByRole('contentinfo', { name: '状态栏' });
+    const bar = screen.getByRole('group', { name: '运行状态' });
 
-    await user.click(await within(bar).findByRole('button', { name: '配置已生效 · 1 条提醒' }));
+    await user.click(await within(bar).findByRole('button', { name: '配置已生效，1 条提醒' }));
     await user.click(screen.getByRole('button', { name: '定位' }));
 
     expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();

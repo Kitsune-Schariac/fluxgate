@@ -27,6 +27,7 @@ export function Modal({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const openerRef = useRef<Element | null>(null);
   const titleId = useId();
   const { push, back } = useBackStack();
   const ime = useImeBottom();
@@ -39,7 +40,17 @@ export function Modal({
 
   useEffect(() => {
     const dialog = ref.current;
+    // 只记第一次：StrictMode 会把 effect 跑两遍，第二遍时焦点已经在弹窗里了
+    openerRef.current ??= document.activeElement;
     if (dialog && !dialog.open) dialog.showModal();
+    // 关闭是父组件直接卸载，浏览器不会自己把焦点还回去：交还给打开它的那个控件。
+    // 焦点已经落到别处（比如紧接着开了另一个弹窗）就不抢
+    return () => {
+      const active = document.activeElement;
+      if (active !== null && active !== document.body && !(dialog?.contains(active) ?? false)) return;
+      const opener = openerRef.current;
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
   }, []);
 
   // 打开时压一层：系统返回键先关弹层；有请求在跑时不关。
@@ -71,17 +82,21 @@ export function Modal({
                 'mt-auto mb-0 flex max-h-[85vh] w-full max-w-none flex-col rounded-t-2xl',
                 'border-0 bg-surface p-0 pb-safe text-fg shadow-lg backdrop:bg-scrim sheet-in',
               ].join(' ')
-            : [
-                'm-auto w-[min(32rem,calc(100vw-2rem))] rounded-lg border border-line bg-surface p-0 text-fg',
-                'shadow-lg backdrop:bg-scrim',
-              ].join(' ')
+            : 'dialog m-auto w-[min(32rem,calc(100vw-2rem))]'
         }
       >
         {IS_ANDROID && (
           // 只是视觉上的拖拽指示条：手势关闭不做，返回键和取消按钮才是关法
           <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-line" />
         )}
-        <h2 id={titleId} className="border-b border-line px-4 py-2.5 text-sm font-medium">
+        <h2
+          id={titleId}
+          className={
+            IS_ANDROID
+              ? 'border-b border-line px-4 py-2.5 text-sm font-medium'
+              : 'px-5 pt-4 pb-1 text-base font-semibold'
+          }
+        >
           {title}
         </h2>
         {/* 内容比窗口高时在弹窗内部滚，底部的提交按钮不会被挤到屏幕外。
@@ -90,7 +105,7 @@ export function Modal({
           className={
             IS_ANDROID
               ? 'min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4'
-              : 'max-h-[calc(100vh-8rem)] overflow-y-auto px-4 py-3'
+              : 'max-h-[calc(100vh-8rem)] overflow-y-auto px-5 pt-2 pb-5'
           }
           style={IS_ANDROID && ime > 0 ? { paddingBottom: ime + 16 } : undefined}
         >
@@ -130,7 +145,7 @@ export function DialogActions({
       <div className="flex justify-end gap-2 pt-1">
         <button
           type="button"
-          className={IS_ANDROID ? BUTTON_TALL : [BUTTON, 'h-8 px-3'].join(' ')}
+          className={IS_ANDROID ? BUTTON_TALL : BUTTON}
           disabled={busy}
           onClick={cancel}
         >
@@ -143,7 +158,7 @@ export function DialogActions({
             danger
               ? IS_ANDROID
                 ? [BUTTON_TALL, 'border-danger text-danger'].join(' ')
-                : [BUTTON, 'h-8 border-danger px-3 text-danger'].join(' ')
+                : 'btn btn-danger'
               : IS_ANDROID
                 ? PRIMARY_BUTTON_TALL
                 : PRIMARY_BUTTON
