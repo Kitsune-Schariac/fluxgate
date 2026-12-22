@@ -12,6 +12,7 @@ pub mod db;
 pub mod dns_query;
 pub mod engine;
 pub mod error;
+pub mod http;
 pub mod per_app;
 pub mod stats;
 pub mod subscription;
