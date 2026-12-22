@@ -1,0 +1,60 @@
+import { useLayoutEffect, useRef } from 'react';
+
+import { EASE, reducedMotion } from './motion';
+
+interface FlipProps {
+  /** 同一个 id 前后只挂一个：旧的卸载、新的挂上，看起来是同一块东西滑了过去 */
+  id: string;
+  className: string;
+  duration?: number;
+  /** 同级内容先隐去、过半再出（路牌大小差很多时，字跟着缩放会拉扁） */
+  fadeSiblings?: boolean;
+}
+
+/** 刚卸载的元素在屏幕上的位置。取的是动画中途的实际位置，所以连点几下也接得住 */
+const left = new Map<string, { rect: DOMRect; at: number }>();
+// 旧的卸载和新的挂上在同一次提交里，隔得久说明不是一次切换
+const SAME_COMMIT_MS = 100;
+
+/** 共享元素：选中块、路牌底板。从上一个同 id 元素的位置滑到自己的位置 */
+export function Flip({ id, className, duration = 220, fadeSiblings = false }: FlipProps) {
+  const ref = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el === null) return;
+    const from = left.get(id);
+    left.delete(id);
+    const to = el.getBoundingClientRect();
+    if (
+      from !== undefined &&
+      performance.now() - from.at < SAME_COMMIT_MS &&
+      to.width > 0 &&
+      from.rect.width > 0 &&
+      !reducedMotion()
+    ) {
+      const { rect } = from;
+      el.style.transformOrigin = '0 0';
+      el.animate(
+        [
+          {
+            transform: `translate(${rect.x - to.x}px,${rect.y - to.y}px) scale(${rect.width / to.width},${rect.height / to.height})`,
+          },
+          { transform: 'none' },
+        ],
+        { duration, easing: EASE },
+      );
+      if (fadeSiblings && Math.abs(rect.width - to.width) > 24) {
+        for (const sibling of el.parentElement?.children ?? []) {
+          if (sibling === el) continue;
+          sibling.animate([{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }], { duration });
+        }
+      }
+    }
+    return () => {
+      left.set(id, { rect: el.getBoundingClientRect(), at: performance.now() });
+    };
+  }, [id, duration, fadeSiblings]);
+
+  return <i ref={ref} aria-hidden className={className} />;
+}

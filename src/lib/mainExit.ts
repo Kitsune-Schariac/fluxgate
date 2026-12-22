@@ -45,3 +45,16 @@ export function matchTarget(baseRules: readonly string[]): string | null {
   }
   return null;
 }
+
+/** 顺着各组当前的选择一路走到最终出去的节点。组互相选成环时停在重复的那个，不会死循环 */
+export function followSelection(selections: Readonly<Record<string, string>>, start: string): string {
+  const seen = new Set<string>();
+  let name = start;
+  while (!seen.has(name)) {
+    seen.add(name);
+    const next = selections[name];
+    if (next === undefined) return name;
+    name = next;
+  }
+  return name;
+}

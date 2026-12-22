@@ -22,7 +22,6 @@ import {
   type Subscription,
   type SwitchEvent,
 } from '../lib/ipc';
-import { IS_ANDROID } from '../lib/platform';
 import { formatSpeed, rangeOf } from '../lib/stats';
 import { BUTTON, CONTROL, PRIMARY_BUTTON } from '../lib/styles';
 import { expireText, formatBytes, usageOf } from '../lib/subscription';
@@ -63,7 +62,7 @@ export function HomePage({ core, traffic, routing, delays, main, onOpenGroup }: 
   return (
     <div className="flex flex-col gap-4">
       {/* 手机上内核状态和速率只在首页这张卡片里，不常驻底部（design §2） */}
-      {IS_ANDROID && <VpnCard core={core} traffic={traffic} />}
+      <VpnCard core={core} traffic={traffic} />
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-4">
         <ExitCard
           running={running}

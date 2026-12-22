@@ -5,6 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTrafficTop, getTrafficTrend, listSubscriptions, type Subscription } from '../lib/ipc';
 import { StatsPage } from './StatsPage';
 
+// 这里的页面只给手机用，桌面的在 src/desktop
+vi.mock('../lib/platform', () => ({ IS_ANDROID: true }));
+
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
   getTrafficTrend: vi.fn(),

@@ -1,8 +1,6 @@
 import {
   ArrowLeft,
   Check,
-  ChevronLeft,
-  ChevronRight,
   CircleAlert,
   Gauge,
   ListChecks,
@@ -15,10 +13,9 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import { LatencyDot } from '../components/LatencyDot';
-import { DialogActions, Modal } from '../components/Modal';
 import { RegionBadge } from '../components/RegionBadge';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { useBackStack } from '../hooks/useBackStack';
@@ -27,7 +24,6 @@ import type { MainExitController } from '../hooks/useMainExit';
 import { useRouting } from '../hooks/useRouting';
 import { useToast } from '../hooks/useToast';
 import {
-  deleteSmartGroup,
   errorMessage,
   type ChainView,
   type CoreMode,
@@ -39,10 +35,10 @@ import {
   type SmartGroupView,
 } from '../lib/ipc';
 import { compareByLatency } from '../lib/latency';
-import { IS_ANDROID } from '../lib/platform';
-import { BUTTON, BUTTON_TALL, ICON_BUTTON, ICON_BUTTON_TALL, INPUT } from '../lib/styles';
+import { BUTTON, BUTTON_TALL, ICON_BUTTON_TALL, INPUT } from '../lib/styles';
 import { regionName } from '../lib/subscription';
 import { ChainPanel } from './proxy/ChainPanel';
+import { DeleteSmartGroup } from './proxy/DeleteSmartGroup';
 import { SmartGroupDialog } from './proxy/SmartGroupDialog';
 import { SmartRuntimePanel } from './proxy/SmartRuntimePanel';
 
@@ -67,12 +63,6 @@ const SORT_OPTIONS: readonly SegmentOption<SortBy>[] = [
   { value: 'latency', label: '按延迟' },
   { value: 'name', label: '按名称' },
 ];
-
-const MEMBER_KIND_TEXT: Record<GroupMember['kind'], string> = {
-  node: '节点',
-  group: '组',
-  builtin: '出站',
-};
 
 // 列表里的选中项。底的组按名字、智能组按 id：撞名的智能组和底里那个组同名，只按名字分不开。
 // 三个伪项：内核内置的 GLOBAL（只在全局模式下列出）、「全部节点」和链式代理面板
@@ -99,9 +89,9 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
   const { state, reload } = useRouting();
   const toast = useToast();
   // 按名字打开时还不知道它是底的组还是智能组，先记成 n:名字，读到 routing 后再对上
-  // 手机没有单独的链式页，链式问题仍然定位到代理页的链式伪组；桌面上去独立的链式页，这里不认
+  // 手机没有单独的链式页，链式问题定位到代理页的链式伪组
   const focusKey =
-    IS_ANDROID && focus?.kind === 'chain'
+    focus?.kind === 'chain'
       ? CHAIN_KEY
       : focus?.kind === 'group' && focus.id !== null
         ? smartKey(focus.id)
@@ -122,7 +112,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
   const { push, back } = useBackStack();
 
   // 手机上组列表和成员是两级：进了二级页就压一层历史，系统返回键回到组列表（design §5 代理）
-  const detailOpen = IS_ANDROID && selectedKey !== null;
+  const detailOpen = selectedKey !== null;
   useEffect(() => {
     if (!detailOpen) return;
     push(() => {
@@ -166,28 +156,14 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
   // 没进配置的智能组（重名，或还没有启用任何订阅）不在 groups 里，单独列在后面，否则没有地方编辑和删除它
   const inactiveSmart = routing.smartGroups.filter((s) => !s.inConfig);
   const exitName = main.exit?.kind === 'group' ? main.exit.name : null;
-  // 桌面没有「组列表」这一层：没指定组时默认停在首页出口所在的组，没有就停在第一个组，再没有就「全部节点」。
-  // 手机仍然停在 null（表示组列表），所以默认值只在桌面生成，也不写回 state
-  const exitGroup =
-    exitName === null ? null : (routing.groups.find((g) => g.name === exitName) ?? null);
-  const firstGroup = routing.groups[0];
-  const fallbackKey =
-    main.exit?.kind === 'global'
-      ? GLOBAL_KEY
-      : exitGroup !== null
-        ? groupKey(exitGroup)
-        : firstGroup !== undefined
-          ? groupKey(firstGroup)
-          : ALL_KEY;
-  const effectiveKey = selectedKey ?? (IS_ANDROID ? null : fallbackKey);
-  const byName = effectiveKey?.startsWith('n:') ? effectiveKey.slice(2) : null;
+  const byName = selectedKey?.startsWith('n:') ? selectedKey.slice(2) : null;
   const selected =
-    routing.groups.find((g) => groupKey(g) === effectiveKey || g.name === byName) ?? null;
+    routing.groups.find((g) => groupKey(g) === selectedKey || g.name === byName) ?? null;
   const selectedSmart =
     routing.smartGroups.find(
-      (s) => smartKey(s.id) === effectiveKey || (byName !== null && s.id === selected?.smartId),
+      (s) => smartKey(s.id) === selectedKey || (byName !== null && s.id === selected?.smartId),
     ) ?? null;
-  const activeKey = selected !== null ? groupKey(selected) : effectiveKey;
+  const activeKey = selected !== null ? groupKey(selected) : selectedKey;
 
   const select = (group: string, member: string) => {
     setBusyMember(member);
@@ -310,16 +286,13 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
     null,
   );
 
-  // 组列表：桌面上是左栏，手机上就是标签页本身。手机把「链式代理」入口提到最上面（design §5 代理）
+  // 组列表就是标签页本身，「链式代理」入口在最上面（design §5 代理）
   const groupList = (
     <section
       aria-label="代理组"
-      className={[
-        'flex w-full flex-col rounded-xl bg-surface p-2 shadow-sm',
-        IS_ANDROID ? '' : 'md:w-60 md:shrink-0',
-      ].join(' ')}
+      className="flex w-full flex-col rounded-xl bg-surface p-2 shadow-sm"
     >
-      {IS_ANDROID && <ul aria-label="链式代理入口">{chainItem}</ul>}
+      <ul aria-label="链式代理入口">{chainItem}</ul>
       {routing.groups.length === 0 && inactiveSmart.length === 0 && !showGlobal ? (
         <p className="p-2 text-sm text-fg-muted">当前配置里没有代理组。</p>
       ) : (
@@ -346,7 +319,6 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
       <div className="mt-1 flex flex-col gap-0.5 border-t border-line pt-1">
         <ul aria-label="节点库">
           {allNodesItem}
-          {!IS_ANDROID && chainItem}
         </ul>
         <button
           type="button"
@@ -362,7 +334,6 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
     </section>
   );
 
-  // 成员区、两条提示、运行状态面板两边共用：手机是列表，桌面是卡片，差异留在 MemberList 内部
   const members = (
     <MemberList
       label={
@@ -401,7 +372,6 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
       emptyText={
         selected?.dynamic ? '成员由内核展开，这里没有固定成员。' : '这个组没有成员。'
       }
-      showSubscription={activeKey === ALL_KEY && !IS_ANDROID}
       chains={chainsByName}
       busy={busyMember !== null}
       delays={delays}
@@ -475,7 +445,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
           activeKey !== GLOBAL_KEY) ? (
         selectedSmart === null && (
           <section className="rounded-xl bg-surface p-5 text-sm text-fg-muted shadow-sm">
-            {IS_ANDROID ? '这个组已经不在当前配置里。' : '从左侧选择一个代理组。'}
+            这个组已经不在当前配置里。
           </section>
         )
       ) : (
@@ -519,7 +489,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
           <div className="flex flex-wrap items-center gap-2">
             <label
               htmlFor={searchId}
-              className={IS_ANDROID ? 'relative w-full' : 'relative min-w-40 flex-1'}
+              className="relative w-full"
             >
               <span className="sr-only">搜索节点</span>
               <Search
@@ -550,7 +520,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
             />
             <button
               type="button"
-              className={IS_ANDROID ? BUTTON_TALL : BUTTON}
+              className={BUTTON_TALL}
               disabled={testable.length === 0 || testingCount > 0}
               onClick={test}
             >
@@ -589,170 +559,28 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
           ? '链式代理'
           : (selected?.name ?? selectedSmart?.name ?? '代理组');
 
-  const heading =
-    activeKey === ALL_KEY
-      ? '全部节点'
-      : activeKey === GLOBAL_KEY
-        ? 'GLOBAL'
-        : (selected?.name ?? selectedSmart?.name ?? '代理组');
-  const subtitle =
-    activeKey === ALL_KEY
-      ? '启用的订阅里的全部节点，只能查看和测速'
-      : activeKey === GLOBAL_KEY
-        ? '全局模式下所有流量都走这个组'
-        : selected === null
-          ? ''
-          : `${selected.smartId === null ? selected.type : '智能组'} · ${String(selected.members.length)} 个成员`;
-  const pinnable = selected !== null && selected.smartId === null && selected.type === 'select';
-  // 选中的组已经不在配置里（被删了 / 改了名）：给一句说明，不画卡片
-  const unknownGroup =
-    activeKey !== ALL_KEY &&
-    activeKey !== GLOBAL_KEY &&
-    selected === null &&
-    selectedSmart === null;
-
-  // 桌面：卡片的视觉语言向链式页看齐（浅底、圆角、细边框），不再用包一层 bg-surface 的 section，避免卡片套卡片
-  const desktopDetail = (
-    <>
-      {/* 组标签和工具行一起吸顶：页面滚到卡片深处时换组、搜索都不用先滚回去 */}
-      <div className="sticky top-0 z-10 -mx-7 bg-canvas px-7 pt-1 pb-3">
-        <GroupStrip
-          groups={routing.groups}
-          inactiveSmart={inactiveSmart}
-          showGlobal={showGlobal}
-          globalCurrent={main.current}
-          activeKey={activeKey}
-          selections={selections}
-          nodeCount={nodes.length}
-          delays={delays}
-          onPick={pick}
-          onNewSmart={() => {
-            setDialog({ kind: 'edit', group: null });
-          }}
-        />
-        <div className="mt-2 flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
-          <div className="min-w-0 flex-1 basis-48">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-base font-semibold" title={heading}>
-                {heading}
-              </h2>
-              {selected !== null && selected.name === exitName && (
-                <span className="rounded-md bg-accent px-1.5 text-xs leading-5 font-semibold text-accent-fg">
-                  首页出口
-                </span>
-              )}
-              {selected?.takenOver && (
-                <span className="flex items-center gap-1 rounded-md bg-surface-2 px-1.5 text-xs leading-5 text-fg-muted">
-                  <Gauge aria-hidden size={13} />
-                  {selected.smartId === null ? '由 FluxGate 引擎接管' : '由 FluxGate 引擎选节点'}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-fg-muted">{subtitle}</p>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <label htmlFor={searchId} className="relative w-56 max-w-full">
-              <span className="sr-only">搜索节点</span>
-              <Search
-                aria-hidden
-                size={14}
-                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-muted"
-              />
-              <input
-                id={searchId}
-                type="search"
-                placeholder="名称或地区，例如 日本"
-                className={[INPUT, 'h-7 pl-8'].join(' ')}
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                }}
-              />
-            </label>
-            <span id={sortLabelId} className="sr-only">
-              排序
-            </span>
-            <SegmentedControl
-              labelledBy={sortLabelId}
-              options={SORT_OPTIONS}
-              value={sortBy}
-              compact
-              onChange={setSortBy}
-            />
-            <button
-              type="button"
-              className={BUTTON}
-              disabled={testable.length === 0 || testingCount > 0}
-              onClick={test}
-            >
-              {testingCount > 0 ? (
-                <RotateCw aria-hidden size={14} className="motion-safe:animate-spin" />
-              ) : (
-                <Zap aria-hidden size={14} />
-              )}
-              {testingCount > 0
-                ? `测速中 ${String(testable.length - testingCount)} / ${String(testable.length)}`
-                : '测速'}
-            </button>
-            {pinnable && <PinButton group={selected.name} main={main} />}
-          </div>
-        </div>
-      </div>
-
-      <div className="mt-3 flex flex-col gap-3">
-        {selectedSmart !== null && (
-          <SmartDefinition
-            smart={selectedSmart}
-            onEdit={() => {
-              setDialog({ kind: 'edit', group: selectedSmart });
-            }}
-            onDelete={() => {
-              setDialog({ kind: 'delete', group: selectedSmart });
-            }}
-          />
-        )}
-        {unknownGroup ? (
-          <p className="text-sm text-fg-muted">这个组已经不在当前配置里。</p>
-        ) : selectedSmart === null || selected !== null ? (
-          <>
-            {memberNotes}
-            {members}
-            {switchMessages}
-          </>
-        ) : null}
-        {selected !== null && selected.takenOver && (
-          <SmartRuntimePanel key={selected.name} groupName={selected.name} />
-        )}
-      </div>
-    </>
-  );
-
   return (
     <>
       <SourceNotice source={routing.source} />
-      {IS_ANDROID ? (
-        <div className="flex flex-col gap-3">
-          {selectedKey !== null && (
-            // 二级页标题放在页面里而不是外壳顶栏：这一层由代理页自己管（组列表 / 成员）
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="返回组列表"
-                className={ICON_BUTTON_TALL}
-                onClick={() => {
-                  back();
-                }}
-              >
-                <ArrowLeft aria-hidden size={20} />
-              </button>
-              <h2 className="min-w-0 flex-1 truncate px-1 text-base font-semibold">{detailTitle}</h2>
-            </div>
-          )}
-          {selectedKey === null ? groupList : detail}
-        </div>
-      ) : (
-        desktopDetail
-      )}
+      <div className="flex flex-col gap-3">
+        {selectedKey !== null && (
+          // 二级页标题放在页面里而不是外壳顶栏：这一层由代理页自己管（组列表 / 成员）
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="返回组列表"
+              className={ICON_BUTTON_TALL}
+              onClick={() => {
+                back();
+              }}
+            >
+              <ArrowLeft aria-hidden size={20} />
+            </button>
+            <h2 className="min-w-0 flex-1 truncate px-1 text-base font-semibold">{detailTitle}</h2>
+          </div>
+        )}
+        {selectedKey === null ? groupList : detail}
+      </div>
 
       {dialog?.kind === 'edit' && (
         <SmartGroupDialog
@@ -785,234 +613,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
   );
 }
 
-interface GroupStripProps {
-  groups: readonly GroupView[];
-  inactiveSmart: readonly SmartGroupView[];
-  showGlobal: boolean;
-  globalCurrent: string | null;
-  activeKey: string | null;
-  selections: Readonly<Record<string, string>>;
-  nodeCount: number;
-  delays: DelaysController;
-  onPick: (key: string) => void;
-  onNewSmart: () => void;
-}
-
-/**
- * 桌面顶部的组标签条：横向排列、滚轮横滚、两端箭头与渐隐。
- * 每个标签第二行就是当前选中的成员（带延迟点），不用点进去才知道换到了哪个节点。
- */
-function GroupStrip({
-  groups,
-  inactiveSmart,
-  showGlobal,
-  globalCurrent,
-  activeKey,
-  selections,
-  nodeCount,
-  delays,
-  onPick,
-  onNewSmart,
-}: GroupStripProps) {
-  const scroller = useRef<HTMLDivElement | null>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
-
-  // 可滚方向决定箭头和渐隐要不要出现；留 1px 容差，避免亚像素宽度把按钮卡在边界上
-  const measure = useCallback(() => {
-    const el = scroller.current;
-    if (el === null) return;
-    const left = el.scrollLeft > 1;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-    setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-  }, []);
-
-  // 组数、组名、选中项变化都会改变宽度：内容一变就重算，不然箭头会停在旧状态
-  useEffect(() => {
-    const el = scroller.current;
-    if (el === null) return;
-    el.addEventListener('scroll', measure, { passive: true });
-    // jsdom 没有 ResizeObserver：测试环境跳过，真实窗口变窄时箭头要跟着出现 / 消失
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
-    observer?.observe(el);
-    measure();
-    return () => {
-      el.removeEventListener('scroll', measure);
-      observer?.disconnect();
-    };
-  }, [measure, groups, inactiveSmart.length, showGlobal, nodeCount]);
-
-  // 竖向滚轮转成横滚；滚到头的方向放行，让页面接着竖滚，不会把标签条变成滚动陷阱
-  useEffect(() => {
-    const el = scroller.current;
-    if (el === null) return;
-    const onWheel = (event: WheelEvent) => {
-      // 触控板横扫用浏览器原生的横向滚动，不拦
-      if (event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-      if (el.scrollWidth <= el.clientWidth) return;
-      // 和 measure 一样留 1px 容差：Windows 125% / 150% 缩放下 scrollLeft 是小数，
-      // 精确比较会在最右端永远判成「还能滚」，把页面的竖向滚轮一直吞掉
-      const atStart = el.scrollLeft <= 1 && event.deltaY < 0;
-      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 && event.deltaY > 0;
-      if (atStart || atEnd) return;
-      event.preventDefault();
-      el.scrollLeft += event.deltaY;
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => {
-      el.removeEventListener('wheel', onWheel);
-    };
-  }, []);
-
-  // 换组后把选中的标签滚进视区：从首页 / 命令面板跳过来时选中项可能在屏幕外
-  useEffect(() => {
-    if (activeKey === null) return;
-    const el = scroller.current?.querySelector<HTMLElement>('[aria-current="true"]');
-    // jsdom 没有 scrollIntoView：测试环境跳过
-    if (el === null || el === undefined || typeof el.scrollIntoView !== 'function') return;
-    // CSS 的 prefers-reduced-motion 管不到 JS 的 smooth，这里自己判断
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    el.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
-  }, [activeKey]);
-
-  // 箭头翻一屏的 80%，保留一点上下文
-  const nudge = (direction: -1 | 1) => {
-    const el = scroller.current;
-    if (el === null || typeof el.scrollBy !== 'function') return;
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    el.scrollBy({
-      left: direction * el.clientWidth * 0.8,
-      behavior: reduce ? 'auto' : 'smooth',
-    });
-  };
-
-  const tab = (
-    key: string,
-    name: string,
-    detail: string,
-    badge: string | null,
-    dot: string | null,
-  ) => (
-    <li key={key} className="shrink-0">
-      <button
-        type="button"
-        aria-current={key === activeKey ? 'true' : undefined}
-        onClick={() => {
-          onPick(key);
-        }}
-        className={[
-          'flex h-14 w-40 min-w-0 flex-col justify-center gap-0.5 rounded-lg px-2.5 text-left',
-          'outline-none focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
-          key === activeKey ? 'bg-accent-soft' : 'hover:bg-surface-2',
-        ].join(' ')}
-      >
-        <span className="flex w-full min-w-0 items-center gap-1.5">
-          <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={name}>
-            {name}
-          </span>
-          {badge !== null && <span className="shrink-0 text-xs text-fg-muted">{badge}</span>}
-        </span>
-        <span className="flex w-full min-w-0 items-center gap-1.5 text-xs text-fg-muted">
-          {dot !== null && (
-            <LatencyDot delay={delays.delays[dot]} testing={delays.testing.has(dot)} dotOnly />
-          )}
-          <span className="truncate">{detail}</span>
-        </span>
-      </button>
-    </li>
-  );
-
-  // 没进配置的智能组（重名、还没启用订阅）也要能点进去编辑，排在配置里的组后面
-  const smartTab = (smart: SmartGroupView) =>
-    tab(smartKey(smart.id), smart.name, '智能组 · 未生效', '自建', null);
-
-  const arrow = (direction: -1 | 1) => (
-    <button
-      type="button"
-      aria-label={direction === -1 ? '向左滚动代理组' : '向右滚动代理组'}
-      className={[
-        ICON_BUTTON,
-        'absolute top-1/2 bg-canvas shadow-sm',
-        direction === -1 ? 'left-0' : 'right-0',
-        '-translate-y-1/2',
-      ].join(' ')}
-      onClick={() => {
-        nudge(direction);
-      }}
-    >
-      {direction === -1 ? (
-        <ChevronLeft aria-hidden size={16} />
-      ) : (
-        <ChevronRight aria-hidden size={16} />
-      )}
-    </button>
-  );
-
-  return (
-    <div className="relative min-w-0">
-      <div
-        ref={scroller}
-        className="flex min-w-0 items-stretch gap-1 overflow-x-auto pb-1 scroll-px-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        <ul aria-label="代理组列表" className="flex shrink-0 items-stretch gap-1">
-          {showGlobal && tab(GLOBAL_KEY, 'GLOBAL', globalCurrent ?? '全局模式的出口', '全局', globalCurrent)}
-          {groups.map((group) => {
-            const current = selections[group.name] ?? null;
-            // 和手机组列表同一套文案：没有当前成员时写类型和成员数
-            const detail =
-              group.smartId !== null && !group.takenOver
-                ? '智能组 · 节点池为空'
-                : (current ??
-                  (group.smartId !== null
-                    ? `智能组 · ${String(group.members.length)} 个节点`
-                    : `${group.type} · ${String(group.members.length)} 个成员`));
-            return tab(
-              groupKey(group),
-              group.name,
-              detail,
-              group.smartId !== null ? '自建' : group.takenOver ? '智能' : null,
-              current,
-            );
-          })}
-          {inactiveSmart.map(smartTab)}
-          {groups.length === 0 && inactiveSmart.length === 0 && !showGlobal && (
-            <li className="flex h-14 items-center px-2 text-sm text-fg-muted">
-              当前配置里没有代理组。
-            </li>
-          )}
-        </ul>
-        <span aria-hidden className="mx-1 w-px shrink-0 self-stretch bg-line" />
-        <ul aria-label="节点库" className="flex shrink-0 items-stretch gap-1">
-          {tab(ALL_KEY, '全部节点', `${String(nodeCount)} 个，来自启用的订阅`, null, null)}
-        </ul>
-        <button
-          type="button"
-          className="flex h-14 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm text-fg-muted outline-none hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors"
-          onClick={onNewSmart}
-        >
-          <Plus aria-hidden size={15} />
-          新建智能组
-        </button>
-      </div>
-      {/* 两端渐隐告诉用户“这边还有”；只在对应方向能滚时出现，不挡点击 */}
-      {edges.left && (
-        <span
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 left-0 w-8 bg-linear-to-r from-canvas to-transparent"
-        />
-      )}
-      {edges.right && (
-        <span
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-linear-to-l from-canvas to-transparent"
-        />
-      )}
-      {edges.left && arrow(-1)}
-      {edges.right && arrow(1)}
-    </div>
-  );
-}
-
-/** 组成员：桌面铺成卡片网格，手机保持列表。可切换的组是单选（radiogroup），其余只读 */
+/** 组成员列表。可切换的组是单选（radiogroup），其余只读 */
 function MemberList({
   label,
   rows,
@@ -1022,7 +623,6 @@ function MemberList({
   selectable,
   blockedReason,
   emptyText,
-  showSubscription,
   chains,
   busy,
   delays,
@@ -1036,7 +636,6 @@ function MemberList({
   selectable: boolean;
   blockedReason: string | null;
   emptyText: string;
-  showSubscription: boolean;
   chains: ReadonlyMap<string, ChainView>;
   busy: boolean;
   delays: DelaysController;
@@ -1046,129 +645,33 @@ function MemberList({
   if (rows.length === 0) return <p className="text-sm text-fg-muted">没有符合「{query}」的成员。</p>;
   if (blockedReason !== null) return <p className="text-sm text-fg-muted">{blockedReason}</p>;
 
-  // 手机：少两列（协议、订阅），360px 宽度下五列会挤出横向滚动；成员可能有几百个，限高滚动，内边距给焦点环留位置
-  if (IS_ANDROID) {
-    const grid = 'grid grid-cols-[1rem_2.25rem_minmax(0,1fr)_4rem] items-center gap-2';
-    const cells = (row: Row, isCurrent: boolean) => (
-      <>
-        {!showSubscription && (
-          <span className="flex text-accent-text">
-            {isCurrent && <Check aria-hidden size={15} strokeWidth={2.4} />}
-          </span>
-        )}
-        <RegionBadge region={row.node?.region ?? null} />
-        <span className={['truncate', isCurrent ? 'font-semibold' : ''].join(' ')}>
-          {row.name}
-          <ChainMark chain={chains.get(row.name)} />
-          {isCurrent && !selectable && <span className="ml-2 text-xs text-accent-text">当前</span>}
-        </span>
-        {showSubscription && (
-          <span className="truncate text-xs text-fg-muted">{row.node?.subscriptionName}</span>
-        )}
-        <span className="text-right text-xs">
-          {row.kind === 'node' ? (
-            <LatencyDot delay={delays.delays[row.name]} testing={delays.testing.has(row.name)} />
-          ) : (
-            <span className="text-fg-muted">—</span>
-          )}
-        </span>
-      </>
-    );
-
-    const box = '-m-1 flex max-h-[28rem] flex-col gap-0.5 overflow-y-auto p-1';
-    if (selectable) {
-      return (
-        <div role="radiogroup" aria-label={label} className={box}>
-          {rows.map((row) => {
-            const checked = row.name === current;
-            return (
-              <button
-                key={row.name}
-                type="button"
-                role="radio"
-                aria-checked={checked}
-                disabled={busy}
-                onClick={() => {
-                  if (!checked) onSelect(row.name);
-                }}
-                className={[
-                  grid,
-                  'min-h-11 shrink-0 rounded-lg px-2 text-left text-sm outline-none',
-                  'focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 motion-safe:transition-colors',
-                  checked ? 'bg-accent-soft' : 'hover:bg-surface-2',
-                ].join(' ')}
-              >
-                {cells(row, checked)}
-              </button>
-            );
-          })}
-        </div>
-      );
-    }
-    return (
-      <ul aria-label={label} className={box}>
-        {rows.map((row) => (
-          <li
-            key={row.name}
-            className={[grid, 'min-h-11 shrink-0 rounded-lg px-2 text-sm select-text'].join(' ')}
-          >
-            {cells(row, row.name === current)}
-          </li>
-        ))}
-      </ul>
-    );
-  }
-
-  // 桌面：卡片跟着页面滚（不再限高），一屏放得下几个就铺几个
-  const gridClass = 'grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-2';
-  const cardClass = [
-    'flex min-w-0 flex-col gap-1 rounded-lg border bg-surface px-3 py-2 text-left text-sm shadow-sm',
-    'outline-none focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
-  ].join(' ');
-  const cardContent = (row: Row, isCurrent: boolean) => (
+  // 不放协议和订阅：360px 宽度下五列会挤出横向滚动；成员可能有几百个，限高滚动，内边距给焦点环留位置
+  const grid = 'grid grid-cols-[1rem_2.25rem_minmax(0,1fr)_4rem] items-center gap-2';
+  const cells = (row: Row, isCurrent: boolean) => (
     <>
-      <span className="flex w-full min-w-0 items-center gap-1.5">
-        <RegionBadge region={row.node?.region ?? null} />
-        <span
-          className={['min-w-0 flex-1 truncate', isCurrent ? 'font-semibold' : ''].join(' ')}
-          title={row.name}
-        >
-          {row.name}
-        </span>
-        {isCurrent &&
-          (selectable ? (
-            <Check aria-hidden size={15} strokeWidth={2.4} className="shrink-0 text-accent-text" />
-          ) : (
-            <span className="shrink-0 text-xs text-accent-text">当前</span>
-          ))}
+      <span className="flex text-accent-text">
+        {isCurrent && <Check aria-hidden size={15} strokeWidth={2.4} />}
       </span>
-      <span className="flex w-full min-w-0 items-center gap-1.5 text-xs text-fg-muted">
-        {/* 协议优先级高于链标记：先保证协议完整，链标记占剩下的地方，放不下就截断 */}
-        <span className="shrink-0 font-mono">{row.node?.type ?? MEMBER_KIND_TEXT[row.kind]}</span>
-        {showSubscription && (
-          <>
-            <span aria-hidden className="shrink-0">·</span>
-            {/* 订阅名比链标记短，留完整：截断压力全交给链标记 */}
-            <span className="shrink-0">{row.node?.subscriptionName}</span>
-          </>
+      <RegionBadge region={row.node?.region ?? null} />
+      <span className={['truncate', isCurrent ? 'font-semibold' : ''].join(' ')}>
+        {row.name}
+        <ChainMark chain={chains.get(row.name)} />
+        {isCurrent && !selectable && <span className="ml-2 text-xs text-accent-text">当前</span>}
+      </span>
+      <span className="text-right text-xs">
+        {row.kind === 'node' ? (
+          <LatencyDot delay={delays.delays[row.name]} testing={delays.testing.has(row.name)} />
+        ) : (
+          <span className="text-fg-muted">—</span>
         )}
-        <span className="min-w-0 overflow-hidden">
-          <ChainMark chain={chains.get(row.name)} />
-        </span>
-        <span className="ml-auto shrink-0">
-          {row.kind === 'node' ? (
-            <LatencyDot delay={delays.delays[row.name]} testing={delays.testing.has(row.name)} />
-          ) : (
-            <span className="text-fg-muted">—</span>
-          )}
-        </span>
       </span>
     </>
   );
 
+  const box = '-m-1 flex max-h-[28rem] flex-col gap-0.5 overflow-y-auto p-1';
   if (selectable) {
     return (
-      <div role="radiogroup" aria-label={label} className={gridClass}>
+      <div role="radiogroup" aria-label={label} className={box}>
         {rows.map((row) => {
           const checked = row.name === current;
           return (
@@ -1182,12 +685,13 @@ function MemberList({
                 if (!checked) onSelect(row.name);
               }}
               className={[
-                cardClass,
-                'disabled:cursor-not-allowed disabled:opacity-60',
-                checked ? 'border-accent bg-accent-soft' : 'border-transparent hover:border-line',
+                grid,
+                'min-h-11 shrink-0 rounded-lg px-2 text-left text-sm outline-none',
+                'focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 motion-safe:transition-colors',
+                checked ? 'bg-accent-soft' : 'hover:bg-surface-2',
               ].join(' ')}
             >
-              {cardContent(row, checked)}
+              {cells(row, checked)}
             </button>
           );
         })}
@@ -1195,13 +699,13 @@ function MemberList({
     );
   }
   return (
-    <ul aria-label={label} className={gridClass}>
+    <ul aria-label={label} className={box}>
       {rows.map((row) => (
         <li
           key={row.name}
-          className={[cardClass, 'border-transparent select-text'].join(' ')}
+          className={[grid, 'min-h-11 shrink-0 rounded-lg px-2 text-sm select-text'].join(' ')}
         >
-          {cardContent(row, row.name === current)}
+          {cells(row, row.name === current)}
         </li>
       ))}
     </ul>
@@ -1234,7 +738,7 @@ function PinButton({ group, main }: { group: string; main: MainExitController })
   return (
     <button
       type="button"
-      className={IS_ANDROID ? [BUTTON_TALL, 'ml-auto'].join(' ') : [BUTTON, 'ml-auto'].join(' ')}
+      className={[BUTTON_TALL, 'ml-auto'].join(' ')}
       aria-pressed={pinned}
       onClick={() => {
         main.pin(pinned ? null : group);
@@ -1295,46 +799,6 @@ function SmartDefinition({
         <dd>{smart.failoverOnly ? '只在当前节点故障时切换' : '有明显更好的节点时切换'}</dd>
       </dl>
     </section>
-  );
-}
-
-function DeleteSmartGroup({
-  smart,
-  ruleCount,
-  onClose,
-  onDone,
-}: {
-  smart: SmartGroupView;
-  ruleCount: number;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <Modal title="删除智能组" busy={busy} onClose={onClose}>
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setBusy(true);
-          setError(null);
-          deleteSmartGroup(smart.id)
-            .then(onDone)
-            .catch((err: unknown) => {
-              setBusy(false);
-              setError(errorMessage(err));
-            });
-        }}
-      >
-        <p className="text-sm">
-          删除智能组「{smart.name}」？
-          {ruleCount > 0 && `有 ${String(ruleCount)} 条覆盖规则指向它，删除后这些规则会失效。`}
-          选中了它的代理组会回到各自的第一个成员。
-        </p>
-        <DialogActions busy={busy} busyText="正在删除" submitText="删除" error={error} onClose={onClose} danger />
-      </form>
-    </Modal>
   );
 }
 

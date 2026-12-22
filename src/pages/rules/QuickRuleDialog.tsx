@@ -18,6 +18,8 @@ import { TargetPicker } from './TargetPicker';
 interface QuickRuleDialogProps {
   groups: GroupView[];
   nodes: Node[];
+  /** 从「按服务添加」进来时直接停在服务上 */
+  initialMode?: MatchMode;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -30,8 +32,14 @@ const MATCH_MODES: readonly SegmentOption<MatchMode>[] = [
 ];
 
 /** 快速规则：只问「匹配什么」和「走哪里」。规则类型和插到最前面都由后端处理。 */
-export function QuickRuleDialog({ groups, nodes, onClose, onSaved }: QuickRuleDialogProps) {
-  const [mode, setMode] = useState<MatchMode>('domain');
+export function QuickRuleDialog({
+  groups,
+  nodes,
+  initialMode = 'domain',
+  onClose,
+  onSaved,
+}: QuickRuleDialogProps) {
+  const [mode, setMode] = useState<MatchMode>(initialMode);
   const [domain, setDomain] = useState('');
   const [service, setService] = useState(SERVICES[0]?.services[0]?.geosite ?? '');
   // 快速规则就是为指定出口准备的：默认选底里的第一个组，底里没有组时退回直连

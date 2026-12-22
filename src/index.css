@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './desktop/desktop.css';
 
 /* 主题由 <html data-theme="light|dark"> 决定（见 src/lib/theme.ts）。
    dark: 变体绑定到 data-theme 而不是媒体查询，这样「浅色 / 深色 / 跟随系统」三种偏好都能生效 */
@@ -83,6 +84,12 @@
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-danger: var(--danger);
+  /* 只有桌面外壳定义了这几个（desktop/desktop.css） */
+  --color-line-strong: var(--line-strong);
+  --color-off: var(--off);
+  --color-route: var(--route);
+  --color-route-soft: var(--route-soft);
+  --color-direct: var(--direct);
   /* 模态对话框背后的遮罩：两种主题都压暗背景，而不是用前景色把深色页面刷灰 */
   --color-scrim: var(--scrim);
   --font-sans:

@@ -1,5 +1,6 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ComponentProps } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DelaysController } from '../hooks/useDelays';
@@ -17,7 +18,8 @@ import {
   type Routing,
   type Subscription,
 } from '../lib/ipc';
-import { ChainPage } from './ChainPage';
+import { useRouting } from '../hooks/useRouting';
+import { ChainPage as Page } from './ChainPage';
 
 vi.mock('../lib/ipc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/ipc')>()),
@@ -144,6 +146,11 @@ function mainOf(selections: Record<string, string>): MainExitController {
   };
 }
 
+// 路由数据由 App 顶层传入；测试里用真实的 hook 接上被 mock 的 ipc
+function ChainPage(props: Omit<ComponentProps<typeof Page>, 'routing'>) {
+  return <Page {...props} routing={useRouting()} />;
+}
+
 function renderPage(
   chains: ChainView[],
   focus: Issue['location'] | null = null,
@@ -194,8 +201,8 @@ describe('ChainPage', () => {
     renderPage([blocked]);
 
     expect(await screen.findByText('前置代理组「已经删掉的组」不存在')).toBeTruthy();
-    expect(screen.getByText('已拦截')).toBeTruthy();
-    expect(screen.getByText('代理组')).toBeTruthy();
+    expect(screen.getByText('自己设置，已拦截')).toBeTruthy();
+    expect(screen.getByText('已经删掉的组')).toBeTruthy();
   });
 
   it('marks where a subscription front comes from', async () => {
@@ -244,9 +251,9 @@ describe('ChainPage', () => {
   it('highlights the landing a compile issue points at', async () => {
     renderPage([active, sharedFront], { kind: 'chain', id: 3 });
 
-    const landed = (await screen.findByText('美国 洛杉矶 03')).closest('li');
+    const landed = (await screen.findByText('美国 洛杉矶 03')).closest('.landing');
     expect(landed?.getAttribute('aria-current')).toBe('true');
-    const other = screen.getByText('东京 IEPL 01').closest('li');
+    const other = screen.getByText('东京 IEPL 01').closest('.landing');
     expect(other?.getAttribute('aria-current')).toBeNull();
   });
 
@@ -297,7 +304,7 @@ describe('ChainPage', () => {
   it('shows the current member of a smart group in the middle', async () => {
     renderPage([smartFront], null, { 日本智能: '东京 IEPL 01' });
 
-    expect(await screen.findByText('当前 东京 IEPL 01')).toBeTruthy();
-    expect(screen.getByText('智能组')).toBeTruthy();
+    expect(await screen.findByText('现在走 东京 IEPL 01')).toBeTruthy();
+    expect(screen.getByText('日本智能')).toBeTruthy();
   });
 });

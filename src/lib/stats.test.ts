@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import type { ConnectionView } from './ipc';
 import {
+  axisStep,
+  barStarts,
   bucketStarts,
   bucketize,
   chainText,
@@ -145,5 +147,33 @@ describe('filterConnections', () => {
     expect(filterConnections(list, 'chrome').map((c) => c.id)).toEqual(['3']);
     expect(filterConnections(list, '香港').map((c) => c.id)).toEqual(['2']);
     expect(filterConnections(list, 'nothing')).toEqual([]);
+  });
+});
+
+describe('barStarts', () => {
+  const now = local(2026, 11, 9, 15, 30);
+
+  it('always gives a full day of hours and whole days or weeks for longer ranges', () => {
+    expect(barStarts('today', rangeOf('today', now))).toHaveLength(24);
+    expect(barStarts('7d', rangeOf('7d', now))).toHaveLength(7);
+    expect(barStarts('30d', rangeOf('30d', now))).toHaveLength(30);
+    expect(barStarts('90d', rangeOf('90d', now))).toHaveLength(13);
+  });
+
+  it('starts every daily bar at local midnight', () => {
+    const starts = barStarts('7d', rangeOf('7d', now));
+    expect(starts[0]).toBe(secs(local(2026, 11, 3)));
+    expect(starts.at(-1)).toBe(secs(local(2026, 11, 9)));
+  });
+});
+
+describe('axisStep', () => {
+  it('keeps the axis within four steps of round binary sizes', () => {
+    const GB = 1024 ** 3;
+    expect(axisStep(0)).toBe(1);
+    expect(axisStep(3.7 * GB)).toBe(GB);
+    expect(axisStep(9 * GB)).toBe(5 * GB);
+    // 500 不够分成四格时进到下一个单位，而不是写 1000
+    expect(axisStep(2001 * GB)).toBe(1024 * GB);
   });
 });
