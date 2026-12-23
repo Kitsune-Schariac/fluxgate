@@ -9,7 +9,7 @@ import type { RealtimeTraffic } from '../hooks/useRealtimeTraffic';
 import type { CoreMode, Node, Routing } from '../lib/ipc';
 import type { PageId } from '../navigation';
 import { formatSpeed } from '../lib/stats';
-import type { ExitView } from './exit';
+import type { ExitView } from '../lib/exitView';
 import { ExitPicker } from './ExitPicker';
 import { Delay, Region } from '../components/ui';
 

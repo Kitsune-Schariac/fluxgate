@@ -195,6 +195,7 @@ function renderPage(item: NavItem, shared: Shared) {
           delays={shared.delays}
           main={shared.main}
           onOpenGroup={shared.onOpenGroup}
+          onOpenPage={shared.onOpenPage}
         />
       );
     case 'settings':

@@ -128,7 +128,8 @@ function fly(text: string, from: { rect: DOMRect; size: number }, target: HTMLEl
 function fadeOutTitle(title: HTMLElement): () => void {
   const rect = title.getBoundingClientRect();
   const copy = title.cloneNode(true) as HTMLElement;
-  const { font, letterSpacing, color } = getComputedStyle(title);
+  // 逐项抄：设了数字等宽这类字形特性时，font 简写读出来是空的，旧标题会掉回正文字号
+  const { fontFamily, fontSize, fontWeight, lineHeight, letterSpacing, color } = getComputedStyle(title);
   return () => {
     copy.removeAttribute('id');
     copy.setAttribute('aria-hidden', 'true');
@@ -137,7 +138,10 @@ function fadeOutTitle(title: HTMLElement): () => void {
       left: `${rect.left}px`,
       top: `${rect.top}px`,
       width: `${rect.width}px`,
-      font,
+      fontFamily,
+      fontSize,
+      fontWeight,
+      lineHeight,
       letterSpacing,
       color,
       visibility: '',

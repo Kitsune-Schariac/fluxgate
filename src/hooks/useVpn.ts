@@ -19,6 +19,8 @@ export interface VpnController {
   state: VpnState | null;
   /** 连接 / 断开进行中：从点下去到服务真的跑起来（或停掉、报错） */
   busy: boolean;
+  /** 进行中的操作要去哪一侧：true 连接，false 断开，没有操作为 null */
+  goal: boolean | null;
   /** 本次操作或服务回调给出的错误，界面直接显示 */
   error: string | null;
   /** 未授权时先弹系统授权框；返回错误文本，null 表示拿到授权 */
@@ -37,7 +39,8 @@ export interface VpnController {
  */
 export function useVpn(): VpnController {
   const [state, setState] = useState<VpnState | null>(null);
-  const [busy, setBusy] = useState(false);
+  // 正在执行的命令要去哪一侧：true 连接，false 断开
+  const [acting, setActing] = useState<boolean | null>(null);
   // 连接 / 断开命令只是把系统服务叫起来，很快就返回，服务要再过一两秒才真的变。
   // 这段时间记着要等到哪个状态，不然界面会闪回「未连接」
   const [target, setTarget] = useState<boolean | null>(null);
@@ -126,7 +129,7 @@ export function useVpn(): VpnController {
   }, []);
 
   const connect = useCallback(async (): Promise<string | null> => {
-    setBusy(true);
+    setActing(true);
     setError(null);
     try {
       // 每次连接都先走 prepare：授权被撤销后系统会重新弹框，已授权时它直接返回 granted
@@ -140,12 +143,12 @@ export function useVpn(): VpnController {
       setError(message);
       return message;
     } finally {
-      setBusy(false);
+      setActing(null);
     }
   }, [authorize]);
 
   const disconnect = useCallback(async () => {
-    setBusy(true);
+    setActing(false);
     setError(null);
     try {
       await vpnDisconnect();
@@ -153,7 +156,7 @@ export function useVpn(): VpnController {
     } catch (e: unknown) {
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      setActing(null);
     }
   }, []);
 
@@ -161,5 +164,6 @@ export function useVpn(): VpnController {
     setError(null);
   }, []);
 
-  return { state, busy: busy || target !== null, error, authorize, connect, disconnect, clearError };
+  const goal = target ?? acting;
+  return { state, busy: goal !== null, goal, error, authorize, connect, disconnect, clearError };
 }

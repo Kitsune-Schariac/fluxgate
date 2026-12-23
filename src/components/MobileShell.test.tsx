@@ -1,13 +1,12 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ThemeController } from '../hooks/useTheme';
 import type { CompileStatus, Issue } from '../lib/ipc';
-import { useBackStack } from '../hooks/useBackStack';
 import type { NavItem } from '../navigation';
-import { useMobileNav } from './MobileNav';
+import { HeaderActions } from './HeaderActions';
 import { MobileShell, type PageIntents } from './MobileShell';
 
 // 手机外壳只在 Android 上渲染；桌面布局的回归靠 App.test.tsx
@@ -65,7 +64,19 @@ function renderShell({
               打开分应用
             </button>
           )}
-          {item.id === 'proxy' && <TwoLevelPage />}
+          {item.id === 'proxy' && (
+            <HeaderActions>
+              <button type="button">测速</button>
+            </HeaderActions>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              intents.onOpenPage('conn');
+            }}
+          >
+            看连接
+          </button>
           {item.id === 'per-app' && (
             <GuardedPage onBeforeLeave={intents.onBeforeLeave} veto={vetoLeave} />
           )}
@@ -116,7 +127,7 @@ describe('MobileShell', () => {
   it('switches tabs from the bottom bar', async () => {
     const user = userEvent.setup();
     renderShell();
-    expect(screen.getByRole('heading', { level: 1, name: '首页' })).toBeDefined();
+    expect(screen.getByRole('heading', { level: 1, name: 'FluxGate' })).toBeDefined();
 
     await user.click(screen.getByRole('button', { name: '代理' }));
     expect(screen.getByRole('heading', { level: 1, name: '代理' })).toBeDefined();
@@ -209,7 +220,7 @@ describe('MobileShell', () => {
     expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
   });
 
-  it('shows compile warnings as a banner and locates them from the sheet', async () => {
+  it('shows compile warnings in the top bar and locates them from the sheet', async () => {
     const user = userEvent.setup();
     const onLocate = vi.fn();
     renderShell({
@@ -232,22 +243,23 @@ describe('MobileShell', () => {
     expect(screen.getByRole('heading', { level: 1, name: '规则' })).toBeDefined();
   });
 
-  it('shows the second level of a page in the top bar and returns from it', async () => {
+  it('puts the main action of a page in the top bar', async () => {
     const user = userEvent.setup();
-    spySyncBack();
     renderShell();
     await user.click(screen.getByRole('button', { name: '代理' }));
-    await user.click(screen.getByRole('button', { name: '进组' }));
-    expect(screen.getByRole('heading', { level: 1, name: '节点选择' })).toBeDefined();
+    expect(within(screen.getByRole('banner')).getByRole('button', { name: '测速' })).toBeDefined();
 
-    await user.click(screen.getByRole('button', { name: '返回' }));
-    expect(screen.getByRole('heading', { level: 1, name: '代理' })).toBeDefined();
+    await user.click(screen.getByRole('button', { name: '首页' }));
+    expect(screen.queryByRole('button', { name: '测速' })).toBeNull();
+  });
+
+  it('switches to the tab when a page links to another tab page', async () => {
+    const user = userEvent.setup();
+    renderShell();
+    await user.click(screen.getByRole('button', { name: '看连接' }));
+    expect(screen.getByRole('heading', { level: 1, name: '连接' })).toBeDefined();
+    expect(screen.getByRole('button', { name: '连接' }).getAttribute('aria-current')).toBe('page');
     expect(screen.queryByRole('button', { name: '返回' })).toBeNull();
-
-    // 在第二级时再点一次当前标签，也是退回第一级
-    await user.click(screen.getByRole('button', { name: '进组' }));
-    await user.click(screen.getByRole('button', { name: '代理' }));
-    expect(screen.getByRole('heading', { level: 1, name: '代理' })).toBeDefined();
   });
 
   it('starts the next level at the top and restores the scroll position on return', async () => {
@@ -257,11 +269,11 @@ describe('MobileShell', () => {
     const pane = container.querySelector('.pane') as HTMLElement;
 
     pane.scrollTop = 600;
-    await user.click(screen.getByRole('button', { name: '代理' }));
+    await user.click(screen.getByRole('button', { name: '更多' }));
     expect(pane.scrollTop).toBe(0);
 
     pane.scrollTop = 110;
-    await user.click(screen.getByRole('button', { name: '进组' }));
+    await user.click(screen.getByRole('button', { name: '设置' }));
     expect(pane.scrollTop).toBe(0);
     pane.scrollTop = 300;
     await user.click(screen.getByRole('button', { name: '返回' }));
@@ -271,41 +283,11 @@ describe('MobileShell', () => {
     expect(pane.scrollTop).toBe(600);
   });
 
-  it('keeps the banner off when the compile result is clean', () => {
+  it('keeps the warning tag off when the compile result is clean', () => {
     renderShell();
     expect(screen.queryByRole('button', { name: /配置已生效/ })).toBeNull();
   });
 });
-
-/** 模拟自己管第二级的页面（代理页的组 → 成员） */
-function TwoLevelPage() {
-  const { go, setDetail } = useMobileNav();
-  const { push } = useBackStack();
-  const [open, setOpen] = useState(false);
-  useLayoutEffect(() => {
-    setDetail(open ? '节点选择' : null);
-    return () => {
-      setDetail(null);
-    };
-  }, [open, setDetail]);
-  return (
-    <button
-      type="button"
-      onClick={() => {
-        push(() => {
-          go('pop', () => {
-            setOpen(false);
-          });
-        });
-        go('push', () => {
-          setOpen(true);
-        });
-      }}
-    >
-      进组
-    </button>
-  );
-}
 
 /**
  * 模拟一个带未保存修改的二级页：注册「离开检查」永远先拦下来，

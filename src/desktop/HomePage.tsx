@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { AppList } from '../components/AppList';
+import { CommonGroups, PinBroken, Quota, SwitchEvents } from '../components/HomeCards';
 import { RateCurve, RateValue } from '../components/RateCurve';
-import { DelayTag, Meter, Region } from '../components/ui';
-import { useConnections } from '../hooks/useConnections';
+import { DelayTag, Region } from '../components/ui';
+import { useApps } from '../hooks/useApps';
 import type { CoreStatusController } from '../hooks/useCoreStatus';
 import type { DelaysController } from '../hooks/useDelays';
 import type { MainExitController } from '../hooks/useMainExit';
@@ -11,32 +12,16 @@ import type { RealtimeTraffic } from '../hooks/useRealtimeTraffic';
 import type { RoutingController } from '../hooks/useRouting';
 import { useSubscriptions } from '../hooks/useSubscriptions';
 import { useToast } from '../hooks/useToast';
-import { summarizeApps } from '../lib/apps';
-import { formatTime, REASON_TEXT } from '../lib/engine';
-import {
-  errorMessage,
-  getTrafficTrend,
-  listSwitchEvents,
-  type ConnectionView,
-  type Node,
-  type Routing,
-  type Subscription,
-  type SwitchEvent,
-} from '../lib/ipc';
-import { followSelection } from '../lib/mainExit';
+import { useTodayTraffic } from '../hooks/useTodayTraffic';
+import type { ExitView } from '../lib/exitView';
+import { errorMessage, type Node, type Routing } from '../lib/ipc';
 import { protocolName } from '../lib/nodes';
-import { rangeOf } from '../lib/stats';
-import { expireText, formatBytes, usageOf } from '../lib/subscription';
+import { formatBytes } from '../lib/subscription';
 import type { PageId } from '../navigation';
-import type { ExitView } from './exit';
-import { ExitPicker, PinBroken } from './ExitPicker';
+import { ExitPicker } from './ExitPicker';
 
-/** 程序的速率取最近几次推送的平均：每秒一次，就是 3 秒 */
-const SMOOTH = 3;
 /** 首页只列用得最多的几个程序，其余去连接页看 */
 const APP_LIMIT = 8;
-/** 常用组最多列几个：再多首页就成了第二个代理页 */
-const COMMON_GROUP_LIMIT = 5;
 
 export function HomePage({
   core,
@@ -58,8 +43,6 @@ export function HomePage({
   onOpenGroup: (name: string) => void;
   onGo: (page: PageId) => void;
 }) {
-  const { connections, error } = useConnections();
-  const history = useRecent(connections);
   const { state: subs } = useSubscriptions();
   const ready = controller.state.status === 'ready' ? controller.state : null;
   const routing = ready?.routing ?? null;
@@ -67,8 +50,7 @@ export function HomePage({
   const { status } = core;
   const running = status?.core.state === 'running';
   const taken = status !== null && (status.settings.systemProxy || status.settings.tun);
-  // 内核停了推送也就停了，手里剩的是停之前那一秒的，不能接着列
-  const apps = useMemo(() => (running ? summarizeApps(history) : []), [running, history]);
+  const { apps, connections, error } = useApps(running);
 
   return (
     <div className="page-scroll">
@@ -85,10 +67,10 @@ export function HomePage({
           onOpenGroup={onOpenGroup}
         />
 
-        <section aria-labelledby="home-apps" className="card">
+        <section aria-labelledby="home-apps" className="card card-list">
           <div className="card-head">
             <h2 id="home-apps">正在用网的程序</h2>
-            {running && connections !== null && connections.length > 0 && (
+            {connections > 0 && (
               <button
                 type="button"
                 className="text-accent-text hover:underline"
@@ -96,7 +78,7 @@ export function HomePage({
                   onGo('conn');
                 }}
               >
-                全部 {connections.length} 条连接
+                全部 {connections} 条连接
               </button>
             )}
           </div>
@@ -311,198 +293,6 @@ function ExitCard({
           }}
           onOpenGroup={onOpenGroup}
         />
-      )}
-    </section>
-  );
-}
-
-/** 最近几次推送。推送对象每次都是新的，变了就追加 */
-function useRecent(connections: ConnectionView[] | null): readonly (readonly ConnectionView[])[] {
-  const [seen, setSeen] = useState<ConnectionView[] | null>(null);
-  const [history, setHistory] = useState<ConnectionView[][]>([]);
-  if (connections !== null && connections !== seen) {
-    setSeen(connections);
-    setHistory((prev) => [...prev, connections].slice(-SMOOTH));
-  }
-  return history;
-}
-
-/** 今天 0 点到现在的总流量（上下行合计）。读不到就不显示，不打扰首页 */
-function useTodayTraffic(): number | null {
-  const [total, setTotal] = useState<number | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    const { from } = rangeOf('today', new Date());
-    getTrafficTrend(from, Math.floor(Date.now() / 1000), 'hour')
-      .then((points) => {
-        if (!cancelled) setTotal(points.reduce((sum, p) => sum + p.upload + p.download, 0));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  return total;
-}
-
-function CommonGroups({
-  routing,
-  nodes,
-  main,
-  onOpenGroup,
-}: {
-  routing: Routing;
-  nodes: readonly Node[];
-  main: MainExitController;
-  onOpenGroup: (name: string) => void;
-}) {
-  const exitName = main.exit?.kind === 'group' ? main.exit.name : null;
-  // 能手动换的组和引擎接管的组才值得放首页；按配置里的顺序，取前几个
-  const groups = routing.groups
-    .filter((g) => g.name !== exitName && (g.type === 'select' || g.takenOver || g.smartId !== null))
-    .slice(0, COMMON_GROUP_LIMIT);
-  return (
-    <section aria-labelledby="common-groups" className="card">
-      <div className="card-head">
-        <h2 id="common-groups">常用代理组</h2>
-      </div>
-      {groups.length === 0 ? (
-        <p className="text-fg-muted">
-          {routing.source.kind === 'none' ? '启用订阅后，这里会列出它的代理组。' : '没有别的代理组。'}
-        </p>
-      ) : (
-        <ul>
-          {groups.map((g) => {
-            const current = main.selections[g.name];
-            const final = current === undefined ? undefined : followSelection(main.selections, current);
-            return (
-              <li key={g.name}>
-                <button
-                  type="button"
-                  className="row-btn"
-                  title={`${g.name}：${current ?? '内核未运行'}`}
-                  onClick={() => {
-                    onOpenGroup(g.name);
-                  }}
-                >
-                  <Region code={nodes.find((n) => n.name === final)?.region} />
-                  <span className="max-w-24 shrink-0 truncate">{g.name}</span>
-                  <span className="min-w-0 flex-1 truncate text-right text-xs text-fg-muted">
-                    {current ?? '内核未运行'}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-function Quota({ subscription }: { subscription: Subscription | null }) {
-  const [now] = useState(() => Math.floor(Date.now() / 1000));
-  if (subscription === null) return null;
-  const usage = usageOf(subscription);
-  return (
-    <section aria-label="主订阅流量" className="card">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="truncate font-semibold">{subscription.name}</h2>
-        {subscription.expireAt !== null && (
-          // 右栏窄，只写还剩多久，日期放提示里
-          <span className="shrink-0 text-xs text-fg-muted" title={expireText(subscription.expireAt, now)}>
-            {subscription.expireAt <= now
-              ? '已过期'
-              : `剩 ${String(Math.floor((subscription.expireAt - now) / 86400))} 天`}
-          </span>
-        )}
-      </div>
-      {usage === null ? (
-        <p className="mt-2 text-fg-muted">这个订阅没有提供流量信息</p>
-      ) : (
-        <>
-          {usage.ratio !== null && <Meter label="主订阅已用流量" ratio={usage.ratio} className="mt-4" />}
-          <p className="mt-3 flex items-baseline justify-between gap-3">
-            <span>
-              {usage.total > 0
-                ? `剩 ${formatBytes(Math.max(0, usage.total - usage.used))}`
-                : `已用 ${formatBytes(usage.used)}`}
-            </span>
-            {usage.total > 0 && (
-              <span className="truncate text-xs text-fg-muted">
-                已用 {formatBytes(usage.used)} / {formatBytes(usage.total)}
-              </span>
-            )}
-          </p>
-        </>
-      )}
-    </section>
-  );
-}
-
-/** 智能切换的最近几次决定：各接管组最近 3 条合并后按时间取最新的 */
-function SwitchEvents({ routing }: { routing: Routing | null }) {
-  const names = useMemo(
-    () => (routing === null ? [] : routing.groups.filter((g) => g.takenOver).map((g) => g.name)),
-    [routing],
-  );
-  const key = names.join('\n');
-  const [events, setEvents] = useState<(SwitchEvent & { group: string })[] | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const list = key === '' ? [] : key.split('\n');
-    Promise.all(
-      list.map((group) => listSwitchEvents(group, 3).then((es) => es.map((e) => ({ ...e, group })))),
-    )
-      .then((all) => {
-        if (cancelled) return;
-        setEvents(
-          all
-            .flat()
-            .sort((a, b) => b.switchedAt - a.switchedAt)
-            .slice(0, 4),
-        );
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [key]);
-
-  if (names.length === 0) return null;
-  return (
-    <section aria-label="智能切换" className="card home-events">
-      <div className="card-head">
-        <h2>智能切换</h2>
-      </div>
-      {events === null ? (
-        <p className="text-fg-muted">正在读取…</p>
-      ) : events.length === 0 ? (
-        <p className="text-fg-muted">还没有切换记录。</p>
-      ) : (
-        <ul>
-          {events.map((e) => (
-            <li
-              key={`${e.group}-${String(e.id)}`}
-              className="row-btn"
-              title={`${e.group}：${e.fromNode ?? '—'} → ${e.toNode}，${REASON_TEXT[e.reason]}`}
-            >
-              <span className="shrink-0 text-xs text-fg-muted">{formatTime(e.switchedAt).slice(0, -3)}</span>
-              <span className="min-w-0 flex-1 truncate">
-                {e.group} → {e.toNode}
-              </span>
-              <span
-                className={[
-                  'shrink-0 text-xs',
-                  e.reason === 'failover' || e.reason === 'unavailable' ? 'text-warn' : 'text-fg-muted',
-                ].join(' ')}
-              >
-                {REASON_TEXT[e.reason]}
-              </span>
-            </li>
-          ))}
-        </ul>
       )}
     </section>
   );

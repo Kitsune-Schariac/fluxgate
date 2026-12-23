@@ -9,6 +9,8 @@ export interface ChartLine {
   tone: 'down' | 'up';
 }
 
+const HEIGHT = 180;
+
 interface TimeSeriesChartProps {
   /** 曲线定义。图表按它重建，调用方要传模块级常量，别每次渲染新建 */
   lines: readonly ChartLine[];
@@ -20,9 +22,6 @@ interface TimeSeriesChartProps {
   formatValue: (value: number) => string;
   /** 给读屏的说明：图表本身是 canvas，读不出内容 */
   label: string;
-  height?: number;
-  /** 只画曲线，不要坐标轴和图例（手机首页：触屏上图例没有悬停可看） */
-  bare?: boolean;
 }
 
 /** uPlot 的薄封装：时序折线图，宽度跟随容器，主题切换时按新颜色重建。 */
@@ -32,8 +31,6 @@ export function TimeSeriesChart({
   data,
   formatValue,
   label,
-  height = 180,
-  bare = false,
 }: TimeSeriesChartProps) {
   const ref = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
@@ -71,7 +68,7 @@ export function TimeSeriesChart({
     const plot = new uPlot(
       {
         width: el.clientWidth,
-        height,
+        height: HEIGHT,
         scales: { x: { time: true }, y: { range: (_u, _min, max) => [0, Math.max(max, 1)] } },
         series: [
           // uPlot 默认的「Time」和美式日期不符合界面语言
@@ -87,30 +84,26 @@ export function TimeSeriesChart({
             value: (_u: uPlot, v: number | null) => (v === null ? '—' : formatValue(v)),
           })),
         ],
-        legend: { show: !bare },
-        ...(bare ? { padding: [4, 0, 0, 0] as uPlot.Padding } : {}),
         axes: [
           {
             ...axis,
-            show: !bare,
             values: (_u, splits, _axis, _space, incr) =>
               splits.map((v) => formatAxisTime(v, incr)),
           },
           {
             ...axis,
-            show: !bare,
             size: 72,
             values: (_u, splits) => splits.map((v) => formatValue(v)),
           },
         ],
-        cursor: { show: !bare, drag: { x: false, y: false } },
+        cursor: { drag: { x: false, y: false } },
       },
       dataRef.current,
       el,
     );
     plotRef.current = plot;
     const resize = new ResizeObserver(() => {
-      plot.setSize({ width: el.clientWidth, height });
+      plot.setSize({ width: el.clientWidth, height: HEIGHT });
     });
     resize.observe(el);
     return () => {
@@ -119,7 +112,7 @@ export function TimeSeriesChart({
       plotRef.current = null;
     };
     // theme 不在函数体里用到：它只负责在主题切换时触发重建，颜色从 CSS 变量重新读
-  }, [lines, formatValue, height, bare, theme]);
+  }, [lines, formatValue, theme]);
 
   useEffect(() => {
     dataRef.current = [[...xs], ...data.map((d) => [...d])];

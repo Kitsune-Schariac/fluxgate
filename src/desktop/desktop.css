@@ -157,33 +157,6 @@
     font-weight: 700;
     line-height: 24px;
   }
-  /* 去向：走代理是默认情况，不上色；直连灰，拒绝红 */
-  .mark {
-    display: inline-flex;
-    align-items: center;
-    min-width: 0;
-    max-width: 100%;
-    height: 24px;
-    white-space: nowrap;
-  }
-  .mark-direct,
-  .mark-deny {
-    height: 20px;
-    padding: 0 8px;
-    border-radius: 4px;
-    font-size: 12px;
-  }
-  .mark-direct {
-    background: var(--slot, var(--groove));
-    color: var(--fg-muted);
-  }
-  .mark-deny {
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-  button.mark:hover {
-    color: var(--accent-text);
-  }
   /* 行内次要操作：悬停或键盘聚焦时出现；触屏没有悬停，一直显示 */
   .reveal {
     display: flex;
@@ -197,25 +170,11 @@
       opacity: 1;
     }
   }
-  .row-btn {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    width: 100%;
-    min-width: 0;
-    height: 42px;
-    border-top: 1px solid var(--rule);
-    text-align: left;
-  }
-
   /* ==== 首页 ==== */
   .home {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 268px;
     gap: 12px;
-    & > .card {
-      padding: 0 16px 4px;
-    }
     & > .home-exit {
       display: flex;
       grid-column: 1 / -1;
@@ -232,40 +191,12 @@
       min-width: 0;
       & > .card:last-child {
         flex: 1;
-        padding: 0 16px 4px;
       }
     }
     & > .home-events {
       grid-column: 1 / -1;
     }
   }
-  .card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    height: 48px;
-    & h2 {
-      min-width: 0;
-      overflow: hidden;
-      font-weight: 700;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-  }
-  .big {
-    font-size: 20px;
-    font-weight: 700;
-    line-height: 28px;
-    white-space: nowrap;
-    & small {
-      margin-left: 4px;
-      color: var(--fg-muted);
-      font-size: 12px;
-      font-weight: 400;
-    }
-  }
-
   /* ==== 代理 ==== */
   .split {
     display: grid;
@@ -288,36 +219,6 @@
     gap: 4px;
     padding: 8px;
     overflow-y: auto;
-  }
-  .group-item {
-    position: relative;
-    isolation: isolate;
-    display: grid;
-    flex: none;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-content: center;
-    align-items: center;
-    column-gap: 8px;
-    width: 100%;
-    height: 52px;
-    padding: 0 12px;
-    border-radius: 8px;
-    text-align: left;
-    transition: background-color 0.15s;
-    &:hover:not([aria-current]) {
-      background: var(--hover);
-    }
-    &[aria-current] {
-      z-index: -1;
-    }
-    &[aria-current] .group-name {
-      color: var(--accent-text);
-    }
-  }
-  .node-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 8px;
   }
   .located {
     animation: locate 1.2s;

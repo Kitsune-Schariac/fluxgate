@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent, { type UserEvent } from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import {
   createSmartGroup,
@@ -11,6 +11,7 @@ import {
   getSmartGroupStatus,
   listNodes,
   listSubscriptions,
+  onDelayResult,
   selectGroupMember,
   testDelays,
   updateSmartGroup,
@@ -28,14 +29,26 @@ import { ProxyPage } from './ProxyPage';
 // 延迟和当前选择由 App 顶层传入；测试里用真实的 hook 接上被 mock 的 ipc
 function Harness({
   focus = null,
+  openGroup = null,
   exitRouting = null,
 }: {
   focus?: Issue['location'] | null;
+  openGroup?: string | null;
   exitRouting?: Routing | null;
 }) {
   const delays = useDelays(true);
   const main = useMainExit({ routing: exitRouting, mode: 'rule', coreRunning: true, appliedAt: 1 });
-  return <ProxyPage focus={focus} mode="rule" delays={delays} main={main} />;
+  return <ProxyPage focus={focus} openGroup={openGroup} mode="rule" delays={delays} main={main} />;
+}
+
+/** 从底部弹层里换到别的组 */
+async function openSheet(user: UserEvent) {
+  await user.click(await screen.findByRole('button', { name: /换代理组/ }));
+  return screen.getByRole('dialog', { name: '代理组' });
+}
+async function pickGroup(user: UserEvent, name: RegExp) {
+  await user.click(within(await openSheet(user)).getByRole('button', { name }));
+  expect(screen.queryByRole('dialog')).toBeNull();
 }
 
 const nodes: Node[] = [
@@ -227,6 +240,8 @@ const withChains: Routing = {
 };
 
 describe('ProxyPage', () => {
+  let syncBack: MockInstance;
+
   beforeEach(() => {
     vi.mocked(getRouting).mockResolvedValue(routing);
     vi.mocked(listNodes).mockResolvedValue(nodes);
@@ -243,14 +258,25 @@ describe('ProxyPage', () => {
     vi.mocked(selectGroupMember).mockReset();
     vi.mocked(selectGroupMember).mockResolvedValue(undefined);
     vi.mocked(getSmartGroupStatus).mockClear();
+    // jsdom 的 history.back() 是异步的：换成当场派发 popstate，关弹层才可断言
+    syncBack = vi.spyOn(window.history, 'back').mockImplementation(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+  });
+
+  afterEach(() => {
+    syncBack.mockRestore();
+    for (let i = 0; i < 5; i += 1) window.dispatchEvent(new PopStateEvent('popstate'));
   });
 
   it('shows where the base comes from and marks taken-over groups', async () => {
+    const user = userEvent.setup();
     render(<Harness />);
 
-    expect(await screen.findByText(/底来自机场「机场A」/)).toBeTruthy();
-    const list = screen.getByRole('list', { name: '代理组列表' });
-    expect(within(list).getByText(/url-test · 2 个成员/)).toBeTruthy();
+    const sheet = await openSheet(user);
+    expect(within(sheet).getByText(/底来自机场「机场A」/)).toBeTruthy();
+    const list = within(sheet).getByRole('list', { name: '代理组列表' });
+    expect(within(list).getByText('url-test，2 个成员')).toBeTruthy();
     expect(within(list).getByText('智能')).toBeTruthy();
   });
 
@@ -258,7 +284,7 @@ describe('ProxyPage', () => {
     const user = userEvent.setup();
     render(<Harness />);
 
-    await user.click(await screen.findByRole('button', { name: /节点选择/ }));
+    await pickGroup(user, /节点选择/);
     const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
     expect(within(choices).getByRole('radio', { name: /日本 东京 01/ }).getAttribute('aria-checked')).toBe(
       'true',
@@ -273,7 +299,7 @@ describe('ProxyPage', () => {
     vi.mocked(selectGroupMember).mockRejectedValue('内核未运行，无法切换');
     render(<Harness />);
 
-    await user.click(await screen.findByRole('button', { name: /节点选择/ }));
+    await pickGroup(user, /节点选择/);
     const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
     await user.click(within(choices).getByRole('radio', { name: /新加坡 01/ }));
 
@@ -284,10 +310,10 @@ describe('ProxyPage', () => {
     const user = userEvent.setup();
     render(<Harness />);
 
-    await user.click(await screen.findByRole('button', { name: /落地/ }));
+    await pickGroup(user, /落地/);
     const members = await screen.findByRole('list', { name: '落地 的成员' });
     expect(within(members).getByText('日本 东京 01')).toBeTruthy();
-    expect(within(members).getByText('当前')).toBeTruthy();
+    expect(within(members).getByText(/当前/)).toBeTruthy();
     expect(screen.queryByRole('radiogroup', { name: '落地 的成员' })).toBeNull();
   });
 
@@ -295,8 +321,8 @@ describe('ProxyPage', () => {
     const user = userEvent.setup();
     render(<Harness />);
 
-    await user.click(await screen.findByRole('button', { name: /自动选择/ }));
-    expect(screen.getByText('由 FluxGate 引擎接管')).toBeTruthy();
+    await pickGroup(user, /自动选择/);
+    expect(screen.getByText('引擎接管')).toBeTruthy();
     expect(await screen.findByRole('heading', { name: '运行状态' })).toBeTruthy();
     expect(vi.mocked(getSmartGroupStatus)).toHaveBeenCalledWith('自动选择');
   });
@@ -305,7 +331,7 @@ describe('ProxyPage', () => {
     const user = userEvent.setup();
     render(<Harness />);
 
-    await user.click(await screen.findByRole('button', { name: /动态组/ }));
+    await pickGroup(user, /动态组/);
     expect(screen.getByText(/成员由内核按 use \/ include-all\* 动态展开/)).toBeTruthy();
     expect(screen.getByText('成员由内核展开，这里没有固定成员。')).toBeTruthy();
   });
@@ -315,7 +341,7 @@ describe('ProxyPage', () => {
     vi.mocked(getGroupSelections).mockResolvedValue({});
     render(<Harness />);
 
-    await user.click(await screen.findByRole('button', { name: /节点选择/ }));
+    await pickGroup(user, /节点选择/);
     expect(await screen.findByText('内核未运行，或配置还没有下发，暂时不能切换。')).toBeTruthy();
     expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
   });
@@ -326,7 +352,8 @@ describe('ProxyPage', () => {
       source: { kind: 'template', subscriptionId: 1, subscriptionName: '机场A', providesDns: false },
     });
     render(<Harness />);
-    expect(await screen.findByText(/底由默认模板生成/)).toBeTruthy();
+    await openSheet(userEvent.setup());
+    expect(screen.getByText(/底由默认模板生成/)).toBeTruthy();
   });
 
   it('explains an empty base when no subscription is enabled', async () => {
@@ -337,7 +364,8 @@ describe('ProxyPage', () => {
       baseRules: [],
     });
     render(<Harness />);
-    expect(await screen.findByText(/还没有启用任何订阅/)).toBeTruthy();
+    await openSheet(userEvent.setup());
+    expect(screen.getByText(/还没有启用任何订阅/)).toBeTruthy();
     expect(screen.getByText('当前配置里没有代理组。')).toBeTruthy();
   });
 
@@ -347,7 +375,7 @@ describe('ProxyPage', () => {
       vi.mocked(createSmartGroup).mockResolvedValue({ ...usPool });
       render(<Harness />);
 
-      await user.click(await screen.findByRole('button', { name: '新建智能组' }));
+      await user.click(within(await openSheet(user)).getByRole('button', { name: '新建智能组' }));
       const dialog = screen.getByRole('dialog', { name: '新建智能组' });
       await user.type(within(dialog).getByLabelText('名称'), '日本稳定');
       // 地区选项来自当前节点，带节点数
@@ -363,7 +391,9 @@ describe('ProxyPage', () => {
         probeUrl: null,
         failoverOnly: true,
       });
-      expect(screen.queryByRole('dialog')).toBeNull();
+      // 存完回到组列表，新的组就在里面
+      expect(screen.queryByRole('dialog', { name: '新建智能组' })).toBeNull();
+      expect(screen.getByRole('dialog', { name: '代理组' })).toBeTruthy();
       expect(vi.mocked(getRouting)).toHaveBeenCalledTimes(2);
     });
 
@@ -372,7 +402,7 @@ describe('ProxyPage', () => {
       vi.mocked(createSmartGroup).mockRejectedValue('已经有一个叫「手选」的智能组');
       render(<Harness />);
 
-      await user.click(await screen.findByRole('button', { name: '新建智能组' }));
+      await user.click(within(await openSheet(user)).getByRole('button', { name: '新建智能组' }));
       const dialog = screen.getByRole('dialog', { name: '新建智能组' });
       await user.type(within(dialog).getByLabelText('名称'), '手选');
       await user.click(within(dialog).getByRole('radio', { name: '手选节点' }));
@@ -399,15 +429,14 @@ describe('ProxyPage', () => {
       vi.mocked(getGroupSelections).mockResolvedValue({ 美国稳定: '日本 东京 01' });
       render(<Harness />);
 
-      const list = await screen.findByRole('list', { name: '代理组列表' });
       // 组列表直接显示当前选中的节点
-      await user.click(await within(list).findByRole('button', { name: /美国稳定.*日本 东京 01/ }));
+      await pickGroup(user, /美国稳定.*日本 东京 01/);
 
-      expect(screen.getByRole('heading', { name: '智能组「美国稳定」' })).toBeTruthy();
+      expect(screen.getByRole('region', { name: '智能组「美国稳定」' })).toBeTruthy();
       expect(screen.getByText('日本的全部节点，当前可用 1 个')).toBeTruthy();
       expect(screen.getByText('https://ai.example/probe')).toBeTruthy();
       expect(screen.getByText('只在当前节点故障时切换')).toBeTruthy();
-      expect(screen.getByText('由 FluxGate 引擎选节点')).toBeTruthy();
+      expect(screen.getByText('引擎选节点')).toBeTruthy();
       expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
       expect(await screen.findByRole('heading', { name: '运行状态' })).toBeTruthy();
       expect(vi.mocked(getSmartGroupStatus)).toHaveBeenCalledWith('美国稳定');
@@ -419,7 +448,7 @@ describe('ProxyPage', () => {
       vi.mocked(updateSmartGroup).mockResolvedValue({ ...usPool, name: '日本稳定' });
       render(<Harness />);
 
-      await user.click(await screen.findByRole('button', { name: /美国稳定/ }));
+      await pickGroup(user, /美国稳定/);
       await user.click(screen.getByRole('button', { name: '编辑' }));
       const dialog = screen.getByRole('dialog', { name: '编辑智能组' });
       const name = within(dialog).getByLabelText(/名称/);
@@ -443,9 +472,8 @@ describe('ProxyPage', () => {
       vi.mocked(getGroupSelections).mockResolvedValue({ 手选: 'REJECT' });
       render(<Harness />);
 
-      const list = await screen.findByRole('list', { name: '代理组列表' });
-      expect(within(list).getByText('智能组 · 节点池为空')).toBeTruthy();
-      await user.click(within(list).getByRole('button', { name: /手选/ }));
+      expect(within(await openSheet(user)).getByText('智能组，节点池为空')).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: /手选/ }));
 
       expect(screen.getByRole('alert').textContent).toContain('节点池是空的，走它的流量会被拦截');
       expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
@@ -457,7 +485,7 @@ describe('ProxyPage', () => {
       vi.mocked(getRouting).mockResolvedValue(withSmart);
       render(<Harness />);
 
-      const list = await screen.findByRole('list', { name: '代理组列表' });
+      const list = await openSheet(user);
       // 底里那个「落地」和撞名的智能组各占一行，互不顶替
       expect(within(list).getAllByRole('button', { name: /落地/ })).toHaveLength(2);
       await user.click(within(list).getByRole('button', { name: /落地.*未生效/ }));
@@ -470,7 +498,7 @@ describe('ProxyPage', () => {
     it('selects the smart group an issue points at', async () => {
       vi.mocked(getRouting).mockResolvedValue(withSmart);
       render(<Harness focus={{ kind: 'group', id: 8 }} />);
-      expect(await screen.findByRole('heading', { name: '智能组「手选」' })).toBeTruthy();
+      expect(await screen.findByRole('region', { name: '智能组「手选」' })).toBeTruthy();
     });
 
     it('confirms deletion and says how many rules will break', async () => {
@@ -478,7 +506,7 @@ describe('ProxyPage', () => {
       vi.mocked(getRouting).mockResolvedValue(withSmart);
       render(<Harness />);
 
-      await user.click(await screen.findByRole('button', { name: /美国稳定/ }));
+      await pickGroup(user, /美国稳定/);
       await user.click(screen.getByRole('button', { name: '删除' }));
       const dialog = screen.getByRole('dialog', { name: '删除智能组' });
       expect(dialog.textContent).toContain('有 1 条覆盖规则指向它');
@@ -499,7 +527,7 @@ describe('ProxyPage', () => {
       });
       render(<Harness />);
 
-      const list = await screen.findByRole('list', { name: '代理组列表' });
+      const list = await openSheet(userEvent.setup());
       expect(within(list).getByRole('button', { name: /美国稳定.*未生效/ })).toBeTruthy();
     });
   });
@@ -515,14 +543,16 @@ describe('ProxyPage', () => {
       const user = userEvent.setup();
       render(<Harness />);
 
-      await user.click(await screen.findByRole('button', { name: /节点选择/ }));
+      await pickGroup(user, /节点选择/);
       const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
       const radios = within(choices).getAllByRole('radio');
-      // 节点按延迟从低到高，组和内置出站排在后面
-      expect(radios.map((r) => r.textContent).slice(0, 2)).toEqual([
-        expect.stringContaining('新加坡 01'),
+      // 组和内置出站在前，接着是正在用的地区，其余地区按延迟
+      expect(radios.map((r) => r.textContent).slice(2)).toEqual([
         expect.stringContaining('日本 东京 01'),
+        expect.stringContaining('新加坡 01'),
       ]);
+      await user.selectOptions(screen.getByRole('combobox', { name: '排序' }), 'latency');
+      expect(within(choices).getAllByRole('radio')[0]?.textContent).toContain('新加坡 01');
       expect(radios).toHaveLength(4);
       expect(within(choices).getByText('45 ms')).toBeTruthy();
 
@@ -534,7 +564,7 @@ describe('ProxyPage', () => {
       const user = userEvent.setup();
       render(<Harness />);
 
-      await user.click(await screen.findByRole('button', { name: /节点选择/ }));
+      await pickGroup(user, /节点选择/);
       await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
       await user.click(screen.getByRole('button', { name: '测速' }));
 
@@ -545,36 +575,85 @@ describe('ProxyPage', () => {
       const user = userEvent.setup();
       render(<Harness />);
 
-      await user.click(await screen.findByRole('button', { name: /全部节点/ }));
+      await pickGroup(user, /全部节点/);
       const all = screen.getByRole('list', { name: '全部节点' });
       expect(within(all).getAllByRole('listitem')).toHaveLength(2);
       expect(screen.queryByRole('radiogroup', { name: /的成员/ })).toBeNull();
     });
 
-    it('marks chain members on the cards and has no chain entry on the proxy page', async () => {
+    it('marks chain members on the cards and opens the chain panel from the sheet', async () => {
       const user = userEvent.setup();
       vi.mocked(getRouting).mockResolvedValue(withChains);
       render(<Harness />);
 
-      await user.click(await screen.findByRole('button', { name: /全部节点/ }));
+      await pickGroup(user, /全部节点/);
       const all = screen.getByRole('list', { name: '全部节点' });
-      expect(within(all).getByText('经 日本 东京 01')).toBeTruthy();
-      expect(within(all).getByText('已拦截')).toBeTruthy();
+      expect(within(all).getByText(/经 日本 东京 01/)).toBeTruthy();
+      expect(within(all).getByText(/链已拦截/)).toBeTruthy();
 
-      // 链式代理已经独立成页：代理页里不再有伪组入口和面板
-      expect(screen.queryByRole('button', { name: /链式代理/ })).toBeNull();
-      expect(screen.queryByRole('region', { name: '链式代理' })).toBeNull();
+      await pickGroup(user, /链式代理/);
+      expect(screen.getByRole('region', { name: '链式代理' })).toBeTruthy();
+      expect(screen.queryByRole('list', { name: '全部节点' })).toBeNull();
     });
 
     it('pins a select group as the main exit', async () => {
       const user = userEvent.setup();
       render(<Harness />);
 
-      await user.click(await screen.findByRole('button', { name: /节点选择/ }));
+      await pickGroup(user, /节点选择/);
       await user.click(screen.getByRole('button', { name: '钉为主出口' }));
 
       expect(localStorage.getItem('fluxgate.mainGroup')).toBe('节点选择');
-      expect(screen.getByRole('button', { name: '取消钉选' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: '取消主出口' })).toBeTruthy();
     });
+
+    it('keeps the order while a test is running and sorts once it is done', async () => {
+      const user = userEvent.setup();
+      let report: (r: { name: string; delay: number | null }) => void = () => undefined;
+      vi.mocked(onDelayResult).mockImplementation((handler) => {
+        report = handler;
+        return Promise.resolve(() => undefined);
+      });
+      let finish: () => void = () => undefined;
+      vi.mocked(testDelays).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      render(<Harness />);
+      await pickGroup(user, /全部节点/);
+      await user.selectOptions(screen.getByRole('combobox', { name: '排序' }), 'latency');
+      const names = () => screen.getAllByRole('listitem').map((el) => el.querySelector('.node-name')?.textContent);
+      await waitFor(() => {
+        expect(names()).toEqual(['新加坡 01', '日本 东京 01']);
+      });
+
+      await user.click(screen.getByRole('button', { name: '测速' }));
+      act(() => {
+        report({ name: '日本 东京 01', delay: 20 });
+      });
+      expect(screen.getByText('20 ms')).toBeTruthy();
+      expect(names()).toEqual(['新加坡 01', '日本 东京 01']);
+
+      act(() => {
+        finish();
+      });
+      await waitFor(() => {
+        expect(names()).toEqual(['日本 东京 01', '新加坡 01']);
+      });
+    });
+  });
+
+  it('closes the group sheet with the back key and stays on the same group', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await openSheet(user);
+
+    act(() => {
+      window.history.back();
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('radiogroup', { name: '节点选择 的成员' })).toBeTruthy();
+  });
+
+  it('opens straight on the group it was asked for', async () => {
+    render(<Harness openGroup="落地" />);
+    expect(await screen.findByRole('list', { name: '落地 的成员' })).toBeTruthy();
   });
 });

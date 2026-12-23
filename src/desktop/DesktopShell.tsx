@@ -18,7 +18,7 @@ import { Bus } from './Bus';
 import { ChainPage } from './ChainPage';
 import { ConnectionsPage } from './ConnectionsPage';
 import { CoreState } from './CoreState';
-import { describeExit } from './exit';
+import { describeExit } from '../lib/exitView';
 import { Flip } from '../components/Flip';
 import { HomePage } from './HomePage';
 import { LogsPage } from './LogsPage';

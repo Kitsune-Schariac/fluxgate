@@ -1,6 +1,6 @@
 // 开发用的假后端：在普通浏览器里打开 `pnpm dev` 就能看到全部页面，不用起 Tauri 和内核。
 // 只由 main.tsx 在开发模式、且不在 Tauri 里时动态加载，生产构建不会带上。
-// 用 URL 的 ?scene= 换场景：off（没接管流量）、empty（没有订阅）、fault（内核故障）、many（500 条连接）、nodes（200 多个节点）、noproc（没开识别进程）、
+// 用 URL 的 ?scene= 换场景：off（没接管流量）、empty（没有订阅）、fault（内核故障）、many（500 条连接）、nodes（200 多个节点）、noproc（没开识别进程）、noapps（手机没给读应用列表权限）、
 // update（有新版本，能走完下载）、updatefail（检查和下载都失败）
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
@@ -232,6 +232,13 @@ const APPS: readonly [string, string, string, string, number, number, number][] 
   ['steam.exe', 'cache-sha1.steamcontent.com', 'RuleSet,steam-cn', 'DIRECT', 920, 640, 587],
   ['chrome.exe', 'i0.hdslb.com', 'GeoSite,cn', 'DIRECT', 210, 74, 312],
 ];
+// 手机上看到的是包名；没装在列表里的（系统组件）只有包名可显示
+const PACKAGES: Readonly<Record<string, [string, string]>> = {
+  'chrome.exe': ['com.android.chrome', 'Chrome'], 'Code.exe': ['com.github.android', 'GitHub'], 'git.exe': ['com.termux', 'Termux'],
+  'Claude.exe': ['com.anthropic.claude', 'Claude'], 'Telegram.exe': ['org.telegram.messenger', 'Telegram'], 'Spotify.exe': ['com.spotify.music', 'Spotify'],
+  'WeChat.exe': ['com.tencent.mm', '微信'], 'steam.exe': ['com.valvesoftware.android.steam.community', ''],
+};
+const phone = new URLSearchParams(window.location.search).get('platform') === 'android';
 const started = Date.now();
 let closed = new Set<string>();
 function chainNames(outer: string): string[] {
@@ -244,7 +251,7 @@ function chainNames(outer: string): string[] {
   }
 }
 function connections(): ConnectionView[] {
-  if (!core.settings.systemProxy && !core.settings.tun) return [];
+  if (phone ? !vpnRunning : !core.settings.systemProxy && !core.settings.tun) return [];
   const rows = scene === 'many' ? Array.from({ length: 500 }, (_, i) => APPS[i % APPS.length] ?? APPS[0]) : APPS;
   return rows.flatMap((row, i) => {
     if (row === undefined) return [];
@@ -253,7 +260,7 @@ function connections(): ConnectionView[] {
     if (closed.has(id)) return [];
     const t = (Date.now() - started) / 1000;
     const wave = 1 + 0.18 * Math.sin(t / 3 + i);
-    const app = scene === 'many' ? process.replace('.exe', `${String(i % 40)}.exe`) : process;
+    const app = phone ? (PACKAGES[process]?.[0] ?? process) : scene === 'many' ? process.replace('.exe', `${String(i % 40)}.exe`) : process;
     return [{
       id, host, process: settings.findProcess ? app : '', rule: ruleText, chains: chainNames(outer), network: i % 5 === 4 ? 'udp' : 'tcp',
       upload: mb * 1024 * 61, download: mb * 1024 * 1024 + speed * 1024 * t, uploadSpeed: speed * 40, downloadSpeed: speed * 1024 * wave,
@@ -495,12 +502,25 @@ const handlers: Record<string, (args: Args) => unknown> = {
     return null;
   },
   notification_permission: () => ({ state: 'granted' }),
-  app_list_permission: () => ({ state: 'granted' }),
+  app_list_permission: () => ({ state: scene === 'noapps' ? 'denied' : 'granted' }),
   battery_optimization: () => ({ ignoring: true }),
   screen_state: () => ({ screenOn: true }),
   per_app_get: () => ({ mode: 'off', allow: [], deny: [] }),
-  list_apps: () => [{ package: 'com.example.app', label: '示例应用', system: false }],
-  app_icon: () => null,
+  list_apps: () => [
+    ...Object.values(PACKAGES).filter(([, label]) => label !== '').map(([pkg, label]) => ({ package: pkg, label, system: false })),
+    { package: 'com.example.app', label: '示例应用', system: false },
+  ],
+  // 画一个纯色块当图标，看尺寸和圆角
+  app_icon: ({ package: pkg }) => {
+    if (pkg !== 'com.anthropic.claude' && pkg !== 'com.spotify.music') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 48;
+    const cx = canvas.getContext('2d');
+    if (cx === null) return null;
+    cx.fillStyle = 'gray';
+    cx.fillRect(0, 0, 48, 48);
+    return canvas.toDataURL('image/png').split(',')[1] ?? null;
+  },
   'plugin:autostart|is_enabled': () => true,
   'plugin:autostart|enable': () => undefined,
   'plugin:autostart|disable': () => undefined,

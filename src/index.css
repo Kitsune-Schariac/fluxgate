@@ -56,6 +56,9 @@
   --seg-h: 28px;
   --sw-h: 20px;
   --sw-ring: 2.5px;
+  --chip-h: 28px;
+  /* 节点卡片最窄多少：窗口宽就多排几列 */
+  --node-w: 200px;
   color-scheme: light;
 }
 
@@ -64,6 +67,8 @@
   --seg-h: 40px;
   --sw-h: 28px;
   --sw-ring: 3px;
+  --chip-h: 36px;
+  --node-w: 152px;
 }
 
 /* JS 写入 data-theme 之前只看得到底色：深色系统下先铺深色，避免闪白 */

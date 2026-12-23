@@ -47,16 +47,11 @@ export function NodeCard({
           <Icon size={16} />
         </span>
       )}
-      <span className="min-w-0 flex-1">
-        <span className="node-name" title={name}>
-          {name}
-        </span>
-        <span
-          className={['block truncate text-xs leading-4', blocked ? 'text-danger' : 'text-fg-muted'].join(' ')}
-          title={blocked ?? detail}
-        >
-          {detail}
-        </span>
+      <span className="node-name" title={name}>
+        {name}
+      </span>
+      <span className={blocked ? 'node-more text-danger' : 'node-more'} title={blocked ?? detail}>
+        {detail}
       </span>
       {kind !== 'builtin' && (
         <span className="node-ms">

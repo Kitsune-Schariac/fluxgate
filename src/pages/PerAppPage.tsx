@@ -5,10 +5,10 @@ import { Modal, DialogActions } from '../components/Modal';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
+import { cachedIcon, requestIcon } from '../hooks/useAndroidApps';
 import { useToast } from '../hooks/useToast';
 import { appListHint } from '../lib/android';
 import {
-  appIcon,
   appListPermission,
   errorMessage,
   listApps,
@@ -54,27 +54,6 @@ const MODE_HINT: Record<PerAppMode, string> = {
   allow: '只有勾选的应用走 VPN，其余应用直连。',
   deny: '勾选的应用不走 VPN，其余应用照常走 VPN。',
 };
-
-// 图标按包名缓存在模块级：页面重进、切模式都不再请求同一个应用（design §6）
-const iconCache = new Map<string, string | null>();
-const iconPending = new Set<string>();
-
-function requestIcon(pkg: string, done: () => void) {
-  if (iconCache.has(pkg) || iconPending.has(pkg)) return;
-  iconPending.add(pkg);
-  appIcon(pkg)
-    .then((icon) => {
-      iconCache.set(pkg, icon);
-    })
-    .catch(() => {
-      // 取不到图标不该让整页报错：缓存成 null，这个应用只显示占位块
-      iconCache.set(pkg, null);
-    })
-    .finally(() => {
-      iconPending.delete(pkg);
-      done();
-    });
-}
 
 /**
  * 分应用代理（design §6）：模式切换、搜索、显示系统应用、虚拟滚动的应用列表、两份名单分开存。
@@ -401,7 +380,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
               <ul style={{ transform: `translateY(${range.start * PER_APP_ROW_HEIGHT}px)` }}>
                 {rows.map((app) => {
                   const checked = selected.has(app.package);
-                  const icon = iconCache.get(app.package);
+                  const icon = cachedIcon(app.package);
                   return (
                     <li key={app.package} style={{ height: PER_APP_ROW_HEIGHT }}>
                       <button

@@ -8,7 +8,7 @@ import type { MainExitController } from '../hooks/useMainExit';
 import type { RealtimeTraffic } from '../hooks/useRealtimeTraffic';
 import type { ConnectionView, CoreStatus, GroupView, Node, Routing } from '../lib/ipc';
 import type { MainExit } from '../lib/mainExit';
-import { describeExit } from './exit';
+import { describeExit } from '../lib/exitView';
 import { HomePage } from './HomePage';
 
 let push: (list: ConnectionView[]) => void = () => undefined;

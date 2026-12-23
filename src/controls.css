@@ -18,6 +18,47 @@
     box-shadow: inset 0 0 0 1px var(--line);
   }
 
+  /* 标题加一列行的卡片：行自己有高度，上下不再留白 */
+  .card-list {
+    padding: 0 16px 4px;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 48px;
+    & h2 {
+      min-width: 0;
+      overflow: hidden;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+  .big {
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 28px;
+    white-space: nowrap;
+    & small {
+      margin-left: 4px;
+      color: var(--fg-muted);
+      font-size: 12px;
+      font-weight: 400;
+    }
+  }
+  .row-btn {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
+    height: max(42px, var(--hit));
+    border-top: 1px solid var(--rule);
+    text-align: left;
+  }
+
   .btn {
     position: relative;
     display: inline-flex;
@@ -183,6 +224,25 @@
     }
   }
 
+  /* 进行中：不变淡（它在动，不是不能用），色环缺一口转起来 */
+  .switch[aria-busy='true'] {
+    opacity: 1;
+    & .sw i {
+      border-color: transparent;
+    }
+    & .sw i::before {
+      content: '';
+      display: block;
+      width: calc(100% + 2 * var(--sw-ring));
+      height: calc(100% + 2 * var(--sw-ring));
+      margin: calc(-1 * var(--sw-ring));
+      border: var(--sw-ring) solid var(--accent-line);
+      border-top-color: var(--accent-track);
+      border-radius: 50%;
+      animation: ring 0.9s linear infinite;
+    }
+  }
+
   /* 分段单选：灰槽、浮起的滑块（components/Flip.tsx 负责滑过去） */
   .seg {
     isolation: isolate;
@@ -312,6 +372,34 @@
     color: var(--r-us);
   }
 
+  /* 去向：走代理是默认情况，不上色；直连灰，拒绝红 */
+  .mark {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    height: 24px;
+    white-space: nowrap;
+  }
+  .mark-direct,
+  .mark-deny {
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+  .mark-direct {
+    background: var(--slot, var(--groove));
+    color: var(--fg-muted);
+  }
+  .mark-deny {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  button.mark:hover {
+    color: var(--accent-text);
+  }
+
   .meter {
     height: 4px;
     border-radius: 2px;
@@ -328,12 +416,13 @@
     }
   }
 
-  /* 节点卡片 */
+  /* 节点卡片：地区代码占两行，右边上行名称、下行协议 */
   .node {
     position: relative;
-    display: flex;
-    align-items: center;
-    gap: 8px;
+    display: grid;
+    grid-template: 'code name ms' 20px 'code more ms' 16px / auto minmax(0, 1fr) auto;
+    align-content: center;
+    column-gap: 8px;
     width: 100%;
     min-width: 0;
     height: 56px;
@@ -342,6 +431,10 @@
     background: var(--surface);
     box-shadow: inset 0 0 0 1px var(--line);
     text-align: left;
+    & > .region {
+      grid-area: code;
+      align-self: center;
+    }
     transition: box-shadow 0.15s;
     /* 选中框要滑过别的卡片，当前这张抬到上层 */
     &:is([aria-checked='true'], .node-current) {
@@ -358,15 +451,23 @@
     cursor: default;
   }
   .node-name {
-    display: block;
+    grid-area: name;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     transition: color 0.2s;
   }
+  .node-more {
+    grid-area: more;
+    overflow: hidden;
+    color: var(--fg-muted);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .node-ms {
-    align-self: flex-start;
-    margin-top: 8px;
+    grid-area: ms;
     font-size: 12px;
   }
   .node-pick {
@@ -376,6 +477,38 @@
     border-radius: 8px;
     background: color-mix(in srgb, var(--accent-line) 7%, transparent);
     pointer-events: none;
+  }
+
+  /* 代理组列表的一行 */
+  .group-item {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    flex: none;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-content: center;
+    align-items: center;
+    column-gap: 8px;
+    width: 100%;
+    height: 52px;
+    padding: 0 12px;
+    border-radius: 8px;
+    text-align: left;
+    transition: background-color 0.15s;
+    &:hover:not([aria-current]) {
+      background: var(--hover);
+    }
+    &[aria-current] {
+      z-index: -1;
+    }
+    &[aria-current] .group-name {
+      color: var(--accent-text);
+    }
+  }
+  .node-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--node-w), 1fr));
+    gap: 8px;
   }
 
   /* 强调色色块：画 24px，选中时外面一圈 */
@@ -403,9 +536,9 @@
   .chip {
     position: relative;
     flex: none;
-    height: 28px;
+    height: var(--chip-h);
     padding: 0 12px;
-    border-radius: 14px;
+    border-radius: calc(var(--chip-h) / 2);
     background: var(--surface);
     box-shadow: inset 0 0 0 1px var(--line);
     font-size: 12px;
@@ -416,7 +549,7 @@
     &::before {
       content: '';
       position: absolute;
-      inset: calc((28px - var(--hit)) / 2) 0;
+      inset: calc((var(--chip-h) - var(--hit)) / 2) 0;
     }
     &:hover {
       box-shadow: inset 0 0 0 1px var(--line-strong);
@@ -445,6 +578,20 @@
     border-radius: 4px;
     font-size: 12px;
     line-height: 20px;
+  }
+
+  /* 手机宽度：节点卡片只有半屏宽，延迟挪到第二行，名称才放得下；程序只留去向和速率 */
+  @media (width < 40rem) {
+    .node {
+      grid-template: 'code name name' 20px 'code more ms' 16px / auto minmax(0, 1fr) auto;
+    }
+    .node-ms {
+      line-height: 16px;
+    }
+    .app-row {
+      grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1fr) 72px;
+      height: 48px;
+    }
   }
 
   /* 速率曲线：每秒左移一格；断开时落平成一条灰线 */
@@ -476,6 +623,12 @@
     & .rates-flat {
       opacity: 1;
     }
+  }
+}
+
+@keyframes ring {
+  to {
+    transform: rotate(1turn);
   }
 }
 
