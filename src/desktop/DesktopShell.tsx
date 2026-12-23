@@ -260,16 +260,21 @@ function isEditable(target: EventTarget | null): boolean {
   );
 }
 
-/** 应用图标：路在这里拐弯 */
+/** 应用图标，图形和 src-tauri/icons/source.svg 一致 */
 function BrandMark() {
   return (
-    <svg aria-hidden viewBox="0 0 24 24" className="size-6">
-      <rect width="24" height="24" rx="6" fill="var(--brand)" />
+    <svg aria-hidden viewBox="0 0 1024 1024" className="size-6">
+      <rect width="1024" height="1024" rx="224" fill="var(--brand)" />
       <path
-        d="M7.5 18v-5.2c0-2.5 1.7-3.8 3.7-3.8h5M13.6 5.8 16.8 9l-3.2 3.2"
+        d="M232 300h560v96H232zM296 396h96v380h-96zM632 396h96v380h-96z"
+        fill="var(--accent-fg)"
+      />
+      <path
+        d="M168 620c120-110 240-110 344 0s224 110 344 0"
         fill="none"
-        stroke="var(--accent-fg)"
-        strokeWidth="2.2"
+        stroke="var(--brand-flow)"
+        strokeWidth="64"
+        strokeLinecap="round"
       />
     </svg>
   );
