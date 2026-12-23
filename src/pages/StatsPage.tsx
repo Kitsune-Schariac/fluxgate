@@ -1,9 +1,11 @@
 import { RotateCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import { HeaderActions } from '../components/HeaderActions';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { TimeSeriesChart, type ChartLine } from '../components/TimeSeriesChart';
+import { Meter } from '../components/ui';
 import { useSubscriptions } from '../hooks/useSubscriptions';
 import {
   errorMessage,
@@ -22,7 +24,6 @@ import {
   type RangeId,
   type Series,
 } from '../lib/stats';
-import { BUTTON } from '../lib/styles';
 import { expireText, formatBytes, usageOf } from '../lib/subscription';
 
 const RANGE_OPTIONS: readonly SegmentOption<RangeId>[] = [
@@ -95,28 +96,23 @@ export function StatsPage() {
 
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <span id="range-label" className="text-sm text-fg-muted">
-          时间范围
-        </span>
-        <SegmentedControl
-          labelledBy="range-label"
-          options={RANGE_OPTIONS}
-          value={range}
-          onChange={setRange}
-        />
+      <HeaderActions>
         <button
           type="button"
-          className={[BUTTON, 'ml-auto'].join(' ')}
+          className="icon-btn"
+          aria-label="刷新"
           onClick={() => {
             setVersion((v) => v + 1);
           }}
         >
-          <RotateCw aria-hidden size={15} />
-          刷新
+          <RotateCw aria-hidden size={20} />
         </button>
-      </div>
-      <div className="flex flex-col gap-4">
+      </HeaderActions>
+      <span id="range-label" className="sr-only">
+        时间范围
+      </span>
+      <SegmentedControl labelledBy="range-label" options={RANGE_OPTIONS} value={range} onChange={setRange} />
+      <div className="mt-3 flex flex-col gap-3">
         <Panel title="流量趋势">
           {trend.status === 'loading' && <p className="text-sm text-fg-muted">正在读取…</p>}
           {trend.status === 'error' && (
@@ -128,10 +124,7 @@ export function StatsPage() {
         </Panel>
 
         <Panel title="流量排行">
-          {/* 手机上只有这一行允许横向滚动：选项再多也不会把页面撑宽 */}
-          <div
-            className="mb-3 flex items-center gap-3 overflow-x-auto"
-          >
+          <div className="mb-1">
             <span id="dimension-label" className="sr-only">
               排行维度
             </span>
@@ -162,18 +155,18 @@ function TrendBody({ series }: { series: Series }) {
   const down = series.down.reduce((a, b) => a + b, 0);
   return (
     <>
-      <dl className="mb-3 flex gap-6 text-sm">
+      <dl className="facts mb-3">
         <div>
-          <dt className="text-xs text-fg-muted">下载</dt>
-          <dd className="tabular-nums">{formatBytes(down)}</dd>
+          <dt>下载</dt>
+          <dd>{formatBytes(down)}</dd>
         </div>
         <div>
-          <dt className="text-xs text-fg-muted">上传</dt>
-          <dd className="tabular-nums">{formatBytes(up)}</dd>
+          <dt>上传</dt>
+          <dd>{formatBytes(up)}</dd>
         </div>
         <div>
-          <dt className="text-xs text-fg-muted">合计</dt>
-          <dd className="tabular-nums">{formatBytes(up + down)}</dd>
+          <dt>合计</dt>
+          <dd>{formatBytes(up + down)}</dd>
         </div>
       </dl>
       <TimeSeriesChart
@@ -218,7 +211,7 @@ function TopTable({ top, dimension }: { top: TrafficTop; dimension: Dimension })
         {rows.map((r) => {
           const sum = r.upload + r.download;
           return (
-            <li key={r.key} className="flex items-center gap-3 border-b border-line py-2 last:border-b-0">
+            <li key={r.key} className="flex items-center gap-3 border-b border-rule py-2 last:border-b-0">
               <span className="min-w-0 flex-1">
                 <span
                   className={['block truncate text-sm select-text', r.muted ? 'text-fg-muted' : ''].join(' ')}
@@ -287,19 +280,7 @@ function SubscriptionList({ subscriptions, now }: { subscriptions: Subscription[
             </span>
           </div>
           {usage.ratio !== null && (
-            <div
-              role="progressbar"
-              aria-label={`${sub.name} 已用流量`}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(usage.ratio * 100)}
-              className="mt-1 h-1.5 rounded-full bg-surface-2"
-            >
-              <div
-                className="h-1.5 rounded-full bg-accent"
-                style={{ width: `${String(usage.ratio * 100)}%` }}
-              />
-            </div>
+            <Meter label={`${sub.name} 已用流量`} ratio={usage.ratio} className="mt-1" />
           )}
           {sub.expireAt !== null && (
             <p className="mt-1 text-xs text-fg-muted">{expireText(sub.expireAt, now)}</p>

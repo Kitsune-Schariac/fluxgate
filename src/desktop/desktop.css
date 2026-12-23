@@ -267,11 +267,11 @@
   }
 
   /* ==== 链式代理 ==== */
+  /* 中转和落地都长得像节点卡片，中间一根细线；只有出问题的才上色 */
   .chain {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
-    padding: 20px;
-    --wire: var(--accent-line);
+    --wire: var(--line-strong);
   }
   .chain-bad {
     --wire: var(--danger);
@@ -279,89 +279,57 @@
   .chain-path {
     display: flex;
     align-items: center;
-    height: 48px;
-  }
-  .origin {
-    flex: none;
-    width: 14px;
-    height: 14px;
-    border: 4px solid var(--fg);
-    border-radius: 50%;
+    height: 56px;
+    & > svg:first-child {
+      flex: none;
+      color: var(--fg-muted);
+    }
   }
   .wire {
     display: block;
     flex: none;
     overflow: visible;
-    & path {
-      fill: none;
-      stroke: var(--wire);
-      stroke-width: 8;
-    }
-    & path + path {
-      stroke: var(--surface);
-      stroke-dasharray: 6 6;
-      stroke-width: 1.5;
-    }
+    fill: none;
+    stroke: var(--wire);
+    stroke-width: 1.5;
   }
   .chain-bad .wire {
-    & path {
-      stroke-dasharray: 4 4;
-      stroke-width: 4;
-    }
-    & path + path {
-      display: none;
-    }
+    stroke-dasharray: 4 4;
   }
-  .hop {
+  .hop,
+  .landing {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
-    max-width: 220px;
-    height: 48px;
+    height: 56px;
     padding: 0 12px;
     border-radius: 8px;
-    box-shadow: inset 0 0 0 1.5px var(--wire);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .hop {
+    max-width: 220px;
   }
   .landing {
     position: relative;
-    display: flex;
     flex: 1;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-    height: 48px;
-    padding: 0 12px;
-    border-radius: 8px;
-    background: var(--accent-soft);
-    & .region {
-      background: var(--surface);
-      color: var(--accent-text);
-    }
     & .reveal {
       position: absolute;
       right: 8px;
-      top: 8px;
+      top: 12px;
     }
     &:is(:hover, :focus-within) .landing-ms {
       visibility: hidden;
     }
   }
   .chain-bad .landing {
-    background: var(--danger-soft);
-    & .region {
-      color: var(--danger);
-    }
+    box-shadow: inset 0 0 0 1px var(--wire);
   }
-
   /* 落地已经不在订阅里：不下发，不是出错 */
   .chain-missing {
-    --wire: var(--warn);
+    --wire: var(--line-strong);
     & .landing {
-      background: var(--surface-2);
-    }
-    & .landing .region {
-      color: var(--fg-muted);
+      box-shadow: inset 0 0 0 1px var(--line);
     }
   }
 
@@ -396,6 +364,7 @@
     }
   }
   .rule {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -405,6 +374,14 @@
     background: var(--surface);
     &:is(:hover, :focus-within) {
       background: var(--hover);
+    }
+    /* 行分隔线：画成绝对定位，不占高度，拖动排序按行高算位置 */
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0 12px auto;
+      height: 1px;
+      background: var(--rule);
     }
     &:hover .grip {
       color: var(--fg-muted);
@@ -433,22 +410,10 @@
       background: color-mix(in srgb, var(--fg) 8%, transparent);
       color: var(--fg-muted);
     }
-    & .lead {
-      opacity: 0.4;
-    }
   }
   .grip {
     color: var(--line-strong);
     cursor: grab;
-  }
-  /* 虚线把条件和去向连起来，隔得再远也不会看串行 */
-  .lead {
-    flex: 1;
-    min-width: 16px;
-    height: 2px;
-    margin: 0 4px;
-    background: repeating-linear-gradient(90deg, var(--line-strong) 0 6px, transparent 6px 14px);
-    opacity: 0.8;
   }
   .conn {
     & th {
@@ -533,21 +498,6 @@
   }
 
   /* ==== 订阅 / 统计 / 设置 ==== */
-  .facts {
-    display: flex;
-    gap: 32px;
-    & dt {
-      color: var(--fg-muted);
-      font-size: 12px;
-      line-height: 16px;
-    }
-    & dd {
-      font-size: 20px;
-      font-weight: 700;
-      line-height: 28px;
-      white-space: nowrap;
-    }
-  }
   /* 用量和「设为主订阅」共用一格：悬停或聚焦时按钮盖住用量，不为按钮常年空一列 */
   .sub-side {
     display: grid;

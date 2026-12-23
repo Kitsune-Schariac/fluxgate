@@ -377,8 +377,8 @@ export function MobileShell({
                       selectTab(id);
                     }}
                     className={[
-                      'flex h-14 flex-1 flex-col items-center justify-center gap-0.5 outline-none',
-                      'focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
+                      'flex h-14 flex-1 flex-col items-center justify-center gap-0.5',
+                      'motion-safe:transition-colors',
                       active ? 'text-accent-text' : 'text-fg-muted',
                     ].join(' ')}
                   >
@@ -418,15 +418,15 @@ export function MobileShell({
               setIssuesOpen(false);
             }}
           >
-            <div className="flex flex-col gap-2 text-sm">
-              <p>
+            <div className="flex flex-col gap-1">
+              <p className="text-fg-muted">
                 {issues.failed ? '没有应用，内核继续使用上一份配置' : '配置已生效，有几条提醒'}
               </p>
-              <ul className="flex flex-col gap-1.5">
+              <ul className="flex flex-col">
                 {issues.items.map((issue, index) => (
                   <li
                     key={`${issue.message}-${String(index)}`}
-                    className="flex items-start gap-2 rounded-lg bg-surface-2 p-2 text-xs"
+                    className="flex items-center gap-3 border-t border-rule py-3 first:border-t-0"
                   >
                     <span className="min-w-0 flex-1 break-words select-text">{issue.message}</span>
                     <button
@@ -435,9 +435,9 @@ export function MobileShell({
                         setIssuesOpen(false);
                         locate(issue.location);
                       }}
-                      className="flex shrink-0 items-center gap-1 rounded-md bg-surface px-2 py-1 text-accent-text outline-none hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-accent"
+                      className="btn"
                     >
-                      <LocateFixed aria-hidden size={13} />
+                      <LocateFixed aria-hidden size={16} />
                       定位
                     </button>
                   </li>
@@ -490,8 +490,8 @@ function MoreList({
   onOpen: (page: PageId) => void;
 }) {
   return (
-    <ul aria-label="更多页面" className="flex flex-col rounded-xl bg-surface shadow-sm">
-      {MORE_PAGES.map((page) => {
+    <ul aria-label="更多页面" className="card py-0">
+      {MORE_PAGES.map((page, index) => {
         const item = navItemOf(page);
         if (item === undefined) return null;
         const Icon = item.icon;
@@ -503,9 +503,9 @@ function MoreList({
                 onOpen(page);
               }}
               className={[
-                'flex min-h-12 w-full items-center gap-3 border-b border-line px-4 py-3 text-left',
-                'last:border-b-0 outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                'hover:bg-surface-2 motion-safe:transition-colors',
+                'row-btn h-12',
+                // 第一行上面没有别的行
+                index === 0 ? 'border-t-0' : '',
               ].join(' ')}
             >
               <Icon aria-hidden size={18} className="shrink-0 text-fg-muted" />

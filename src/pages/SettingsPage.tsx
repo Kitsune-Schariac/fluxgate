@@ -101,7 +101,7 @@ export function SettingsPage({ theme, core, update, focus, onOpenPerApp }: Setti
 
   return (
     <>
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3">
         {/* 更新在最底下的「关于」里，从标记点进来要能一步到位 */}
         {release !== null && (
           <button
@@ -112,7 +112,7 @@ export function SettingsPage({ theme, core, update, focus, onOpenPerApp }: Setti
                 behavior: reducedMotion() ? 'auto' : 'smooth',
               });
             }}
-            className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-surface px-4 text-left text-sm shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="card flex min-h-12 w-full items-center gap-2 py-0 text-left"
           >
             <span className="min-w-0 flex-1">有新版本 {release.version}</span>
             <ChevronRight aria-hidden size={16} className="shrink-0 text-fg-muted" />
@@ -151,7 +151,7 @@ export function SettingsPage({ theme, core, update, focus, onOpenPerApp }: Setti
               }}
             />
           )}
-          <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3">
+          <div className="mt-3 flex items-center justify-between gap-4 border-t border-rule pt-3">
             <div>
               <p className="text-sm">局域网共享</p>
               <p className="mt-0.5 text-xs text-fg-muted">允许同一局域网的设备通过本机的混合端口上网</p>
@@ -428,7 +428,7 @@ function AndroidPanel({
           onClick={() => {
             onOpenPerApp?.();
           }}
-          className="flex min-h-14 w-full items-center gap-3 border-t border-line py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex min-h-14 w-full items-center gap-3 border-t border-rule py-2 text-left"
         >
           <span className="min-w-0 flex-1">
             <span className="flex text-sm">
@@ -463,7 +463,7 @@ function SettingRow({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex items-start justify-between gap-3 border-b border-line py-3 last:border-b-0">
+    <div className="flex items-start justify-between gap-3 border-b border-rule py-3 last:border-b-0">
       <div className="min-w-0 flex-1">
         <p className="text-sm">{title}</p>
         {children}
@@ -516,11 +516,11 @@ function AndroidTransferPanel({ onImported }: { onImported: () => void }) {
             setExportOpen(true);
           }}
         >
-          <Download aria-hidden size={14} />
+          <Download aria-hidden size={16} />
           导出
         </button>
       </div>
-      <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3">
+      <div className="mt-3 flex items-center justify-between gap-4 border-t border-rule pt-3">
         <div className="min-w-0">
           <p className="text-sm">导入配置</p>
           <p className="mt-0.5 text-xs text-fg-muted">
@@ -528,7 +528,7 @@ function AndroidTransferPanel({ onImported }: { onImported: () => void }) {
           </p>
         </div>
         <button type="button" className={BUTTON} disabled={picking} onClick={chooseImport}>
-          <Upload aria-hidden size={14} />
+          <Upload aria-hidden size={16} />
           {picking ? '选择中…' : '导入'}
         </button>
       </div>
@@ -603,7 +603,7 @@ function AboutPanel({ core, update }: { core: CoreStatusController; update: Upda
           disabled={status === null || core.busy}
           onClick={core.restart}
         >
-          <RotateCw aria-hidden size={14} />
+          <RotateCw aria-hidden size={16} />
           重启内核
         </button>
       }
@@ -632,7 +632,7 @@ function AboutPanel({ core, update }: { core: CoreStatusController; update: Upda
           {status.error}
         </p>
       )}
-      <div className="mt-3 border-t border-line">
+      <div className="mt-3 border-t border-rule">
         {/* 单独包一层：SettingRow 自带的下边线会贴着更新说明 */}
         <div>
           <SettingRow
@@ -655,7 +655,7 @@ function AboutPanel({ core, update }: { core: CoreStatusController; update: Upda
           </SettingRow>
         </div>
         <UpdateDetails update={update} />
-        <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+        <div className="flex items-center justify-between gap-3 border-t border-rule pt-3">
           <div className="min-w-0 flex-1">
             <p className="text-sm">自动检查更新</p>
             <p className="mt-0.5 text-xs leading-5 text-fg-muted">
@@ -730,7 +730,7 @@ function PortForm({
           className={[PRIMARY_BUTTON, 'shrink-0'].join(' ')}
           disabled={busy || Number(draft) === port}
         >
-          <Save aria-hidden size={15} />
+          <Save aria-hidden size={16} />
           保存
         </button>
       </div>
@@ -852,7 +852,7 @@ function CompilerSettingsForm({
             className={[PRIMARY_BUTTON, 'shrink-0'].join(' ')}
             disabled={busy || probeDraft.trim() === settings.probeUrl}
           >
-            <Save aria-hidden size={15} />
+            <Save aria-hidden size={16} />
             保存
           </button>
         </div>
@@ -874,8 +874,7 @@ function CompilerSettingsForm({
           </span>
           <textarea
             className={[
-              'mt-1 min-h-40 w-full rounded-md border border-line bg-surface px-2.5 py-2 font-mono text-xs select-text',
-              'outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              'input mt-1 min-h-40',
             ].join(' ')}
             spellCheck={false}
             value={draft}
@@ -897,9 +896,9 @@ function CompilerSettingsForm({
             disabled={busy || draft === settings.overrideYaml}
           >
             {busy ? (
-              <RotateCw aria-hidden size={15} className="motion-safe:animate-spin" />
+              <RotateCw aria-hidden size={16} className="motion-safe:animate-spin" />
             ) : (
-              <Save aria-hidden size={15} />
+              <Save aria-hidden size={16} />
             )}
             保存覆写
           </button>
@@ -1020,7 +1019,7 @@ function EngineSettingsForm({
         </p>
       )}
       <details className="text-xs text-fg-muted">
-        <summary className="min-h-11 cursor-pointer py-3.5 outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        <summary className="min-h-11 cursor-pointer py-3.5">
           可用变量与函数
         </summary>
         <ul className="mt-1.5 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
@@ -1121,9 +1120,9 @@ function EngineSettingsForm({
       <div className="flex justify-end">
         <button type="submit" className={PRIMARY_BUTTON} disabled={busy || !dirty}>
           {busy ? (
-            <RotateCw aria-hidden size={15} className="motion-safe:animate-spin" />
+            <RotateCw aria-hidden size={16} className="motion-safe:animate-spin" />
           ) : (
-            <Save aria-hidden size={15} />
+            <Save aria-hidden size={16} />
           )}
           保存
         </button>

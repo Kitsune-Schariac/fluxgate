@@ -1,12 +1,13 @@
-import { ListPlus, Search, Unplug } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
+import { AppIcon } from '../components/AppList';
+import { HeaderActions } from '../components/HeaderActions';
 import { Modal } from '../components/Modal';
-import { Panel } from '../components/Panel';
+import { SearchField } from '../components/ui';
+import { useAndroidApps } from '../hooks/useAndroidApps';
 import { useConnections } from '../hooks/useConnections';
 import { closeConnection, errorMessage, type ConnectionView } from '../lib/ipc';
 import { chainText, filterConnections, formatSpeed, keyText } from '../lib/stats';
-import { BUTTON, INPUT } from '../lib/styles';
 import { formatBytes } from '../lib/subscription';
 import type { RulePrefill } from '../lib/routing';
 import { CloseAllDialog } from './connections/CloseAllDialog';
@@ -30,6 +31,7 @@ export function ConnectionsPage({ onAddRule, onOpenGroup }: ConnectionsPageProps
   const [selected, setSelected] = useState<ConnectionView | null>(null);
 
   const rows = connections === null ? [] : filterConnections(connections, query);
+  const infoOf = useAndroidApps(useMemo(() => [...new Set((connections ?? []).map((c) => c.process))], [connections]));
 
   const close = (id: string) => {
     setActionError(null);
@@ -41,89 +43,72 @@ export function ConnectionsPage({ onAddRule, onOpenGroup }: ConnectionsPageProps
 
   return (
     <>
-      <Panel
-        title={
-          connections === null
-            ? '活动连接'
-            : query.trim() === ''
-              ? `活动连接（${String(connections.length)}）`
-              : `活动连接（${String(rows.length)} / ${String(connections.length)}）`
-        }
-        actions={
-          <button
-            type="button"
-            className={[BUTTON, 'text-danger'].join(' ')}
-            disabled={connections === null || connections.length === 0}
-            onClick={() => {
-              setActionError(null);
-              setConfirmAll(true);
-            }}
-          >
-            <Unplug aria-hidden size={15} />
-            断开全部
-          </button>
-        }
-      >
-        <div className="relative mb-3">
-          <Search
-            aria-hidden
-            size={15}
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-muted"
-          />
-          <input
-            type="search"
-            aria-label="搜索连接"
-            placeholder="按域名、进程、规则、节点搜索"
-            className={[INPUT, 'pl-8'].join(' ')}
-            value={query}
-            spellCheck={false}
-            onChange={(e) => {
-              setQuery(e.target.value);
-            }}
-          />
+      <HeaderActions>
+        <button
+          type="button"
+          className="btn btn-danger"
+          disabled={connections === null || connections.length === 0}
+          onClick={() => {
+            setActionError(null);
+            setConfirmAll(true);
+          }}
+        >
+          断开全部
+        </button>
+      </HeaderActions>
+      {/* 搜索框钉在上面，列表再长也随时能筛 */}
+      <div className="sticky -top-2 z-10 -mx-4 -mt-2 bg-canvas px-4 pt-2 pb-3">
+        <SearchField label="搜索连接" placeholder="域名、应用、规则或节点" value={query} onChange={setQuery} />
+      </div>
+      <section aria-labelledby="active-connections" className="card card-list">
+        <div className="card-head">
+          <h2 id="active-connections">
+            {connections === null
+              ? '活动连接'
+              : query.trim() === ''
+                ? `活动连接（${String(connections.length)}）`
+                : `活动连接（${String(rows.length)} / ${String(connections.length)}）`}
+          </h2>
         </div>
         {(error ?? actionError) !== null && (
-          <p role="alert" className="mb-2 text-xs text-danger">
+          <p role="alert" className="pb-3 text-xs text-danger">
             {error !== null ? `读取连接失败：${error}` : `断开失败：${actionError ?? ''}`}
           </p>
         )}
         {connections === null ? (
-          <p className="text-sm text-fg-muted">正在读取…（内核未运行时不会有数据）</p>
+          <p className="pb-3 text-fg-muted">正在读取…（内核未运行时不会有数据）</p>
         ) : rows.length === 0 ? (
-          <p className="text-sm text-fg-muted">
+          <p className="pb-3 text-fg-muted">
             {connections.length === 0 ? '当前没有活动连接' : '没有匹配的连接'}
           </p>
         ) : (
-          <ul aria-label="连接列表" className="flex flex-col gap-2">
-            {rows.map((c) => (
-              <li key={c.id}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelected(c);
-                  }}
-                  className={[
-                    'flex w-full flex-col gap-1 rounded-lg bg-surface-2 px-3 py-2 text-left outline-none',
-                    'focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
-                  ].join(' ')}
-                >
-                  <span className="flex items-baseline gap-2">
-                    <span className="min-w-0 flex-1 truncate text-sm select-text">
-                      {keyText(c.host)}
+          <ul aria-label="连接列表">
+            {rows.map((c) => {
+              const { label = keyText(c.process), icon } = infoOf(c.process);
+              return (
+                <li key={c.id}>
+                  <button
+                    type="button"
+                    className="row-btn h-14"
+                    onClick={() => {
+                      setSelected(c);
+                    }}
+                  >
+                    <AppIcon name={c.process} label={label} icon={icon} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{keyText(c.host)}</span>
+                      <span className="block truncate text-xs text-fg-muted">
+                        {[label, chainText(c.chains)].join(' · ')}
+                      </span>
                     </span>
-                    <span className="shrink-0 text-xs text-fg-muted tabular-nums">
-                      ↓ {formatSpeed(c.downloadSpeed)}
-                    </span>
-                  </span>
-                  <span className="truncate text-xs text-fg-muted">
-                    {[keyText(c.process), c.rule, chainText(c.chains)].join(' · ')}
-                  </span>
-                </button>
-              </li>
-            ))}
+                    <span className="shrink-0 text-xs text-fg-muted">{formatSpeed(c.downloadSpeed)}</span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
-      </Panel>
+      </section>
       {confirmAll && (
         <CloseAllDialog
           count={connections?.length ?? 0}
@@ -135,6 +120,7 @@ export function ConnectionsPage({ onAddRule, onOpenGroup }: ConnectionsPageProps
       {selected !== null && (
         <ConnectionSheet
           connection={selected}
+          app={infoOf(selected.process).label ?? keyText(selected.process)}
           onClose={() => {
             setSelected(null);
           }}
@@ -178,12 +164,15 @@ function prefillOf(c: ConnectionView): RulePrefill {
 /** 手机上的连接弹层：断开、为它加规则、打开所在组。底部的「取消」由 Modal 自带 */
 function ConnectionSheet({
   connection,
+  app,
   onClose,
   onDisconnect,
   onAddRule,
   onOpenGroup,
 }: {
   connection: ConnectionView;
+  /** 应用名；查不到时是包名 */
+  app: string;
   onClose: () => void;
   onDisconnect: () => void;
   onAddRule?: () => void;
@@ -191,10 +180,10 @@ function ConnectionSheet({
 }) {
   return (
     <Modal title={keyText(connection.host)} busy={false} onClose={onClose}>
-      <dl className="flex flex-col gap-1.5 text-sm">
+      <dl className="flex flex-col gap-2">
         <div className="flex gap-2">
           <dt className="w-16 shrink-0 text-xs leading-5 text-fg-muted">应用</dt>
-          <dd className="min-w-0 flex-1 break-words">{keyText(connection.process)}</dd>
+          <dd className="min-w-0 flex-1 break-words">{app}</dd>
         </div>
         <div className="flex gap-2">
           <dt className="w-16 shrink-0 text-xs leading-5 text-fg-muted">规则</dt>
@@ -211,34 +200,20 @@ function ConnectionSheet({
           </dd>
         </div>
       </dl>
-      <div className="mt-3 flex flex-col gap-2 border-t border-line pt-3">
-        <button
-          type="button"
-          className={[BUTTON, 'w-full justify-center text-danger'].join(' ')}
-          onClick={onDisconnect}
-        >
-          <Unplug aria-hidden size={15} />
-          断开
-        </button>
+      <div className="mt-4 flex flex-wrap gap-3">
         {onAddRule !== undefined && (
-          <button
-            type="button"
-            className={[BUTTON, 'w-full justify-center'].join(' ')}
-            onClick={onAddRule}
-          >
-            <ListPlus aria-hidden size={15} />
+          <button type="button" className="btn flex-1" onClick={onAddRule}>
             为它加规则
           </button>
         )}
         {onOpenGroup !== undefined && (
-          <button
-            type="button"
-            className={[BUTTON, 'w-full justify-center'].join(' ')}
-            onClick={onOpenGroup}
-          >
+          <button type="button" className="btn flex-1" onClick={onOpenGroup}>
             打开所在组
           </button>
         )}
+        <button type="button" className="btn btn-danger flex-1" onClick={onDisconnect}>
+          断开
+        </button>
       </div>
     </Modal>
   );

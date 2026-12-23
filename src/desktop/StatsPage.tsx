@@ -309,10 +309,7 @@ function Top({ top, dimension }: { top: TrafficTop; dimension: Dimension }) {
               </td>
               <td aria-hidden>
                 <i
-                  className={[
-                    'rank-bar',
-                    r.muted ? 'bg-line-strong' : r.key === 'DIRECT' ? 'bg-direct' : '',
-                  ].join(' ')}
+                  className={['rank-bar', r.muted ? 'bg-line-strong' : ''].join(' ')}
                   style={{ width: `${Math.max(1, ((r.upload + r.download) / biggest) * 100)}%` }}
                 />
               </td>

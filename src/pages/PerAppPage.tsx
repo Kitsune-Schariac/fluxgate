@@ -1,10 +1,11 @@
-import { Check, Search, ShieldAlert } from 'lucide-react';
+import { Check, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 
 import { Modal, DialogActions } from '../components/Modal';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
+import { SearchField } from '../components/ui';
 import { cachedIcon, requestIcon } from '../hooks/useAndroidApps';
 import { useToast } from '../hooks/useToast';
 import { appListHint } from '../lib/android';
@@ -33,7 +34,7 @@ import {
   togglePackage,
   visibleRange,
 } from '../lib/perApp';
-import { BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
+import { BUTTON, PRIMARY_BUTTON } from '../lib/styles';
 
 interface PerAppPageProps {
   /**
@@ -280,7 +281,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="flex shrink-0 flex-col gap-2 rounded-xl bg-surface p-4 shadow-sm">
+      <div className="card flex shrink-0 flex-col gap-2">
         <span id="per-app-mode-label" className="text-sm font-medium">
           代理范围
         </span>
@@ -304,23 +305,13 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
       )}
 
       <div className="flex shrink-0 items-center gap-2">
-        <label className="relative min-w-0 flex-1">
-          <Search
-            aria-hidden
-            size={15}
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-muted"
-          />
-          <input
-            type="search"
-            value={query}
-            placeholder="搜索应用名或包名"
-            aria-label="搜索应用"
-            onChange={(e) => {
-              setQuery(e.target.value);
-            }}
-            className={[INPUT, 'pl-8'].join(' ')}
-          />
-        </label>
+        <SearchField
+          label="搜索应用"
+          placeholder="应用名或包名"
+          className="min-w-0 flex-1"
+          value={query}
+          onChange={setQuery}
+        />
         <label className="flex shrink-0 items-center gap-2 text-xs text-fg-muted">
           <Switch
             label="显示系统应用"
@@ -334,7 +325,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
       {appList === 'denied' && (
         <Panel title="需要先允许读取应用列表">
           <p className="flex items-start gap-2 text-xs leading-5 text-fg-muted">
-            <ShieldAlert aria-hidden size={15} className="mt-0.5 shrink-0 text-warn" />
+            <ShieldAlert aria-hidden size={16} className="mt-0.5 shrink-0 text-warn" />
             <span>{appListHint(appList)}</span>
           </p>
           <button
@@ -365,7 +356,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
           onScroll={(e) => {
             setScrollTop(e.currentTarget.scrollTop);
           }}
-          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface"
+          className="card relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-0"
         >
           <p className="sr-only" aria-live="polite">
             共 {shownApps.length} 个应用
@@ -392,8 +383,8 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
                           toggle(app.package);
                         }}
                         className={[
-                          'flex h-full w-full items-center gap-3 px-3 text-left outline-none',
-                          'focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60',
+                          'flex h-full w-full items-center gap-3 px-3 text-left',
+                          'disabled:cursor-not-allowed disabled:opacity-60',
                           'hover:bg-surface-2 motion-safe:transition-colors',
                         ].join(' ')}
                       >
@@ -416,10 +407,10 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
                           aria-hidden
                           className={[
                             'flex size-5 shrink-0 items-center justify-center rounded-md border',
-                            checked ? 'border-accent bg-accent text-accent-fg' : 'border-line',
+                            checked ? 'border-accent bg-accent text-accent-fg' : 'border-off-ring',
                           ].join(' ')}
                         >
-                          {checked && <Check size={14} strokeWidth={3} />}
+                          {checked && <Check size={16} strokeWidth={3} />}
                         </span>
                       </button>
                     </li>

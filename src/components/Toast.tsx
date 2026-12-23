@@ -132,7 +132,7 @@ function Pill({ toast, onClose }: { toast: ToastState; onClose: () => void }) {
             toast.undo?.();
             onClose();
           }}
-          className="shrink-0 rounded-md px-2 py-0.5 font-semibold underline outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="shrink-0 rounded-md px-2 py-0.5 font-semibold underline"
         >
           撤销
         </button>
@@ -143,9 +143,9 @@ function Pill({ toast, onClose }: { toast: ToastState; onClose: () => void }) {
         onClick={() => {
           onClose();
         }}
-        className="flex size-6 shrink-0 items-center justify-center rounded-md opacity-70 outline-none hover:opacity-100 focus-visible:ring-2 focus-visible:ring-accent"
+        className="flex size-6 shrink-0 items-center justify-center rounded-md opacity-70 hover:opacity-100"
       >
-        <X aria-hidden size={14} />
+        <X aria-hidden size={16} />
       </button>
     </div>
   );

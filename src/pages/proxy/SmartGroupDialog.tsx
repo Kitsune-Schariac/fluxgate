@@ -155,7 +155,7 @@ export function SmartGroupDialog({ group, nodes, onClose, onSaved }: SmartGroupD
                   setQuery(e.target.value);
                 }}
               />
-              <div className="max-h-52 overflow-y-auto rounded-md border border-line py-1">
+              <div className="max-h-52 overflow-y-auto rounded-md border border-line p-1">
                 {sections.map((section) => (
                   <div key={section.name} role="group" aria-label={`节点 · ${section.name}`}>
                     {section.nodes.map((node) => {
@@ -163,7 +163,7 @@ export function SmartGroupDialog({ group, nodes, onClose, onSaved }: SmartGroupD
                       return (
                         <label
                           key={node.id}
-                          className="flex h-7 min-w-0 items-center gap-2 rounded px-2 text-sm hover:bg-surface-2"
+                          className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 hover:bg-surface-2 max-sm:h-11"
                         >
                           <input
                             type="checkbox"

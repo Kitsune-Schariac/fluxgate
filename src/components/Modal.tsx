@@ -291,7 +291,7 @@ export function DialogActions({
           disabled={busy}
           className={danger ? 'btn btn-danger' : PRIMARY_BUTTON}
         >
-          {busy && <RotateCw aria-hidden size={15} className="motion-safe:animate-spin" />}
+          {busy && <RotateCw aria-hidden size={16} className="motion-safe:animate-spin" />}
           {busy ? busyText : submitText}
         </button>
       </div>

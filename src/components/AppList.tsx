@@ -28,13 +28,7 @@ export function AppList({
         const { label = name, icon } = infoOf?.(name) ?? {};
         return (
         <li key={name} data-motion-key={name} className="app-row">
-          {icon === undefined ? (
-            <span aria-hidden data-hue={hueOf(name)} className="app-mark">
-              {Array.from(label)[0]?.toUpperCase()}
-            </span>
-          ) : (
-            <img alt="" src={`data:image/png;base64,${icon}`} className="app-mark" />
-          )}
+          <AppIcon name={name} label={label} icon={icon} />
           <span className="truncate" title={name}>
             {label}
           </span>
@@ -61,5 +55,16 @@ export function AppList({
         );
       })}
     </ul>
+  );
+}
+
+/** 应用图标；没有就用名字的第一个字，底色按 name 固定 */
+export function AppIcon({ name, label, icon }: { name: string; label: string; icon: string | undefined }) {
+  return icon === undefined ? (
+    <span aria-hidden data-hue={hueOf(name)} className="app-mark">
+      {Array.from(label)[0]?.toUpperCase()}
+    </span>
+  ) : (
+    <img alt="" src={`data:image/png;base64,${icon}`} className="app-mark" />
   );
 }

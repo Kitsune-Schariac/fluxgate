@@ -106,7 +106,7 @@ export function QuickRuleDialog({
             }
           >
             <input
-              className={[INPUT, 'font-mono text-xs'].join(' ')}
+              className={INPUT}
               value={domain}
               placeholder="example.com"
               spellCheck={false}

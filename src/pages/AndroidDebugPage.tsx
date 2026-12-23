@@ -292,7 +292,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
               void authorize();
             }}
           >
-            <ShieldCheck aria-hidden size={15} />
+            <ShieldCheck aria-hidden size={16} />
             授权
           </button>
           <button
@@ -303,7 +303,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
               void connect();
             }}
           >
-            <Power aria-hidden size={15} />
+            <Power aria-hidden size={16} />
             连接
           </button>
           <button
@@ -314,7 +314,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
               void disconnect();
             }}
           >
-            <Unplug aria-hidden size={15} />
+            <Unplug aria-hidden size={16} />
             断开
           </button>
         </div>
@@ -324,7 +324,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
           <dt className="text-fg-muted">内核</dt>
           <dd>{coreText(core.status)}</dd>
           <dt className="text-fg-muted">最近错误</dt>
-          <dd className="break-words text-danger">{shownError ?? '无'}</dd>
+          <dd className={['break-words', shownError === null ? '' : 'text-danger'].join(' ')}>{shownError ?? '无'}</dd>
         </dl>
       </Panel>
 
@@ -355,7 +355,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
               void loadApps();
             }}
           >
-            <ListChecks aria-hidden size={15} />
+            <ListChecks aria-hidden size={16} />
             {loadingApps ? '读取中…' : '读取应用列表'}
           </button>
           <button
@@ -366,7 +366,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
               void askAppList();
             }}
           >
-            <ShieldCheck aria-hidden size={15} />
+            <ShieldCheck aria-hidden size={16} />
             申请读取应用列表
           </button>
           <button
@@ -418,7 +418,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
                     {icon === undefined ? (
                       <button
                         type="button"
-                        className="shrink-0 text-xs text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-accent"
+                        className="shrink-0 text-xs text-fg-muted hover:text-fg"
                         onClick={() => {
                           void loadIcon(app.package);
                         }}
@@ -452,7 +452,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
               void askNotification();
             }}
           >
-            <Bell aria-hidden size={15} />
+            <Bell aria-hidden size={16} />
             申请通知权限
           </button>
           <button
@@ -463,7 +463,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
               void askBattery();
             }}
           >
-            <BatteryCharging aria-hidden size={15} />
+            <BatteryCharging aria-hidden size={16} />
             申请忽略电池优化
           </button>
         </div>
@@ -476,7 +476,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
           </dd>
           <dt className="text-fg-muted">熄屏策略</dt>
           <dd className="flex items-center gap-1.5">
-            <Moon aria-hidden size={14} className="text-fg-muted" />
+            <Moon aria-hidden size={16} className="shrink-0 text-fg-muted" />
             {screenText(screenOn)}；熄屏时只探当前节点，间隔放大到至少 5 分钟
           </dd>
         </dl>
@@ -493,7 +493,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
           }}
           spellCheck={false}
           placeholder='{"format":"fluxgate-config",…}'
-          className="min-h-40 w-full resize-y rounded-md border border-line bg-surface p-2 font-mono text-xs leading-5 break-all select-text outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="min-h-40 w-full resize-y rounded-md border border-line bg-surface p-2 font-mono text-xs leading-5 break-all select-text"
         />
         <div className="mt-2 flex items-center gap-2">
           <button
@@ -504,7 +504,7 @@ export function AndroidDebugPage({ core }: AndroidDebugPageProps) {
               void importText();
             }}
           >
-            <Upload aria-hidden size={15} />
+            <Upload aria-hidden size={16} />
             导入
           </button>
           <span className="text-xs text-fg-muted">
