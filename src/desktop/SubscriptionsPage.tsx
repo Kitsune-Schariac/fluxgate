@@ -17,7 +17,7 @@ import {
 } from '../lib/ipc';
 import { expireText, formatBytes, hostOf, intervalText, relativeTime, usageOf } from '../lib/subscription';
 import { AddDialog, DeleteDialog, EditDialog } from '../pages/subs/dialogs';
-import { BigValue, Meter } from './ui';
+import { BigValue, Meter } from '../components/ui';
 
 type DialogState =
   | { kind: 'add'; url: string }

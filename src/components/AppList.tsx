@@ -1,0 +1,55 @@
+import { useRef } from 'react';
+
+import { useListMotion } from '../hooks/useListMotion';
+import type { AppTraffic } from '../lib/apps';
+import { formatSpeed } from '../lib/stats';
+import { TargetMark } from './ui';
+
+// 首字母块的底色：借地区那几种，不含绿、橙、红
+const HUES = ['JP', 'HK', 'SG', 'TW', 'US'] as const;
+const hueOf = (name: string) => HUES[Array.from(name).reduce((sum, ch) => sum + (ch.codePointAt(0) ?? 0), 0) % HUES.length];
+
+/** 正在用网的程序：谁在用、走哪个组、从哪出去、多快 */
+export function AppList({
+  apps,
+  onOpenGroup,
+}: {
+  apps: readonly AppTraffic[];
+  onOpenGroup: (name: string) => void;
+}) {
+  const ref = useRef<HTMLUListElement>(null);
+  useListMotion(ref, apps.map((a) => a.name).join('\n'));
+  return (
+    <ul ref={ref} aria-label="正在用网的程序" className="relative">
+      {apps.map(({ name, rate, group, exit, more }) => (
+        <li key={name} data-motion-key={name} className="app-row">
+          <span aria-hidden data-hue={hueOf(name)} className="app-mark">
+            {Array.from(name)[0]?.toUpperCase()}
+          </span>
+          <span className="truncate" title={name}>
+            {name}
+          </span>
+          {group === null ? (
+            <span />
+          ) : (
+            <button
+              type="button"
+              title={`在代理页打开「${group}」`}
+              className="truncate text-left text-xs text-fg-muted hover:text-accent-text"
+              onClick={() => {
+                onOpenGroup(group);
+              }}
+            >
+              {group}
+            </button>
+          )}
+          <span className="flex min-w-0 items-center gap-2">
+            <TargetMark name={exit} />
+            {more > 0 && <span className="shrink-0 text-xs text-fg-muted">等 {more + 1} 条</span>}
+          </span>
+          <span className="text-right whitespace-nowrap text-fg-muted">{rate < 1 ? '—' : formatSpeed(rate)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}

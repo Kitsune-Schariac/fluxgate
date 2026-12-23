@@ -1,8 +1,8 @@
 import { Search, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 
-import { growFrom } from '../desktop/motion';
-import { Region } from '../desktop/ui';
+import { growFrom } from '../lib/motion';
+import { Region } from './ui';
 import type { DelaysController } from '../hooks/useDelays';
 import type { MainExitController } from '../hooks/useMainExit';
 import { useToast } from '../hooks/useToast';

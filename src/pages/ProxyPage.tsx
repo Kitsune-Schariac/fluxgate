@@ -14,11 +14,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { LatencyDot } from '../components/LatencyDot';
 import { useMobileNav } from '../components/MobileNav';
-import { RegionBadge } from '../components/RegionBadge';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
-import { Flip } from '../desktop/Flip';
+import { Flip } from '../components/Flip';
+import { Delay, Region } from '../components/ui';
 import { useBackStack } from '../hooks/useBackStack';
 import type { DelaysController } from '../hooks/useDelays';
 import { useListMotion } from '../hooks/useListMotion';
@@ -37,7 +36,7 @@ import {
   type SmartGroupView,
 } from '../lib/ipc';
 import { compareByLatency, type Delays } from '../lib/latency';
-import { BUTTON, BUTTON_TALL, INPUT } from '../lib/styles';
+import { BUTTON, INPUT } from '../lib/styles';
 import { regionName } from '../lib/subscription';
 import { ChainPanel } from './proxy/ChainPanel';
 import { DeleteSmartGroup } from './proxy/DeleteSmartGroup';
@@ -290,7 +289,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
         </span>
         <span className="flex w-full min-w-0 items-center gap-1.5 text-xs text-fg-muted">
           {dot !== null && (
-            <LatencyDot delay={delays.delays[dot]} testing={delays.testing.has(dot)} dotOnly />
+            <Delay value={delays.delays[dot]} testing={delays.testing.has(dot)} />
           )}
           <span className="truncate">{detail}</span>
         </span>
@@ -546,7 +545,7 @@ export function ProxyPage({ focus, openGroup = null, mode, delays, main }: Proxy
             />
             <button
               type="button"
-              className={BUTTON_TALL}
+              className={BUTTON}
               disabled={testable.length === 0 || testingCount > 0}
               onClick={test}
             >
@@ -670,7 +669,7 @@ function MemberList({
       <span className="flex text-accent-text">
         {isCurrent && <Check aria-hidden size={15} strokeWidth={2.4} className="fade-in" />}
       </span>
-      <RegionBadge region={row.node?.region ?? null} />
+      <Region code={row.node?.region} />
       <span className={['truncate', isCurrent ? 'font-semibold' : ''].join(' ')}>
         {row.name}
         <ChainMark chain={chains.get(row.name)} />
@@ -678,7 +677,7 @@ function MemberList({
       </span>
       <span className="text-right text-xs">
         {row.kind === 'node' ? (
-          <LatencyDot delay={delays.delays[row.name]} testing={delays.testing.has(row.name)} />
+          <Delay value={delays.delays[row.name]} testing={delays.testing.has(row.name)} />
         ) : (
           <span className="text-fg-muted">—</span>
         )}
@@ -765,7 +764,7 @@ function PinButton({ group, main }: { group: string; main: MainExitController })
   return (
     <button
       type="button"
-      className={[BUTTON_TALL, 'ml-auto'].join(' ')}
+      className={[BUTTON, 'ml-auto'].join(' ')}
       aria-pressed={pinned}
       onClick={() => {
         main.pin(pinned ? null : group);

@@ -17,18 +17,18 @@ export function CoreState({
   const core = status?.core;
   const [tone, text] =
     core === undefined
-      ? ['text-off', '正在读取…']
+      ? ['text-off-ring', '正在读取…']
       : core.state === 'running'
         ? ['text-ok', '内核运行中']
         : core.state === 'restarting'
           ? ['text-warn', `自动重启中（第 ${String(core.attempt)} 次）`]
           : core.state === 'faulted'
             ? ['text-danger', '内核故障']
-            : ['text-off', '内核未运行'];
+            : ['text-off-ring', '内核未运行'];
   return (
     <div role="group" aria-label="运行状态" className="flex flex-col gap-0.5 text-xs text-fg-muted">
       <p
-        className="flex items-center gap-3 px-2 py-0.5"
+        className="flex items-center gap-3 px-3 py-0.5 max-[1000px]:gap-2 max-[1000px]:px-2"
         title={core?.state === 'faulted' ? core.reason : undefined}
       >
         <span aria-hidden className={['flex w-4 justify-center', tone].join(' ')}>
@@ -36,7 +36,7 @@ export function CoreState({
         </span>
         <span className={['min-w-0', core?.state === 'faulted' ? 'text-danger' : ''].join(' ')}>{text}</span>
       </p>
-      {core?.state === 'faulted' && <p className="pb-0.5 pl-9 break-words text-danger">{core.reason}</p>}
+      {core?.state === 'faulted' && <p className="pb-0.5 pl-10 max-[1000px]:pl-8 break-words text-danger">{core.reason}</p>}
       <CompileState status={compile} onLocate={onLocate} />
     </div>
   );
@@ -55,7 +55,7 @@ function CompileState({
   if (status === null) return null;
   if (status.pending) {
     return (
-      <p role="status" className="flex items-center gap-3 px-2 py-0.5">
+      <p role="status" className="flex items-center gap-3 px-3 py-0.5 max-[1000px]:gap-2 max-[1000px]:px-2">
         <span className="flex w-4 justify-center">
           <RotateCw aria-hidden size={12} className="motion-safe:animate-spin" />
         </span>
@@ -68,7 +68,7 @@ function CompileState({
   const issues = failed ? status.issues : status.warnings;
   if (issues.length === 0 && !failed) {
     return (
-      <p role="status" className="px-2 py-0.5 pl-9">
+      <p role="status" className="py-0.5 pl-10 max-[1000px]:pl-8">
         配置已生效
       </p>
     );
@@ -88,7 +88,7 @@ function CompileState({
         aria-expanded={open}
         aria-haspopup="dialog"
         className={[
-          'flex w-full items-start gap-3 rounded-lg px-2 py-1 text-left hover:bg-surface',
+          'flex w-full items-start gap-3 rounded-lg px-3 py-1 text-left hover:bg-hover max-[1000px]:gap-2 max-[1000px]:px-2',
           failed ? 'text-danger' : 'text-warn',
         ].join(' ')}
         onClick={() => {

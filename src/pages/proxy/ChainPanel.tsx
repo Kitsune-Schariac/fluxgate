@@ -1,7 +1,7 @@
 import { CircleAlert, Link2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
-import { RegionBadge } from '../../components/RegionBadge';
+import { Region } from '../../components/ui';
 import {
   clearNodeFront,
   errorMessage,
@@ -97,7 +97,7 @@ export function ChainPanel({ chains, nodes, groups, onChanged }: ChainPanelProps
                 className="flex flex-col gap-1 rounded-lg px-2.5 py-2"
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <RegionBadge region={node?.region ?? null} />
+                  <Region code={node?.region} />
                   <span className="min-w-0 truncate text-sm font-semibold">{chain.nodeName}</span>
                   <span aria-hidden className="text-fg-muted">
                     →

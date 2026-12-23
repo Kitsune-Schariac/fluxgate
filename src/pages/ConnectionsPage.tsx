@@ -6,7 +6,7 @@ import { Panel } from '../components/Panel';
 import { useConnections } from '../hooks/useConnections';
 import { closeConnection, errorMessage, type ConnectionView } from '../lib/ipc';
 import { chainText, filterConnections, formatSpeed, keyText } from '../lib/stats';
-import { BUTTON_TALL, INPUT } from '../lib/styles';
+import { BUTTON, INPUT } from '../lib/styles';
 import { formatBytes } from '../lib/subscription';
 import type { RulePrefill } from '../lib/routing';
 import { CloseAllDialog } from './connections/CloseAllDialog';
@@ -52,7 +52,7 @@ export function ConnectionsPage({ onAddRule, onOpenGroup }: ConnectionsPageProps
         actions={
           <button
             type="button"
-            className={[BUTTON_TALL, 'text-danger'].join(' ')}
+            className={[BUTTON, 'text-danger'].join(' ')}
             disabled={connections === null || connections.length === 0}
             onClick={() => {
               setActionError(null);
@@ -214,7 +214,7 @@ function ConnectionSheet({
       <div className="mt-3 flex flex-col gap-2 border-t border-line pt-3">
         <button
           type="button"
-          className={[BUTTON_TALL, 'w-full justify-center text-danger'].join(' ')}
+          className={[BUTTON, 'w-full justify-center text-danger'].join(' ')}
           onClick={onDisconnect}
         >
           <Unplug aria-hidden size={15} />
@@ -223,7 +223,7 @@ function ConnectionSheet({
         {onAddRule !== undefined && (
           <button
             type="button"
-            className={[BUTTON_TALL, 'w-full justify-center'].join(' ')}
+            className={[BUTTON, 'w-full justify-center'].join(' ')}
             onClick={onAddRule}
           >
             <ListPlus aria-hidden size={15} />
@@ -233,7 +233,7 @@ function ConnectionSheet({
         {onOpenGroup !== undefined && (
           <button
             type="button"
-            className={[BUTTON_TALL, 'w-full justify-center'].join(' ')}
+            className={[BUTTON, 'w-full justify-center'].join(' ')}
             onClick={onOpenGroup}
           >
             打开所在组

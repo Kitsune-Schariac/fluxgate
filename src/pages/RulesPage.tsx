@@ -39,13 +39,7 @@ import {
   targetLabel,
   type RulePrefill,
 } from '../lib/routing';
-import {
-  BUTTON,
-  CONTROL,
-  ICON_BUTTON_TALL,
-  INPUT,
-  PRIMARY_BUTTON_TALL,
-} from '../lib/styles';
+import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import { QuickRuleDialog } from './rules/QuickRuleDialog';
 import { RuleDialog } from './rules/RuleDialog';
 
@@ -442,7 +436,7 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
                           <button
                             type="button"
                             aria-label={`编辑${label}`}
-                            className={ICON_BUTTON_TALL}
+                            className={ICON_BUTTON}
                             onClick={() => {
                               setDialog({ kind: 'rule', rule });
                             }}
@@ -452,7 +446,7 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
                           <button
                             type="button"
                             aria-label={`删除${label}`}
-                            className={ICON_BUTTON_TALL}
+                            className={ICON_BUTTON}
                             onClick={() => {
                               remove(rule, index);
                             }}
@@ -699,7 +693,7 @@ function QuickAdd({
             <option value="reject">拒绝</option>
           </optgroup>
         </select>
-        <button type="submit" className={PRIMARY_BUTTON_TALL} disabled={busy}>
+        <button type="submit" className={PRIMARY_BUTTON} disabled={busy}>
           <Plus aria-hidden size={15} />
           添加
         </button>

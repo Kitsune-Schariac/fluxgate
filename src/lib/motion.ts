@@ -1,4 +1,4 @@
-// 桌面端过渡动画的公共部分。只动 transform 和 opacity，全部可以半路打断
+// 过渡动画的公共部分。只动 transform 和 opacity，全部可以半路打断
 
 export const EASE = 'cubic-bezier(.32,.72,0,1)';
 

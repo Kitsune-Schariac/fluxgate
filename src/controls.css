@@ -1,0 +1,487 @@
+/* 桌面和手机共用的控件。尺寸差别只来自 index.css 里的 --hit、--seg-h、--sw-*，这里不分平台。
+   放进 components 层：页面里的 Tailwind 工具类能直接覆盖这里的默认值 */
+@layer components {
+  /* 卡片和弹层是白底，里面的按钮、输入框、标签换成灰底；放在灰底上的反过来用白底加细边 */
+  .card,
+  .pop,
+  .dialog {
+    --btn: var(--surface-2);
+    --btn-hover: var(--groove);
+    --btn-edge: none;
+    --slot: var(--surface-2);
+  }
+  .card {
+    min-width: 0;
+    padding: 16px;
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  .btn {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 16px;
+    border-radius: 16px;
+    background: var(--btn, var(--surface));
+    box-shadow: var(--btn-edge, inset 0 0 0 1px var(--line));
+    white-space: nowrap;
+    transition: background-color 0.15s;
+    /* 手机上把点击区补到 44px，画出来还是 32px */
+    &::before {
+      content: '';
+      position: absolute;
+      inset: calc((32px - var(--hit)) / 2) 0;
+    }
+    &:hover:enabled {
+      background: var(--btn-hover, var(--hover));
+    }
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+  }
+  .btn-main {
+    background: var(--accent);
+    box-shadow: none;
+    color: var(--accent-fg);
+    &:hover:enabled {
+      background: color-mix(in srgb, var(--accent) 88%, black);
+    }
+  }
+  .btn-quiet {
+    background: none;
+    box-shadow: none;
+    color: var(--fg-muted);
+    &:hover:enabled {
+      background: color-mix(in srgb, var(--fg) 6%, transparent);
+      color: var(--fg);
+    }
+  }
+  .btn-danger,
+  .btn-danger:hover:enabled {
+    color: var(--danger);
+  }
+  .icon-btn {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: var(--hit);
+    height: var(--hit);
+    border-radius: 8px;
+    color: var(--fg-muted);
+    &:hover:enabled {
+      background: color-mix(in srgb, var(--fg) 6%, transparent);
+      color: var(--fg);
+    }
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.4;
+    }
+  }
+
+  .input {
+    min-width: 0;
+    height: var(--hit);
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    user-select: text;
+    &::placeholder {
+      color: var(--fg-muted);
+      opacity: 1;
+    }
+    &:hover:enabled {
+      border-color: var(--line-strong);
+    }
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+  }
+  select.input {
+    padding-right: 8px;
+    & option {
+      background: var(--surface);
+      color: var(--fg);
+    }
+  }
+  textarea.input {
+    display: block;
+    width: 100%;
+    height: auto;
+    padding: 8px 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 20px;
+    resize: vertical;
+  }
+  .find {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    & svg {
+      position: absolute;
+      left: 12px;
+      top: 0;
+      height: 100%;
+      color: var(--fg-muted);
+      pointer-events: none;
+    }
+    & .input {
+      width: 100%;
+      padding-left: 36px;
+      border-radius: calc(var(--hit) / 2);
+    }
+  }
+
+  /* 开关：圆钮带一圈色环，占满轨道高度 */
+  .switch {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: var(--hit);
+    border-radius: 8px;
+    white-space: nowrap;
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+  }
+  .sw {
+    display: block;
+    flex: none;
+    width: calc(var(--sw-h) * 1.8);
+    height: var(--sw-h);
+    border-radius: calc(var(--sw-h) / 2);
+    background: var(--off);
+    transition: background-color 0.25s;
+    & i {
+      display: block;
+      width: var(--sw-h);
+      height: var(--sw-h);
+      border: var(--sw-ring) solid var(--off-ring);
+      border-radius: 50%;
+      background: var(--surface);
+      transition:
+        transform 0.28s var(--ease),
+        border-color 0.25s;
+    }
+  }
+  [aria-checked='true'] > .sw {
+    background: var(--accent-track);
+    & i {
+      border-color: var(--accent-line);
+      transform: translateX(80%);
+    }
+  }
+
+  /* 分段单选：灰槽、浮起的滑块（components/Flip.tsx 负责滑过去） */
+  .seg {
+    isolation: isolate;
+    display: flex;
+    flex: none;
+    padding: 2px;
+    border-radius: calc(var(--seg-h) / 2 + 2px);
+    background: var(--groove);
+    & button {
+      position: relative;
+      isolation: isolate;
+      display: flex;
+      flex: 1 0 auto;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-width: 56px;
+      height: var(--seg-h);
+      padding: 0 12px;
+      border-radius: calc(var(--seg-h) / 2);
+      color: var(--fg-muted);
+      white-space: nowrap;
+      transition: color 0.2s;
+    }
+    /* 槽有 2px 内边距，点击区把它算进来 */
+    & button::before {
+      content: '';
+      position: absolute;
+      inset: calc((var(--seg-h) - var(--hit)) / 2) 0;
+    }
+    & button:hover:enabled {
+      color: var(--fg);
+    }
+    & button:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+    /* 选中项垫在最底下：滑块经过时不盖住别的字 */
+    & button:is([aria-checked='true'], [aria-selected='true']) {
+      z-index: -1;
+      color: var(--accent-text);
+    }
+    & .thumb {
+      border-radius: calc(var(--seg-h) / 2);
+      background: var(--groove-thumb);
+      box-shadow: var(--thumb-shadow);
+    }
+  }
+  /* 手机工具栏里选项多，收窄两侧 */
+  .seg-compact button {
+    min-width: 44px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  /* 选中块：跟着选中项滑动 */
+  .thumb {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: 8px;
+    background: var(--accent-soft);
+  }
+
+  .tag {
+    display: inline-block;
+    flex: none;
+    padding: 0 8px;
+    border-radius: 4px;
+    background: var(--slot, var(--groove));
+    color: var(--fg-muted);
+    font-size: 12px;
+    line-height: 20px;
+    white-space: nowrap;
+  }
+  .tag-main {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .tag-ok {
+    background: var(--ok-soft);
+    color: var(--ok);
+  }
+  .tag-warn {
+    background: var(--warn-soft);
+    color: var(--warn);
+  }
+  .tag-bad {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  /* 地区代码块 */
+  .region {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 20px;
+    border-radius: 4px;
+    background: var(--r-other-soft);
+    color: var(--r-other);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 16px;
+  }
+  .region-lg {
+    height: 28px;
+  }
+  [data-hue='JP'] {
+    background: var(--r-jp-soft);
+    color: var(--r-jp);
+  }
+  [data-hue='HK'] {
+    background: var(--r-hk-soft);
+    color: var(--r-hk);
+  }
+  [data-hue='SG'] {
+    background: var(--r-sg-soft);
+    color: var(--r-sg);
+  }
+  [data-hue='TW'] {
+    background: var(--r-tw-soft);
+    color: var(--r-tw);
+  }
+  [data-hue='US'] {
+    background: var(--r-us-soft);
+    color: var(--r-us);
+  }
+
+  .meter {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--off);
+    overflow: hidden;
+    & i {
+      display: block;
+      height: 100%;
+      border-radius: 2px;
+      background: var(--accent-line);
+    }
+    & i.hot {
+      background: var(--warn);
+    }
+  }
+
+  /* 节点卡片 */
+  .node {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    height: 56px;
+    padding: 0 12px;
+    border-radius: 8px;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line);
+    text-align: left;
+    transition: box-shadow 0.15s;
+    /* 选中框要滑过别的卡片，当前这张抬到上层 */
+    &:is([aria-checked='true'], .node-current) {
+      z-index: 1;
+    }
+    &:is([aria-checked='true'], .node-current) .node-name {
+      color: var(--accent-text);
+    }
+  }
+  button.node:hover:enabled {
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+  button.node:disabled {
+    cursor: default;
+  }
+  .node-name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: color 0.2s;
+  }
+  .node-ms {
+    align-self: flex-start;
+    margin-top: 8px;
+    font-size: 12px;
+  }
+  .node-pick {
+    position: absolute;
+    inset: 0;
+    border: 2px solid var(--accent-line);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent-line) 7%, transparent);
+    pointer-events: none;
+  }
+
+  /* 强调色色块：画 24px，选中时外面一圈 */
+  .swatch {
+    display: grid;
+    place-items: center;
+    width: var(--hit);
+    height: var(--hit);
+    border-radius: 8px;
+    &::before {
+      content: '';
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+    &[aria-checked='true']::before {
+      box-shadow:
+        0 0 0 2px var(--surface),
+        0 0 0 4px var(--accent-line);
+    }
+  }
+
+  /* 筛选胶囊 */
+  .chip {
+    position: relative;
+    flex: none;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 14px;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line);
+    font-size: 12px;
+    white-space: nowrap;
+    transition:
+      background-color 0.2s,
+      color 0.2s;
+    &::before {
+      content: '';
+      position: absolute;
+      inset: calc((28px - var(--hit)) / 2) 0;
+    }
+    &:hover {
+      box-shadow: inset 0 0 0 1px var(--line-strong);
+    }
+    &[aria-pressed='true'] {
+      background: var(--accent);
+      box-shadow: none;
+      color: var(--accent-fg);
+    }
+  }
+
+  /* 正在用网的程序 */
+  .app-row {
+    display: grid;
+    grid-template-columns: 20px minmax(88px, 1.2fr) minmax(64px, 1.1fr) minmax(0, 2fr) 80px;
+    align-items: center;
+    column-gap: 12px;
+    height: 42px;
+    border-top: 1px solid var(--rule);
+  }
+  .app-mark {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    font-size: 12px;
+    line-height: 20px;
+  }
+
+  /* 速率曲线：每秒左移一格；断开时落平成一条灰线 */
+  .rates {
+    position: relative;
+    overflow: hidden;
+  }
+  .rates-wave {
+    position: absolute;
+    inset: 0;
+    transform-origin: 0 100%;
+    transition:
+      transform 0.6s var(--ease),
+      opacity 0.3s;
+  }
+  .rates-flat {
+    position: absolute;
+    inset: auto 0 0;
+    height: 2px;
+    background: var(--idle);
+    opacity: 0;
+    transition: opacity 0.3s;
+  }
+  .rates-off {
+    & .rates-wave {
+      opacity: 0;
+      transform: scaleY(0);
+    }
+    & .rates-flat {
+      opacity: 1;
+    }
+  }
+}
+
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--accent-line);
+    outline-offset: 2px;
+  }
+}

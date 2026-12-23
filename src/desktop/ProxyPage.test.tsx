@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -546,7 +546,7 @@ describe('ProxyPage', () => {
       const radios = within(choices).getAllByRole('radio');
       expect(radios).toHaveLength(4);
       // 按延迟排：节点从低到高，组和内置出站排在前面（它们不多，混在一起找不到）
-      await user.click(screen.getByRole('radio', { name: '按延迟' }));
+      await user.selectOptions(screen.getByRole('combobox', { name: '排序' }), '按延迟');
       const names = within(choices)
         .getAllByRole('radio')
         .map((r) => r.textContent);
@@ -557,6 +557,30 @@ describe('ProxyPage', () => {
 
       await user.type(screen.getByRole('searchbox', { name: '搜索节点' }), '日本');
       expect(within(choices).getAllByRole('radio')).toHaveLength(1);
+    });
+
+    it('filters by region and keeps the order still after picking a node', async () => {
+      const user = userEvent.setup();
+      render(<Harness />);
+
+      const choices = await screen.findByRole('radiogroup', { name: '节点选择 的成员' });
+      const order = () => within(choices).getAllByRole('radio').map((r) => r.textContent);
+      // 正在用的东京排在更快的新加坡前面
+      const before = order();
+      expect(before.findIndex((n) => n.includes('日本 东京 01'))).toBeLessThan(
+        before.findIndex((n) => n.includes('新加坡 01')),
+      );
+      vi.mocked(getGroupSelections).mockResolvedValue({ 节点选择: '新加坡 01', 落地: '日本 东京 01' });
+      await user.click(within(choices).getByRole('radio', { name: /新加坡 01/ }));
+      await waitFor(() => {
+        expect(within(choices).getByRole('radio', { name: /新加坡 01/ }).getAttribute('aria-checked')).toBe('true');
+      });
+      expect(order()).toEqual(before);
+
+      await user.click(screen.getByRole('button', { name: '新加坡 1' }));
+      expect(within(choices).getAllByRole('radio')).toHaveLength(1);
+      await user.click(screen.getByRole('button', { name: '全部 4' }));
+      expect(within(choices).getAllByRole('radio')).toHaveLength(4);
     });
 
     it('tests the visible nodes of a group', async () => {

@@ -1,94 +1,6 @@
-/* 桌面端的样式。手机外壳不用这里的任何类，令牌也只挂在 data-shell='desktop' 下（main.tsx 首帧前写好）。
-   中性色只负责铺底；有色的地方含义固定，沿用国内路牌：绿 = 走代理，蓝 = 直连，红 = 拒绝。
-   用户选的强调色只管开关、选中项、进度条，不碰路网的绿和蓝，否则选蓝色时会和直连混在一起 */
-:root[data-shell='desktop'] {
-  --canvas: #e7ebe9;
-  --sidebar: #e7ebe9;
-  --surface: #ffffff;
-  --surface-2: #f0f3f1;
-  --line: #e1e6e3;
-  --line-strong: #b8c1bc;
-  --off: #78837d;
-  --fg: #111614;
-  --fg-muted: #535e58;
-  --route: #006b47;
-  --route-ink: #00633f;
-  --route-soft: #dceee5;
-  --road: #5ba285;
-  --direct: #1b59a5;
-  --direct-ink: #174f93;
-  --direct-soft: #e0eaf6;
-  --ok: #00633f;
-  --warn: #944700;
-  --danger: #b8141f;
-  --danger-soft: #fae6e6;
-  --on: #ffffff;
-  --seg-thumb: #ffffff;
-  --scrim: rgb(8 12 10 / 0.28);
-  --edge: 0 0 0 1px rgb(17 30 24 / 0.05), 0 1px 2px rgb(17 30 24 / 0.05);
-  --float: 0 0 0 1px rgb(17 30 24 / 0.08), 0 4px 8px rgb(17 30 24 / 0.06), 0 20px 48px rgb(17 30 24 / 0.2);
-
-  /* 圆角三档：卡片、控件、标签。Tailwind 的 rounded-* 也落到同一套上 */
-  --rc: 16px;
-  --rb: 8px;
-  --rt: 4px;
-  --radius-md: var(--rt);
-  --radius-lg: var(--rb);
-  --radius-xl: var(--rb);
-  --radius-2xl: var(--rc);
-  --ease: cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-:root[data-shell='desktop'][data-theme='dark'] {
-  --canvas: #0a0d0c;
-  --sidebar: #0a0d0c;
-  --surface: #151a18;
-  --surface-2: #1f2623;
-  --line: #28302c;
-  --line-strong: #4b5550;
-  --off: #6b756f;
-  --fg: #e8edea;
-  --fg-muted: #9ba7a1;
-  --route: #0a7d55;
-  --route-ink: #58cb99;
-  --route-soft: #143428;
-  --road: #37775f;
-  --direct: #2e6bba;
-  --direct-ink: #8fbcf5;
-  --direct-soft: #17273d;
-  --ok: #58cb99;
-  --warn: #eba35a;
-  --danger: #ff7b78;
-  --danger-soft: #3a1c1d;
-  --seg-thumb: #39433e;
-  --scrim: rgb(0 0 0 / 0.5);
-  --edge: 0 0 0 1px rgb(255 255 255 / 0.045), inset 0 1px 0 rgb(255 255 255 / 0.03);
-  --float: 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 56px rgb(0 0 0 / 0.7);
-}
-
-/* 平滑圆角：同样大小看着更利落。不支持的内核退回普通圆角，尺寸不变 */
-@supports (corner-shape: squircle) {
-  :root[data-shell='desktop'] {
-    --rc: 20px;
-    --rb: 12px;
-    --rt: 6px;
-  }
-  [data-shell='desktop'] :is(*, ::before, ::after) {
-    corner-shape: squircle;
-  }
-  [data-shell='desktop'] :is(.sw, .sw i, .dot, .meter, .meter i, .dist i, .car, .origin, .rounded-full) {
-    corner-shape: round;
-  }
-}
-
+/* 桌面端的布局。颜色在 index.css，控件在 controls.css，这里只排位置。手机外壳不用这里的任何类 */
 [data-shell='desktop'] body {
-  /* Bahnschrift 是 Windows 自带的 DIN 1451 路牌字体；它没有中文字形，中文落到思源黑体 / 雅黑 */
-  font-family:
-    Bahnschrift, 'Noto Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
-  line-height: 20px;
-  font-variant-numeric: tabular-nums;
   overflow: hidden;
-  user-select: none;
 }
 
 [data-shell='desktop'] ::-webkit-scrollbar {
@@ -97,14 +9,17 @@
 }
 [data-shell='desktop'] ::-webkit-scrollbar-thumb {
   border-radius: 4px;
-  background: var(--line-strong);
+  background: var(--idle);
 }
 [data-shell='desktop'] ::-webkit-scrollbar-thumb:hover {
-  background: var(--off);
+  background: var(--off-ring);
 }
-[data-shell='desktop'] :focus-visible {
-  outline: 2px solid var(--accent-text);
-  outline-offset: 2px;
+/* 卡片里的滚动条细一点，避开圆角 */
+[data-shell='desktop'] .group-list::-webkit-scrollbar {
+  width: 4px;
+}
+[data-shell='desktop'] .group-list::-webkit-scrollbar-track {
+  margin-block: 12px;
 }
 
 @keyframes page-in {
@@ -112,15 +27,10 @@
     opacity: 0;
   }
 }
-@keyframes lane-drive {
-  to {
-    transform: translateX(16px);
-  }
-}
 @keyframes locate {
   0%,
   60% {
-    box-shadow: 0 0 0 2px var(--accent-text);
+    box-shadow: 0 0 0 2px var(--accent-line);
   }
 }
 
@@ -129,22 +39,27 @@
   /* ==== 外壳 ==== */
   .shell {
     display: grid;
-    grid-template: 56px minmax(0, 1fr) / 168px minmax(0, 1fr);
+    grid-template: 64px minmax(0, 1fr) / 168px minmax(0, 1fr);
     height: 100%;
+  }
+  .brand,
+  .side-nav {
+    border-right: 1px solid var(--line);
+    background: var(--surface);
   }
   .brand {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 0 20px;
-    font-size: 16px;
-    font-weight: 600;
+    font-weight: 700;
   }
   .side-nav {
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     min-height: 0;
-    padding: 4px 12px 12px;
+    padding: 0 8px 12px;
     overflow-y: auto;
   }
   .nav-item {
@@ -155,34 +70,24 @@
     align-items: center;
     gap: 12px;
     width: 100%;
-    height: 32px;
-    padding: 0 8px;
-    border-radius: var(--rb);
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 8px;
     color: var(--fg-muted);
     text-align: left;
-    &:hover {
-      color: var(--fg);
+    transition: background-color 0.15s;
+    &:hover:not([aria-current]) {
+      background: var(--hover);
     }
+    /* 选中项垫在最底下：选中块滑过时不盖住别的字 */
     &[aria-current] {
-      color: var(--fg);
-      font-weight: 600;
-    }
-    &[aria-current] svg {
+      z-index: -1;
       color: var(--accent-text);
     }
   }
   .nav-gap {
     flex: none;
     height: 12px;
-  }
-  /* 选中块：跟着选中项滑动（desktop/Flip.tsx） */
-  .thumb {
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    border-radius: var(--rb);
-    background: var(--surface);
-    box-shadow: var(--edge);
   }
   .dot {
     display: block;
@@ -193,202 +98,19 @@
     background: currentColor;
   }
 
-  /* 顶部总线：流量先过哪些开关、按什么方式分流、最后从哪个出口出去 */
+  /* 顶栏：怎么分流、从哪出去、谁来接管 */
   .bus {
     display: flex;
     align-items: center;
+    gap: 16px;
     min-width: 0;
-    padding-right: 12px;
+    padding: 0 16px;
   }
-  .toggle {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 8px;
-    height: 32px;
-    padding: 0 8px;
-    border-radius: var(--rb);
-    white-space: nowrap;
-    &:hover:enabled {
-      background: color-mix(in srgb, var(--fg) 6%, transparent);
-    }
-    &:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-  }
-  .sw {
-    position: relative;
-    display: block;
-    flex: none;
-    width: 32px;
-    height: 18px;
-    border-radius: 9px;
-    background: var(--off);
-    transition: background-color 0.2s;
-    & i {
-      position: absolute;
-      left: 2px;
-      top: 2px;
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
-      background: #fff;
-      box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
-      transition: transform 0.22s var(--ease);
-    }
-  }
-  [aria-checked='true'] > .sw {
-    background: var(--accent);
-    & i {
-      transform: translateX(14px);
-    }
-  }
-  .lane {
-    position: relative;
-    flex: 0 20 40px;
-    min-width: 12px;
-    height: 2px;
-    margin: 0 8px;
-    overflow: hidden;
-    &::before {
-      content: '';
-      position: absolute;
-      inset: 0 -16px;
-      background: repeating-linear-gradient(90deg, var(--off) 0 8px, transparent 8px 16px);
-    }
-  }
-  .lane-long {
-    flex: 1 1 40px;
-    mask-image: linear-gradient(90deg, #000 20%, transparent);
-  }
-  .bus-live .lane::before {
-    animation: lane-drive 1s linear infinite;
-  }
-  .seg {
-    display: flex;
-    flex: none;
-    padding: 2px;
-    border-radius: var(--rb);
-    background: color-mix(in srgb, var(--fg) 8%, transparent);
-    & button {
-      position: relative;
-      isolation: isolate;
-      height: 28px;
-      padding: 0 12px;
-      border-radius: calc(var(--rb) - 2px);
-      color: var(--fg-muted);
-      white-space: nowrap;
-    }
-    & button:hover:enabled {
-      color: var(--fg);
-    }
-    & button:disabled {
-      cursor: not-allowed;
-      opacity: 0.55;
-    }
-    & button:is([aria-checked='true'], [aria-selected='true']) {
-      color: var(--fg);
-      font-weight: 600;
-    }
-    & .thumb {
-      border-radius: calc(var(--rb) - 2px);
-      background: var(--seg-thumb);
-      box-shadow:
-        0 0 0 1px rgb(0 0 0 / 0.04),
-        0 1px 2px rgb(0 0 0 / 0.12);
-    }
-  }
-  .kbar {
-    display: flex;
-    flex: 0 1 232px;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    height: 32px;
-    padding: 0 8px 0 12px;
-    border-radius: var(--rb);
-    background: var(--surface);
-    box-shadow: var(--edge);
-    color: var(--fg-muted);
-    text-align: left;
-    &:hover {
-      color: var(--fg);
-    }
-  }
-  .key {
-    padding: 1px 6px;
-    border-radius: var(--rt);
-    background: var(--surface-2);
-    color: var(--fg-muted);
-    font: inherit;
-    font-size: 12px;
-    line-height: 16px;
-    white-space: nowrap;
-  }
-
-  /* ==== 路牌：实色底 + 内描边，圆角同心。实色大块只留给它和脚下的路 ==== */
-  .sign {
-    --c: var(--route);
-    position: relative;
-    isolation: isolate;
-    color: var(--on);
-    & button:focus-visible {
-      outline-color: var(--on);
-    }
-  }
-  .sign-direct {
-    --c: var(--direct);
-  }
-  .sign-plate {
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    border-radius: var(--rb);
-    background: var(--c);
-    transform-origin: 0 0;
-    &::after {
-      content: '';
-      position: absolute;
-      inset: 3px;
-      border: 1px solid color-mix(in srgb, var(--on) 70%, transparent);
-      border-radius: calc(var(--rb) - 3px);
-    }
-  }
-  .bus-sign {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+  .bus-exit {
     min-width: 0;
     max-width: 264px;
-    height: 40px;
-    padding: 0 16px 0 12px;
-    font-weight: 600;
-    text-align: left;
-  }
-  button.bus-sign:hover .sign-plate {
-    filter: brightness(1.1);
-  }
-  .region {
-    display: inline-grid;
-    flex: none;
-    place-items: center;
-    min-width: 28px;
-    height: 18px;
-    padding: 0 4px;
-    border-radius: var(--rt);
-    box-shadow: inset 0 0 0 1px var(--line-strong);
-    color: var(--fg-muted);
-    font-size: 12px;
-    font-stretch: 85%;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    line-height: 16px;
-  }
-  .sign .region {
-    background: var(--on);
-    box-shadow: none;
-    color: var(--c);
+    padding: 0 12px 0 8px;
+    flex-shrink: 1;
   }
 
   /* ==== 通用件 ==== */
@@ -399,30 +121,18 @@
     gap: 12px;
     min-width: 0;
     min-height: 0;
-    padding: 0 12px 12px 0;
+    padding: 0 16px 16px;
     & > * {
       animation: page-in 0.2s ease-out;
     }
   }
-  .card {
-    --btn: var(--surface-2);
-    --btn-hover: var(--line);
-    --btn-edge: none;
-    --field: var(--surface-2);
-    --field-edge: none;
-    min-width: 0;
-    padding: 16px 20px;
-    border-radius: var(--rc);
-    background: var(--surface);
-    box-shadow: var(--edge);
-  }
-  /* 滚动条占进右侧 12px 留白，卡片右边始终对齐；内容一直滚到窗口底边 */
+  /* 滚动条占进右侧 16px 留白，卡片右边始终对齐；内容一直滚到窗口底边 */
   .page-scroll {
     position: relative;
     flex: 1;
     min-height: 0;
-    margin: -4px -12px -12px -4px;
-    padding: 4px 4px 12px;
+    margin: -4px -16px -16px -4px;
+    padding: 4px 8px 16px 4px;
     overflow-y: auto;
     scrollbar-gutter: stable;
   }
@@ -441,175 +151,38 @@
     align-items: center;
     gap: 8px;
     min-height: 32px;
-    padding-left: 4px;
   }
   .title {
-    font-size: 20px;
-    font-weight: 600;
-    line-height: 28px;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 24px;
   }
-  .btn {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    height: 32px;
-    padding: 0 12px;
-    border-radius: var(--rb);
-    background: var(--btn, var(--surface));
-    box-shadow: var(--btn-edge, var(--edge));
-    white-space: nowrap;
-    &:hover:enabled {
-      background: var(--btn-hover, var(--surface-2));
-    }
-    &:disabled {
-      cursor: not-allowed;
-      opacity: 0.5;
-    }
-  }
-  .btn-main {
-    background: var(--fg);
-    box-shadow: none;
-    color: var(--surface);
-    font-weight: 600;
-    &:hover:enabled {
-      background: color-mix(in srgb, var(--fg) 82%, var(--surface));
-    }
-  }
-  .btn-quiet {
-    background: none;
-    box-shadow: none;
-    color: var(--fg-muted);
-    &:hover:enabled {
-      background: color-mix(in srgb, var(--fg) 6%, transparent);
-      color: var(--fg);
-    }
-  }
-  .btn-danger,
-  .btn-danger:hover:enabled {
-    color: var(--danger);
-  }
-  .icon-btn {
-    display: inline-grid;
-    flex: none;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    border-radius: var(--rb);
-    color: var(--fg-muted);
-    &:hover:enabled {
-      background: color-mix(in srgb, var(--fg) 8%, transparent);
-      color: var(--fg);
-    }
-    &:disabled {
-      cursor: not-allowed;
-      opacity: 0.4;
-    }
-  }
-  .input {
-    min-width: 0;
-    height: 32px;
-    padding: 0 12px;
-    border: 1px solid transparent;
-    border-radius: var(--rb);
-    background: var(--field, var(--surface));
-    box-shadow: var(--field-edge, var(--edge));
-    user-select: text;
-    &::placeholder {
-      color: var(--fg-muted);
-      opacity: 1;
-    }
-    &:hover:enabled {
-      border-color: var(--line-strong);
-    }
-    &:disabled {
-      cursor: not-allowed;
-      opacity: 0.6;
-    }
-  }
-  select.input {
-    padding-right: 8px;
-  }
-  select.input option {
-    background: var(--surface);
-    color: var(--fg);
-  }
-  textarea.input {
-    display: block;
-    width: 100%;
-    height: auto;
-    padding: 8px 12px;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 20px;
-    resize: vertical;
-  }
-  .find {
-    position: relative;
-    display: flex;
-    min-width: 0;
-    & svg {
-      position: absolute;
-      left: 10px;
-      top: 0;
-      height: 100%;
-      color: var(--fg-muted);
-      pointer-events: none;
-    }
-    & .input {
-      width: 100%;
-      padding-left: 34px;
-    }
-  }
-  .tag {
-    flex: none;
-    padding: 1px 6px;
-    border-radius: var(--rt);
-    background: color-mix(in srgb, var(--fg) 8%, transparent);
-    color: var(--fg-muted);
-    font-size: 12px;
-    line-height: 16px;
-    white-space: nowrap;
-  }
-  /* 去向标：和首页的路同色同义 */
+  /* 去向：走代理是默认情况，不上色；直连灰，拒绝红 */
   .mark {
     display: inline-flex;
     align-items: center;
+    min-width: 0;
     max-width: 100%;
     height: 24px;
-    padding: 0 8px;
-    border-radius: var(--rt);
-    background: var(--route-soft);
-    color: var(--route-ink);
-    font-weight: 600;
     white-space: nowrap;
   }
+  .mark-direct,
+  .mark-deny {
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
   .mark-direct {
-    background: var(--direct-soft);
-    color: var(--direct-ink);
+    background: var(--slot, var(--groove));
+    color: var(--fg-muted);
   }
   .mark-deny {
     background: var(--danger-soft);
     color: var(--danger);
   }
   button.mark:hover {
-    box-shadow: inset 0 0 0 1px currentColor;
-  }
-  .meter {
-    height: 8px;
-    border-radius: 4px;
-    background: var(--surface-2);
-    overflow: hidden;
-    & i {
-      display: block;
-      height: 100%;
-      border-radius: 4px;
-      background: var(--accent);
-    }
-    & i.hot {
-      background: var(--warn);
-    }
+    color: var(--accent-text);
   }
   /* 行内次要操作：悬停或键盘聚焦时出现；触屏没有悬停，一直显示 */
   .reveal {
@@ -627,260 +200,69 @@
   .row-btn {
     display: flex;
     align-items: center;
-    gap: 8px;
-    width: calc(100% + 16px);
+    gap: 12px;
+    width: 100%;
     min-width: 0;
-    height: 32px;
-    margin: 0 -8px;
-    padding: 0 8px;
-    border-radius: var(--rb);
+    height: 42px;
+    border-top: 1px solid var(--rule);
     text-align: left;
-  }
-  button.row-btn:hover {
-    background: var(--surface-2);
   }
 
   /* ==== 首页 ==== */
   .home {
     display: grid;
-    grid-template-rows: minmax(464px, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) 268px;
     gap: 12px;
-    min-height: 100%;
-  }
-  .home-map {
-    display: flex;
-    flex-direction: column;
-    padding: 16px 20px 20px;
-  }
-  .big {
-    font-size: 40px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    line-height: 44px;
-    white-space: nowrap;
-    & small {
-      margin-left: 6px;
-      color: var(--fg-muted);
-      font-size: 16px;
-      font-weight: 400;
-      letter-spacing: 0;
+    & > .card {
+      padding: 0 16px 4px;
     }
-  }
-  .spark {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-    height: 60px;
-    mask-image: linear-gradient(90deg, transparent, #000 30%);
-    & svg {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      overflow: visible;
+    & > .home-exit {
+      display: flex;
+      grid-column: 1 / -1;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 220px;
+      padding: 16px 20px;
+      overflow: hidden;
     }
-  }
-  .net {
-    position: relative;
-    flex: 1;
-    min-height: 0;
-    margin-top: 16px;
-    & > svg {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      overflow: visible;
-    }
-  }
-  .road {
-    transition: opacity 0.15s;
-    & path {
-      fill: none;
-      stroke: var(--road);
-      stroke-linecap: round;
-    }
-    & .halo {
-      stroke: var(--surface);
-      stroke-linecap: butt;
-    }
-  }
-  .road-main path:not(.halo) {
-    stroke: var(--route);
-  }
-  .road-direct path:not(.halo) {
-    stroke: var(--direct);
-  }
-  .cars {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    & > div {
-      transition: opacity 0.15s;
-    }
-  }
-  .net-dim {
-    opacity: 0.12;
-  }
-  .car {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 12px;
-    height: 2px;
-    margin: -1px 0 0 -6px;
-    border-radius: 1px;
-    background: #fff;
-    will-change: transform;
-  }
-  .car-small {
-    width: 8px;
-    height: 4px;
-    margin: -2px 0 0 -4px;
-    border-radius: 2px;
-    background: color-mix(in srgb, var(--road) 55%, var(--fg));
-  }
-  .road-main .car-small {
-    background: var(--route);
-  }
-  .road-direct .car-small {
-    background: var(--direct);
-  }
-  .net-head {
-    position: absolute;
-    top: 0;
-    color: var(--fg-muted);
-    font-size: 12px;
-    line-height: 16px;
-  }
-  .net-app {
-    position: absolute;
-    left: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .net-group {
-    position: absolute;
-    display: flex;
-    align-items: center;
-    padding: 0 12px;
-    border-radius: var(--rb);
-    background: var(--surface);
-    box-shadow: inset 0 0 0 1.5px var(--road);
-    font-weight: 600;
-    text-align: left;
-  }
-  .net-group-main {
-    box-shadow: inset 0 0 0 1.5px var(--route);
-  }
-  .net-group-direct {
-    box-shadow: inset 0 0 0 1.5px var(--direct);
-  }
-  button.net-group:hover {
-    background: var(--surface-2);
-  }
-  .net-exit {
-    position: absolute;
-    right: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 12px;
-    border-radius: var(--rb);
-    background: var(--route-soft);
-    & .region {
-      background: var(--surface);
-      box-shadow: none;
-      color: var(--route-ink);
-    }
-    &.sign {
-      padding: 0 16px;
-      background: none;
-      font-weight: 600;
-    }
-  }
-  /* 当前出口：高速路牌，右上角那块小牌是真路牌上的出口编号牌 */
-  .hero {
-    position: absolute;
-    right: 0;
-    padding-top: 20px;
-    & > .sign-plate {
-      inset: 20px 0 0;
-      border-radius: var(--rc);
-      &::after {
-        inset: 4px;
-        border-width: 1.5px;
-        border-radius: calc(var(--rc) - 4px);
+    & > .home-side {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+      & > .card:last-child {
+        flex: 1;
+        padding: 0 16px 4px;
       }
     }
-    & .region {
-      height: 20px;
+    & > .home-events {
+      grid-column: 1 / -1;
     }
   }
-  .hero-tab {
-    position: absolute;
-    right: 20px;
-    top: 0;
-    height: 21px;
-    padding: 3px 12px 0;
-    border-radius: var(--rb) var(--rb) 0 0;
-    background: var(--c);
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 16px;
-    white-space: nowrap;
-  }
-  .hero-body {
+  .card-head {
     display: flex;
-    flex-direction: column;
+    align-items: center;
     justify-content: space-between;
-    height: 100%;
-    padding: 16px 16px 14px;
+    gap: 12px;
+    height: 48px;
+    & h2 {
+      min-width: 0;
+      overflow: hidden;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   }
-  .hero-ms {
-    font-size: 40px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    line-height: 40px;
+  .big {
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 28px;
     white-space: nowrap;
     & small {
       margin-left: 4px;
-      font-size: 14px;
+      color: var(--fg-muted);
+      font-size: 12px;
       font-weight: 400;
-      letter-spacing: 0;
-    }
-  }
-  .hero-go {
-    height: 32px;
-    padding: 0 12px;
-    border-radius: var(--rb);
-    background: var(--on);
-    color: var(--c);
-    font-weight: 600;
-    white-space: nowrap;
-    &:hover {
-      background: #e3f1ea;
-    }
-  }
-  .sign .icon-btn,
-  .sign .icon-btn:hover:enabled {
-    background: color-mix(in srgb, var(--on) 16%, transparent);
-    color: var(--on);
-  }
-  .sign .icon-btn:hover:enabled {
-    background: color-mix(in srgb, var(--on) 28%, transparent);
-  }
-  .home-foot {
-    display: grid;
-    grid-template-columns: 5fr 3.4fr 4.4fr;
-    gap: 12px;
-    & .card {
-      padding: 12px 16px;
-    }
-    /* 没有订阅时只剩一张 */
-    & .card:only-child {
-      grid-column: 1 / -1;
     }
   }
 
@@ -888,7 +270,7 @@
   .split {
     display: grid;
     flex: 1;
-    grid-template-columns: 224px minmax(0, 1fr);
+    grid-template-columns: 208px minmax(0, 1fr);
     gap: 16px;
     min-height: 0;
   }
@@ -900,9 +282,10 @@
     min-height: 0;
   }
   .group-list {
+    isolation: isolate;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
     padding: 8px;
     overflow-y: auto;
   }
@@ -911,78 +294,30 @@
     isolation: isolate;
     display: grid;
     flex: none;
-    grid-template-columns: 28px minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-content: center;
     align-items: center;
-    column-gap: 12px;
+    column-gap: 8px;
     width: 100%;
-    padding: 6px 10px;
-    border-radius: var(--rb);
+    height: 52px;
+    padding: 0 12px;
+    border-radius: 8px;
     text-align: left;
-    &:hover {
-      background: var(--surface-2);
+    transition: background-color 0.15s;
+    &:hover:not([aria-current]) {
+      background: var(--hover);
     }
-    & .region {
-      grid-row: 1 / 3;
+    &[aria-current] {
+      z-index: -1;
     }
-    & .thumb {
-      background: var(--accent-soft);
-      box-shadow: none;
-    }
-    &[aria-current] .region {
-      background: var(--accent);
-      box-shadow: none;
-      color: var(--accent-fg);
+    &[aria-current] .group-name {
+      color: var(--accent-text);
     }
   }
   .node-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
     gap: 8px;
-  }
-  /* 节点：名字下面那条线就是距离，越短越近，扫一眼就能比 */
-  .node {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    column-gap: 8px;
-    width: 100%;
-    min-width: 0;
-    height: 56px;
-    padding: 8px 12px;
-    border-radius: var(--rb);
-    background: var(--surface);
-    box-shadow: var(--edge);
-    text-align: left;
-    &:is([aria-checked='true'], .node-current) {
-      background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface);
-      box-shadow: 0 0 0 1.5px var(--accent);
-      & .node-name {
-        font-weight: 600;
-      }
-      & .dist i {
-        background: var(--accent);
-      }
-    }
-  }
-  button.node:hover:enabled:not([aria-checked='true']) {
-    box-shadow: 0 0 0 1.5px var(--line-strong);
-  }
-  button.node:disabled {
-    cursor: default;
-  }
-  .dist {
-    position: relative;
-    height: 4px;
-    & i {
-      position: absolute;
-      inset: 0 auto 0 0;
-      min-width: 4px;
-      border-radius: 2px;
-      background: var(--line-strong);
-    }
-    & i.far {
-      background: var(--warn);
-    }
   }
   .located {
     animation: locate 1.2s;
@@ -1005,7 +340,7 @@
       padding-right: 0;
     }
     & td {
-      border-top: 1px solid var(--line);
+      border-top: 1px solid var(--rule);
     }
     & .num {
       text-align: right;
@@ -1035,7 +370,7 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     padding: 20px;
-    --wire: var(--route);
+    --wire: var(--accent-line);
   }
   .chain-bad {
     --wire: var(--danger);
@@ -1062,7 +397,7 @@
       stroke-width: 8;
     }
     & path + path {
-      stroke: #fff;
+      stroke: var(--surface);
       stroke-dasharray: 6 6;
       stroke-width: 1.5;
     }
@@ -1084,7 +419,7 @@
     max-width: 220px;
     height: 48px;
     padding: 0 12px;
-    border-radius: var(--rb);
+    border-radius: 8px;
     box-shadow: inset 0 0 0 1.5px var(--wire);
   }
   .landing {
@@ -1096,12 +431,11 @@
     min-width: 0;
     height: 48px;
     padding: 0 12px;
-    border-radius: var(--rb);
-    background: var(--route-soft);
+    border-radius: 8px;
+    background: var(--accent-soft);
     & .region {
       background: var(--surface);
-      box-shadow: none;
-      color: var(--route-ink);
+      color: var(--accent-text);
     }
     & .reveal {
       position: absolute;
@@ -1166,10 +500,10 @@
     gap: 8px;
     height: 44px;
     padding: 0 12px 0 4px;
-    border-radius: var(--rb);
+    border-radius: 8px;
     background: var(--surface);
     &:is(:hover, :focus-within) {
-      background: var(--surface-2);
+      background: var(--hover);
     }
     &:hover .grip {
       color: var(--fg-muted);
@@ -1227,16 +561,16 @@
       border: 0;
     }
     & tbody tr:is(:hover, :focus-within) td {
-      background: var(--surface-2);
+      background: var(--hover);
     }
     & :is(td, th):first-child {
       padding-left: 12px;
     }
     & td:first-child {
-      border-radius: var(--rb) 0 0 var(--rb);
+      border-radius: 8px 0 0 8px;
     }
     & td:last-child {
-      border-radius: 0 var(--rb) var(--rb) 0;
+      border-radius: 0 8px 8px 0;
     }
     & :is(td, th):last-child {
       padding-right: 12px;
@@ -1269,24 +603,24 @@
       min-width: 4px;
       height: 4px;
       border-radius: 2px;
-      background: var(--road);
+      background: var(--chart-down);
     }
   }
   .rate-bar-direct i {
-    background: var(--direct);
+    background: var(--off-ring);
   }
   .log-line {
     display: grid;
     grid-template-columns: 96px 48px minmax(0, 1fr);
     gap: 8px;
     padding: 2px 12px;
-    border-radius: var(--rt);
+    border-radius: 4px;
     font-family: var(--font-mono);
     font-size: 12px;
     line-height: 20px;
     user-select: text;
     &:hover {
-      background: var(--surface-2);
+      background: var(--hover);
     }
   }
   .log-warning {
@@ -1308,7 +642,7 @@
     }
     & dd {
       font-size: 20px;
-      font-weight: 600;
+      font-weight: 700;
       line-height: 28px;
       white-space: nowrap;
     }
@@ -1341,7 +675,7 @@
     min-height: 60px;
     padding: 8px 0;
     & + & {
-      border-top: 1px solid var(--line);
+      border-top: 1px solid var(--rule);
     }
   }
   .chart {
@@ -1374,18 +708,18 @@
     justify-content: flex-end;
     gap: 2px;
     height: 100%;
-    border-radius: var(--rt);
+    border-radius: 4px;
     &:is(:hover, :focus-visible) {
       background: color-mix(in srgb, var(--fg) 5%, transparent);
     }
     & i {
       flex: none;
       width: min(24px, 64%);
-      background: var(--route);
+      background: var(--chart-down);
     }
     & i:first-child {
       border-radius: 4px 4px 0 0;
-      background: var(--off);
+      background: var(--chart-up);
     }
   }
   .legend {
@@ -1404,7 +738,7 @@
     display: block;
     height: 8px;
     border-radius: 0 4px 4px 0;
-    background: var(--route);
+    background: var(--chart-down);
   }
   .setting {
     display: flex;
@@ -1413,27 +747,12 @@
     min-height: 56px;
     padding: 10px 0;
     & + & {
-      border-top: 1px solid var(--line);
-    }
-  }
-  .swatch {
-    width: 24px;
-    height: 24px;
-    border-radius: var(--rt);
-    background: var(--k);
-    &:is([aria-checked='true'], [data-checked='true']) {
-      outline: 2px solid var(--fg);
-      outline-offset: 2px;
+      border-top: 1px solid var(--rule);
     }
   }
 
   /* ==== 弹层 ==== */
   .pop {
-    --btn: var(--surface-2);
-    --btn-hover: var(--line);
-    --btn-edge: none;
-    --field: var(--surface-2);
-    --field-edge: none;
     position: fixed;
     z-index: 40;
     isolation: isolate;
@@ -1446,7 +765,7 @@
     position: absolute;
     inset: 0;
     z-index: -1;
-    border-radius: var(--rc);
+    border-radius: 12px;
     background: var(--surface);
     box-shadow: var(--float);
     transform-origin: 0 0;
@@ -1459,30 +778,20 @@
     width: 100%;
     height: 36px;
     padding: 0 12px;
-    border-radius: var(--rb);
+    border-radius: 8px;
     text-align: left;
     &:is(:hover:enabled, :focus-visible, [data-active='true']) {
-      background: var(--surface-2);
+      background: var(--hover);
     }
     &[aria-checked='true'] {
       background: var(--accent-soft);
-      font-weight: 600;
-      & .region {
-        background: var(--accent);
-        box-shadow: none;
-        color: var(--accent-fg);
-      }
+      color: var(--accent-text);
     }
   }
   .dialog {
-    --btn: var(--surface-2);
-    --btn-hover: var(--line);
-    --btn-edge: none;
-    --field: var(--surface-2);
-    --field-edge: none;
     padding: 0;
     border: 0;
-    border-radius: var(--rc);
+    border-radius: 12px;
     background: var(--surface);
     box-shadow: var(--float);
     color: var(--fg);
@@ -1496,7 +805,7 @@
     position: fixed;
     z-index: 50;
     padding: 4px 8px;
-    border-radius: var(--rt);
+    border-radius: 4px;
     background: var(--fg);
     color: var(--surface);
     font-size: 12px;
@@ -1513,36 +822,22 @@
     .brand {
       padding: 0 16px;
     }
-    .side-nav {
-      padding: 4px 8px 12px;
-    }
     .nav-item {
       gap: 8px;
+      padding: 0 8px;
     }
-    .bus-sign {
-      max-width: 216px;
-      padding: 0 12px 0 10px;
-    }
-    .lane {
-      flex-basis: 12px;
-      margin: 0 4px;
-    }
-    .split {
-      grid-template-columns: 188px minmax(0, 1fr);
+    .bus {
       gap: 12px;
     }
-    .group-item {
-      column-gap: 8px;
-      padding: 6px 8px;
+    .bus-exit {
+      max-width: 200px;
     }
-    .home-foot {
-      grid-template-columns: 1fr 1fr;
-      & .card:last-child:nth-child(3) {
-        grid-column: 1 / -1;
-      }
+    .home {
+      grid-template-columns: minmax(0, 1fr) 224px;
     }
-    .hero-body {
-      padding-inline: 12px;
+    .split {
+      grid-template-columns: 184px minmax(0, 1fr);
+      gap: 12px;
     }
     .hop {
       max-width: 148px;
@@ -1556,7 +851,7 @@
   }
   @media (max-width: 1000px) or (max-height: 640px) {
     .nav-item {
-      height: 28px;
+      height: 32px;
     }
     .nav-gap {
       height: 8px;
@@ -1568,8 +863,5 @@
 @media (prefers-reduced-motion: reduce) {
   [data-shell='desktop'] :is(.stage > *, .dialog, .dialog::backdrop) {
     animation-duration: 0.15s !important;
-  }
-  [data-shell='desktop'] .bus-live .lane::before {
-    animation: none;
   }
 }

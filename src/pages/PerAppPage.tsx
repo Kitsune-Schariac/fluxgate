@@ -33,11 +33,7 @@ import {
   togglePackage,
   visibleRange,
 } from '../lib/perApp';
-import {
-  BUTTON_TALL,
-  INPUT,
-  PRIMARY_BUTTON_TALL,
-} from '../lib/styles';
+import { BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 
 interface PerAppPageProps {
   /**
@@ -364,7 +360,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
           </p>
           <button
             type="button"
-            className={[BUTTON_TALL, 'mt-3'].join(' ')}
+            className={[BUTTON, 'mt-3'].join(' ')}
             onClick={() => {
               void allowAppList();
             }}
@@ -466,7 +462,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
           type="button"
           disabled={draft === null || !canSave(draft) || saving}
           onClick={save}
-          className={[PRIMARY_BUTTON_TALL, 'w-full justify-center'].join(' ')}
+          className={[PRIMARY_BUTTON, 'w-full justify-center'].join(' ')}
         >
           {saving ? '正在保存…' : '保存'}
         </button>
@@ -521,7 +517,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                className={BUTTON_TALL}
+                className={BUTTON}
                 onClick={() => {
                   setConfirmLeave(false);
                   leaveProceed.current = null;
@@ -529,7 +525,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
               >
                 继续编辑
               </button>
-              <button type="button" className={PRIMARY_BUTTON_TALL} onClick={discard}>
+              <button type="button" className={PRIMARY_BUTTON} onClick={discard}>
                 放弃修改
               </button>
             </div>

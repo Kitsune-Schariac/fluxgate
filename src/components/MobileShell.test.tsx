@@ -17,7 +17,7 @@ const theme: ThemeController = {
   preference: 'light',
   resolved: 'light',
   setPreference: vi.fn(),
-  accent: { kind: 'preset', id: 'blue' },
+  accent: 'blue',
   setAccent: vi.fn(),
 };
 

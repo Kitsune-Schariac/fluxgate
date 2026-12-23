@@ -22,7 +22,7 @@ import {
   type ReactNode,
 } from 'react';
 
-import { Flip } from '../desktop/Flip';
+import { Flip } from './Flip';
 import { useBackStack } from '../hooks/useBackStack';
 import { useImeBottom } from '../hooks/useImeBottom';
 import { useLeaveGuard, type LeaveGuard } from '../hooks/useLeaveGuard';
@@ -31,7 +31,7 @@ import type { ThemeController } from '../hooks/useTheme';
 import type { CompileStatus, Issue } from '../lib/ipc';
 import type { PaneDirection } from '../lib/paneTransition';
 import { pageOfIssue, type RulePrefill } from '../lib/routing';
-import { ICON_BUTTON_TALL } from '../lib/styles';
+import { ICON_BUTTON } from '../lib/styles';
 import { NAV_ITEMS_ANDROID, type NavItem, type PageId } from '../navigation';
 import { MobileNavContext, type MobileNav } from './MobileNav';
 import { Modal } from './Modal';
@@ -300,7 +300,7 @@ export function MobileShell({
               <button
                 type="button"
                 aria-label="返回"
-                className={[ICON_BUTTON_TALL, 'fade-in'].join(' ')}
+                className={[ICON_BUTTON, 'fade-in'].join(' ')}
                 onClick={() => {
                   back();
                 }}
@@ -319,7 +319,7 @@ export function MobileShell({
             </h1>
             <button
               type="button"
-              className={ICON_BUTTON_TALL}
+              className={ICON_BUTTON}
               aria-label={dark ? '切换到浅色' : '切换到深色'}
               onClick={() => {
                 theme.setPreference(dark ? 'light' : 'dark');
@@ -358,7 +358,7 @@ export function MobileShell({
 
         {/* 键盘弹出时收起标签栏：adjustResize 下 WebView 不缩，标签栏会刚好压在键盘上 */}
         {ime === 0 && (
-          <nav aria-label="主导航" className="shrink-0 border-t border-line bg-sidebar pb-safe">
+          <nav aria-label="主导航" className="shrink-0 border-t border-line bg-surface pb-safe">
             <div className="flex">
               {TABS.map(({ id, label, icon: Icon }) => {
                 const active = route.tab === id;

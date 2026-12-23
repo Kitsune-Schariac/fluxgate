@@ -33,8 +33,8 @@ import { indexAtCenters, reorderTo } from '../lib/reorder';
 import { inputOf, parseBaseRule, ruleTypeInfo, targetKey, targetLabel, type RulePrefill } from '../lib/routing';
 import { QuickRuleDialog } from '../pages/rules/QuickRuleDialog';
 import { RuleDialog } from '../pages/rules/RuleDialog';
-import { EASE, reducedMotion } from './motion';
-import { SearchField, TargetMark } from './ui';
+import { EASE, reducedMotion } from '../lib/motion';
+import { SearchField, TargetMark } from '../components/ui';
 
 type Tab = 'mine' | 'base' | 'set';
 type DialogState = { kind: 'service' } | { kind: 'rule'; rule: OverrideRule | null } | null;

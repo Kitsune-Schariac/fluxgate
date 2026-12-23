@@ -6,8 +6,7 @@ import { formatAxisTime, formatPointTime } from '../lib/stats';
 
 export interface ChartLine {
   label: string;
-  /** accent：强调色（下行）；muted：次要文字色（上行）。只用颜色令牌，两种主题都成立 */
-  tone: 'accent' | 'muted';
+  tone: 'down' | 'up';
 }
 
 interface TimeSeriesChartProps {
@@ -40,16 +39,16 @@ export function TimeSeriesChart({
   const plotRef = useRef<uPlot | null>(null);
   // 重建时要拿到当前数据，而重建不该因为数据变化而发生（实时曲线每秒都在变）
   const dataRef = useRef<uPlot.AlignedData>([[]]);
-  const [theme, setTheme] = useState(paletteKey);
+  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme);
 
-  // 颜色来自 CSS 变量，canvas 不会跟着变，所以主题或强调色切换时要重建
+  // 颜色来自 CSS 变量，canvas 不会跟着变，所以主题切换时要重建
   useEffect(() => {
     const observer = new MutationObserver(() => {
-      setTheme(paletteKey());
+      setTheme(document.documentElement.dataset.theme);
     });
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme', 'data-accent'],
+      attributeFilter: ['data-theme'],
     });
     return () => {
       observer.disconnect();
@@ -82,7 +81,7 @@ export function TimeSeriesChart({
           },
           ...lines.map((l) => ({
             label: l.label,
-            stroke: color(l.tone === 'accent' ? '--accent-text' : '--fg-muted'),
+            stroke: color(`--chart-${l.tone}`),
             width: 1.5,
             points: { show: false },
             value: (_u: uPlot, v: number | null) => (v === null ? '—' : formatValue(v)),
@@ -128,9 +127,4 @@ export function TimeSeriesChart({
   }, [xs, data]);
 
   return <div ref={ref} role="img" aria-label={label} className="w-full text-xs text-fg-muted" />;
-}
-
-function paletteKey(): string {
-  const { theme = '', accent = '' } = document.documentElement.dataset;
-  return `${theme}|${accent}`;
 }

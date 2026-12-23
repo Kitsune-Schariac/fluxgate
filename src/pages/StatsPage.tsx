@@ -43,8 +43,8 @@ const TOP_LIMIT = 20;
 
 // 模块级常量：图表按它们重建，不能每次渲染新建
 const TREND_LINES: readonly ChartLine[] = [
-  { label: '下载', tone: 'accent' },
-  { label: '上传', tone: 'muted' },
+  { label: '下载', tone: 'down' },
+  { label: '上传', tone: 'up' },
 ];
 
 type Loadable<T> =

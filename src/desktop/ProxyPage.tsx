@@ -1,7 +1,9 @@
-import { CircleAlert, Layers, Pencil, Pin, PinOff, Plus, RotateCw, Trash2, Zap } from 'lucide-react';
+import { CircleAlert, Layers, Pencil, Pin, PinOff, Plus, RotateCw, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
+import { Flip } from '../components/Flip';
+import { NodeCard } from '../components/NodeCard';
+import { Delay, SearchField } from '../components/ui';
 import type { DelaysController } from '../hooks/useDelays';
 import type { MainExitController } from '../hooks/useMainExit';
 import type { RoutingController } from '../hooks/useRouting';
@@ -19,13 +21,11 @@ import {
 } from '../lib/ipc';
 import { compareByLatency } from '../lib/latency';
 import { followSelection } from '../lib/mainExit';
-import { matchNode } from '../lib/nodes';
+import { matchNode, protocolName } from '../lib/nodes';
 import { regionName } from '../lib/subscription';
 import { DeleteSmartGroup } from '../pages/proxy/DeleteSmartGroup';
 import { SmartGroupDialog } from '../pages/proxy/SmartGroupDialog';
-import { Flip } from './Flip';
 import { SmartRuntime } from './SmartRuntime';
-import { Delay, Region, SearchField } from './ui';
 
 type DialogState =
   | { kind: 'edit'; group: SmartGroupView | null }
@@ -34,13 +34,13 @@ type DialogState =
 
 type SortBy = 'region' | 'latency' | 'name';
 
-const SORT_OPTIONS: readonly SegmentOption<SortBy>[] = [
-  { value: 'region', label: '按地区' },
-  { value: 'latency', label: '按延迟' },
-  { value: 'name', label: '按名称' },
-];
+/** 认不出地区的节点归在一起 */
+const NO_REGION = '--';
+/** 地区筛选最多几个胶囊，多出来的并进「其他」 */
+const MAX_REGIONS = 6;
+const OTHER_REGIONS = '*';
 
-const MEMBER_KIND_TEXT: Record<GroupMember['kind'], string> = { node: '节点', group: '组', builtin: '出站' };
+const MEMBER_KIND_TEXT: Record<GroupMember['kind'], string> = { node: '节点', group: '代理组', builtin: '内置出站' };
 
 // 列表里的选中项。底的组按名字、智能组按 id：撞名的智能组和底里那个组同名，只按名字分不开
 const ALL_KEY = 'all';
@@ -57,7 +57,7 @@ interface Row {
   final: string;
 }
 
-/** 代理：左边选组，右边挑节点。节点名下面那条线就是延迟，越短越近 */
+/** 代理：左边选组，右边挑节点。一个节点一张小卡片 */
 export function ProxyPage({
   focus,
   openGroup = null,
@@ -92,12 +92,19 @@ export function ProxyPage({
   const [actionError, setActionError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortBy>('region');
+  // 地区筛选，null 是全部
+  const [region, setRegion] = useState<string | null>(null);
+  // 打开组时当前节点所在的地区，排在最前。记下来不跟着点选变，免得点一下整页重排
+  const [lead, setLead] = useState<{ key: string; region: string } | null>(null);
   const listRef = useRef<HTMLElement>(null);
 
   // 已经在这一页时又从命令面板打开了别的组：页面不会重新挂载，要跟着换选中项
   if (focusKey !== seenFocus) {
     setSeenFocus(focusKey);
-    if (focusKey !== null) setSelectedKey(focusKey);
+    if (focusKey !== null) {
+      setSelectedKey(focusKey);
+      setRegion(null);
+    }
   }
 
   const nodesByName = useMemo(
@@ -123,9 +130,9 @@ export function ProxyPage({
           <h1 className="title">代理</h1>
         </div>
         {state.status === 'loading' ? (
-          <p className="px-1 text-fg-muted">正在读取…</p>
+          <p className="text-fg-muted">正在读取…</p>
         ) : (
-          <p role="alert" className="px-1 text-danger">
+          <p role="alert" className="text-danger">
             读取代理组失败：{state.message}
           </p>
         )}
@@ -178,8 +185,24 @@ export function ProxyPage({
           ),
         )
       : (selected?.members.map((m) => toRow(m.name, m.kind)) ?? []);
+  // 地区筛选的胶囊：节点多的地区排前面。数量按整个组算，不随搜索变
+  const regionCount = new Map<string, number>();
+  for (const r of rows) if (r.kind === 'node') regionCount.set(regionKey(r), (regionCount.get(regionKey(r)) ?? 0) + 1);
+  const ranked = [...regionCount].sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
+  // 机场常有一二十个地区，多数只有一两个节点：多的单列，剩下的并进「其他」，胶囊不占好几行
+  const shown = new Set(ranked.slice(0, ranked.length > MAX_REGIONS ? MAX_REGIONS - 1 : MAX_REGIONS).map(([key]) => key));
+  const chipOf = (r: Row) => (shown.has(regionKey(r)) ? regionKey(r) : OTHER_REGIONS);
+  const regions = ranked.filter(([key]) => shown.has(key));
+  const rest = ranked.reduce((sum, [key, count]) => (shown.has(key) ? sum : sum + count), 0);
+  if (rest > 0) regions.push([OTHER_REGIONS, rest]);
+  // 订阅更新后这个地区可能没了，退回全部
+  const activeRegion = regions.some(([key]) => key === region) ? region : null;
   const visible = rows
-    .filter((r) => matchNode(query, r.name, r.node?.region ?? null))
+    .filter(
+      (r) =>
+        matchNode(query, r.name, r.node?.region ?? null) &&
+        (activeRegion === null || (r.kind === 'node' && chipOf(r) === activeRegion)),
+    )
     .sort((a, b) =>
       sortBy === 'name'
         ? a.name.localeCompare(b.name, 'zh-CN')
@@ -192,6 +215,9 @@ export function ProxyPage({
     isGlobal ||
     (selected !== null && selected.type === 'select' && !selected.takenOver && selected.smartId === null);
   const current = isGlobal ? main.current : selected === null ? null : (selections[selected.name] ?? null);
+  if (current !== null && lead?.key !== activeKey) {
+    setLead({ key: activeKey, region: nodesByName.get(followSelection(selections, current))?.region ?? NO_REGION });
+  }
   const pinnable = selected !== null && selected.smartId === null && selected.type === 'select';
   const missing = !isAll && !isGlobal && selected === null && smart === null;
 
@@ -199,6 +225,7 @@ export function ProxyPage({
     setSelectedKey(key);
     setActionError(null);
     setQuery('');
+    setRegion(null);
   };
   const select = (member: string) => {
     const group = isGlobal ? 'GLOBAL' : (selected?.name ?? '');
@@ -238,13 +265,12 @@ export function ProxyPage({
           }}
         >
           {key === activeKey && <Flip id="group" className="thumb" />}
-          <Region code={final === null ? null : nodesByName.get(final)?.region} />
-          <span className="truncate font-semibold" title={name}>
+          <span className="group-name truncate" title={name}>
             {name}
           </span>
           <span className="text-right text-xs text-fg-muted">{badge}</span>
-          <span className="truncate text-xs text-fg-muted">{now ?? detail}</span>
-          <span className="text-right text-xs">
+          <span className="truncate text-xs leading-4 text-fg-muted">{now ?? detail}</span>
+          <span className="text-right text-xs leading-4">
             {final !== null && <Delay value={delays.delays[final]} testing={delays.testing.has(final)} />}
           </span>
         </button>
@@ -255,114 +281,81 @@ export function ProxyPage({
   const card = (row: Row) => {
     const isCurrent = row.name === current;
     const chain = chainsByName.get(row.name);
-    const delay = delays.delays[row.final];
-    const type = row.node?.type ?? MEMBER_KIND_TEXT[row.kind];
-    const facts = [
-      isCurrent && !manual ? '当前' : null,
-      type,
-      isAll ? (row.node?.subscriptionName ?? null) : null,
-      chainText(chain),
-    ].filter((x) => x !== null);
-    const body = (
-      <>
-        <span className="node-name truncate" title={row.name}>
-          {row.name}
-        </span>
-        <span className="text-right">
-          {row.kind === 'builtin' ? null : (
-            <Delay value={delay} testing={delays.testing.has(row.final)} />
-          )}
-        </span>
-        <span aria-hidden className="dist">
-          {typeof delay === 'number' && (
-            <i className={delay >= 250 ? 'far' : ''} style={{ width: `${Math.min(100, delay / 3)}%` }} />
-          )}
-        </span>
-        <span
-          className={[
-            'max-w-36 truncate text-right text-xs',
-            chain?.blocked ? 'text-danger' : 'text-fg-muted',
-          ].join(' ')}
-          title={chain?.blocked ?? facts.join(' · ')}
-        >
-          {facts.join(' · ')}
-        </span>
-      </>
-    );
-    return manual ? (
-      <button
+    return (
+      <NodeCard
         key={row.name}
-        type="button"
-        role="radio"
-        aria-checked={isCurrent}
+        name={row.name}
+        kind={row.kind}
+        region={row.node?.region}
+        facts={[
+          row.node === undefined ? MEMBER_KIND_TEXT[row.kind] : protocolName(row.node.type),
+          isCurrent && !manual ? '当前' : null,
+          // 组现在选的是谁
+          row.final !== row.name ? row.final : null,
+          isAll ? (row.node?.subscriptionName ?? null) : null,
+          chainText(chain),
+        ].filter((x) => x !== null)}
+        blocked={chain?.blocked}
+        delay={delays.delays[row.final]}
+        testing={delays.testing.has(row.final)}
+        current={isCurrent}
         disabled={busyMember !== null}
-        className="node"
-        onClick={() => {
-          if (!isCurrent) select(row.name);
-        }}
-      >
-        {body}
-      </button>
-    ) : (
-      <div
-        key={row.name}
-        role="listitem"
-        className={['node select-text', isCurrent ? 'node-current' : ''].join(' ')}
-      >
-        {body}
-      </div>
+        flipId={`node-${activeKey}`}
+        onSelect={
+          manual
+            ? () => {
+                select(row.name);
+              }
+            : undefined
+        }
+      />
     );
   };
 
-  // 「按地区」：组和内置出站在前，地区之间按各自最近的那个节点排
-  const sections: { key: string; region: string | null; rows: Row[] }[] = [];
+  // 「按地区」：组和内置出站在前，接着是打开时正在用的地区，其余按各自最近的那个节点排
+  const sections: { key: string; rows: Row[] }[] = [];
   if (sortBy === 'region') {
     for (const row of visible) {
-      const key = row.kind === 'node' ? (row.node?.region ?? '--') : '';
+      const key = row.kind === 'node' ? regionKey(row) : '';
       const section = sections.find((s) => s.key === key);
       if (section) section.rows.push(row);
-      else sections.push({ key, region: row.node?.region ?? null, rows: [row] });
+      else sections.push({ key, rows: [row] });
     }
-    sections.sort((a, b) => Number(b.key === '') - Number(a.key === ''));
+    const leading = lead?.key === activeKey ? lead.region : null;
+    const rank = (key: string) => (key === '' ? 0 : key === leading ? 1 : 2);
+    sections.sort((a, b) => rank(a.key) - rank(b.key));
   } else {
     // 内置出站没有延迟，自然落在最后
-    sections.push({ key: 'all', region: null, rows: visible });
+    sections.push({ key: '', rows: visible });
   }
 
   const members =
     rows.length === 0 ? (
-      <p className="px-1 text-fg-muted">
+      <p className="text-fg-muted">
         {selected?.dynamic ? '成员由内核展开，这里没有固定成员。' : '这个组没有成员。'}
       </p>
     ) : visible.length === 0 ? (
-      <p className="px-1 text-fg-muted">没有符合「{query.trim()}」的节点，换个名称或地区试试。</p>
+      <p className="text-fg-muted">{query.trim() === '' ? '这个地区没有节点。' : `没有符合「${query.trim()}」的节点，换个名称或地区试试。`}</p>
     ) : manual && !selectionsReady ? (
-      <p className="px-1 text-fg-muted">内核未运行，或配置还没有下发，暂时不能切换。</p>
+      <p className="text-fg-muted">内核未运行，或配置还没有下发，暂时不能切换。</p>
     ) : (
       <div
         role={manual ? 'radiogroup' : 'list'}
         aria-label={isAll ? '全部节点' : `${heading} 的成员`}
         className="stack"
       >
-        {sections.map((section) => {
-          const nearest = delays.delays[section.rows[0]?.final ?? ''];
-          return (
-            <div key={section.key} role="presentation">
-              {section.key !== 'all' && section.key !== '' && (
-                <div className="flex items-center gap-2 px-1 pt-1 pb-2">
-                  <Region code={section.region} />
-                  <h3 className="font-semibold">{regionName(section.region)}</h3>
-                  <span className="text-xs text-fg-muted">
-                    {section.rows.length} 个{typeof nearest === 'number' && `，最近 ${String(nearest)} ms`}
-                  </span>
-                </div>
-              )}
-              <div role="presentation" className="node-grid">
-                {section.rows.map(card)}
-              </div>
+        {sections.map((section) => (
+          <div key={section.key} role="presentation">
+            {section.key !== '' && (
+              <h3 className="h-7 text-xs text-fg-muted">
+                {regionName(section.key === NO_REGION ? null : section.key)}
+              </h3>
+            )}
+            <div role="presentation" className="node-grid">
+              {section.rows.map(card)}
             </div>
-          );
-        })}
+          </div>
+        ))}
       </div>
     );
 
@@ -371,10 +364,10 @@ export function ProxyPage({
       <h1 className="sr-only">代理</h1>
       <div className="split">
         <aside ref={listRef} aria-label="代理组" className="card group-list">
-          <p className="px-2.5 pt-1 pb-1 text-xs text-fg-muted" title={sourceDetail(routing.source)}>
+          <p className="shrink-0 truncate px-3 py-1 text-xs text-fg-muted" title={sourceDetail(routing.source)}>
             {sourceText(routing.source)}
           </p>
-          <ul aria-label="代理组列表" className="flex flex-col gap-0.5">
+          <ul aria-label="代理组列表" className="flex flex-col gap-1">
             {mode === 'global' &&
               groupItem(GLOBAL_KEY, 'GLOBAL', main.current, '全局模式的出口', '全局')}
             {routing.groups.map((g) =>
@@ -391,26 +384,26 @@ export function ProxyPage({
             )}
             {inactiveSmart.map((s) => groupItem(smartKey(s.id), s.name, null, '未生效', '自建'))}
             {routing.groups.length === 0 && inactiveSmart.length === 0 && mode !== 'global' && (
-              <li className="px-2.5 py-1 text-fg-muted">当前配置里没有代理组。</li>
+              <li className="px-3 py-1 text-fg-muted">当前配置里没有代理组。</li>
             )}
           </ul>
-          <div aria-hidden className="mx-2.5 my-1.5 border-t border-line" />
+          <div aria-hidden className="mx-3 my-1 shrink-0 border-t border-rule" />
           <button
             type="button"
             aria-current={isAll ? 'true' : undefined}
-            className="nav-item px-2.5"
+            className="nav-item"
             onClick={() => {
               pick(ALL_KEY);
             }}
           >
-            {isAll && <Flip id="group" className="thumb bg-accent-soft shadow-none" />}
+            {isAll && <Flip id="group" className="thumb" />}
             <Layers aria-hidden size={16} />
             全部节点
             <span className="ml-auto text-xs font-normal">{nodes.length}</span>
           </button>
           <button
             type="button"
-            className="nav-item px-2.5"
+            className="nav-item"
             onClick={() => {
               setDialog({ kind: 'edit', group: null });
             }}
@@ -421,73 +414,94 @@ export function ProxyPage({
         </aside>
 
         <section aria-label={heading} className="split-main">
-          <div className="bar">
+          <div className="flex h-8 flex-none items-center gap-2">
             <h2 className="title min-w-0 truncate" title={heading}>
               {heading}
             </h2>
-            {selected !== null && selected.name === exitName && <span className="tag">主出口</span>}
+            {selected !== null && selected.name === exitName && <span className="tag tag-main">主出口</span>}
             {selected?.takenOver && (
               <span className="tag">{selected.smartId === null ? '引擎接管' : '引擎选节点'}</span>
             )}
-            <span className="truncate text-xs text-fg-muted">{subtitle}</span>
-            <span className="flex-1" />
+            <span className="min-w-0 flex-1 truncate text-xs text-fg-muted" title={subtitle}>
+              {subtitle}
+            </span>
+            {!missing && (isAll || isGlobal || selected !== null) && (
+              <SearchField
+                label="搜索节点"
+                placeholder="名称或地区"
+                value={query}
+                onChange={setQuery}
+                className="min-w-32 flex-[0_1_192px]"
+              />
+            )}
             {pinnable && (
               <button
                 type="button"
-                className="btn btn-quiet"
+                className="icon-btn"
+                aria-label={main.pinned === selected.name ? '取消主出口' : '钉为主出口'}
+                title={
+                  main.pinned === selected.name ? '取消主出口' : '钉为主出口：首页的出口固定用这个组'
+                }
                 onClick={() => {
                   main.pin(main.pinned === selected.name ? null : selected.name);
                 }}
               >
-                {main.pinned === selected.name ? (
-                  <PinOff aria-hidden size={16} />
-                ) : (
-                  <Pin aria-hidden size={16} />
-                )}
-                {main.pinned === selected.name ? '取消主出口' : '钉为主出口'}
+                {main.pinned === selected.name ? <PinOff aria-hidden size={16} /> : <Pin aria-hidden size={16} />}
               </button>
             )}
             {!missing && (
               <button
                 type="button"
-                className="btn"
+                className="btn btn-main"
                 disabled={testable.length === 0 || testing > 0}
                 onClick={test}
               >
-                {testing > 0 ? (
-                  <RotateCw aria-hidden size={16} className="motion-safe:animate-spin" />
-                ) : (
-                  <Zap aria-hidden size={16} />
-                )}
+                {testing > 0 && <RotateCw aria-hidden size={16} className="motion-safe:animate-spin" />}
                 {testing > 0
                   ? `测速中 ${String(testable.length - testing)} / ${String(testable.length)}`
                   : '测速'}
               </button>
             )}
           </div>
-          {(isAll || isGlobal || selected !== null) && (
-            <div className="bar">
-              <SearchField
-                label="搜索节点"
-                placeholder="名称或地区"
-                value={query}
-                onChange={setQuery}
-                className="-ml-1 flex-[0_1_240px]"
-              />
-              <span className="flex-1" />
-              <span id="proxy-sort" className="sr-only">
-                排序
-              </span>
-              <SegmentedControl
-                labelledBy="proxy-sort"
-                options={SORT_OPTIONS}
+          {rows.length > 1 && (
+            <div className="flex flex-none items-start gap-2">
+              <div role="group" aria-label="按地区筛选" className="flex min-w-0 flex-1 flex-wrap gap-2">
+                {regions.length > 1 &&
+                  [[null, rows.length] as const, ...regions].map(([key, count]) => (
+                    <button
+                      key={key ?? ''}
+                      type="button"
+                      aria-pressed={key === activeRegion}
+                      className="chip"
+                      onClick={() => {
+                        setRegion(key);
+                      }}
+                    >
+                      {key === null
+                        ? '全部'
+                        : key === OTHER_REGIONS
+                          ? '其他'
+                          : regionName(key === NO_REGION ? null : key)}{' '}
+                      {count}
+                    </button>
+                  ))}
+              </div>
+              <select
+                aria-label="排序"
+                className="input h-7 shrink-0 text-xs"
                 value={sortBy}
-                onChange={setSortBy}
-              />
+                onChange={(e) => {
+                  setSortBy(e.target.value as SortBy);
+                }}
+              >
+                <option value="region">按地区</option>
+                <option value="latency">按延迟</option>
+                <option value="name">按名称</option>
+              </select>
             </div>
           )}
           {actionError !== null && (
-            <p role="alert" className="flex items-start gap-2 px-1 text-danger">
+            <p role="alert" className="flex items-start gap-2 text-danger">
               <CircleAlert aria-hidden size={16} className="mt-0.5 shrink-0" />
               <span className="min-w-0 break-words">切换失败：{actionError}</span>
             </p>
@@ -498,7 +512,7 @@ export function ProxyPage({
             </p>
           )}
           <div className="page-scroll stack">
-            {missing && <p className="px-1 text-fg-muted">这个组已经不在当前配置里。</p>}
+            {missing && <p className="text-fg-muted">这个组已经不在当前配置里。</p>}
             {smart !== null && query === '' && (
               <SmartDefinition
                 smart={smart}
@@ -511,7 +525,7 @@ export function ProxyPage({
               />
             )}
             {selected?.dynamic && (
-              <p className="px-1 text-xs text-fg-muted">
+              <p className="text-xs text-fg-muted">
                 成员由内核按 use / include-all* 动态展开，下面列出的可能不全。
               </p>
             )}
@@ -598,6 +612,8 @@ function SmartDefinition({
     </section>
   );
 }
+
+const regionKey = (row: Row) => row.node?.region ?? NO_REGION;
 
 function chainText(chain: ChainView | undefined): string | null {
   if (chain === undefined || chain.nodeMissing) return null;

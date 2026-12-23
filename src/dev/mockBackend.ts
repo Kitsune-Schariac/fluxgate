@@ -1,6 +1,6 @@
 // 开发用的假后端：在普通浏览器里打开 `pnpm dev` 就能看到全部页面，不用起 Tauri 和内核。
 // 只由 main.tsx 在开发模式、且不在 Tauri 里时动态加载，生产构建不会带上。
-// 用 URL 的 ?scene= 换场景：off（没接管流量）、empty（没有订阅）、fault（内核故障）、many（500 条连接）、noproc（没开识别进程）、
+// 用 URL 的 ?scene= 换场景：off（没接管流量）、empty（没有订阅）、fault（内核故障）、many（500 条连接）、nodes（200 多个节点）、noproc（没开识别进程）、
 // update（有新版本，能走完下载）、updatefail（检查和下载都失败）
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
@@ -34,7 +34,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const GB = 1024 ** 3;
 let vpnRunning = scene !== 'off';
 
-const NODE_ROWS: readonly [string, string, string, number | null, number][] = [
+const NODE_ROWS: [string, string | null, string, number | null, number][] = [
   ['香港 01 IEPL', 'HK', 'trojan', 38, 1],
   ['香港 02 IEPL', 'HK', 'trojan', 41, 1],
   ['香港 03', 'HK', 'ss', 67, 1],
@@ -63,6 +63,16 @@ const NODE_ROWS: readonly [string, string, string, number | null, number][] = [
   ['搬瓦工 LA 自建', 'US', 'vless', 144, 3],
   ['住宅 IP 洛杉矶', 'US', 'socks5', 192, 3],
 ];
+// 节点很多时看滚动和排版：含超时、没测过、认不出地区和特别长的名字
+if (scene === 'nodes') {
+  const cities: readonly [string, string | null][] = [['香港', 'HK'], ['日本 东京', 'JP'], ['新加坡', 'SG'], ['台湾 台北', 'TW'], ['美国 圣何塞', 'US'], ['韩国 首尔', 'KR'], ['Premium Relay', null]];
+  const types = ['trojan', 'vless', 'hysteria2', 'ss', 'vmess', 'tuic'];
+  for (let i = 0; i < 196; i++) {
+    const [city, region] = cities[i % cities.length] ?? ['香港', 'HK'];
+    const long = i % 23 === 5 ? ' 三网优化 BGP 流媒体解锁 高速专线' : '';
+    NODE_ROWS.push([`${city} ${String(20 + i)}${long}`, region, types[i % types.length] ?? 'ss', i % 13 === 9 ? null : 40 + ((i * 37) % 290), 1]);
+  }
+}
 const SUB_NAMES: Record<number, string> = { 1: '云桥', 2: '北极星', 3: '自建节点' };
 
 const nodes: Node[] = NODE_ROWS.map(([name, region, type, , sub], i) => ({

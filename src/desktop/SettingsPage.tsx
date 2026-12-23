@@ -1,14 +1,14 @@
-import { Download, Pipette, RotateCw, Upload } from 'lucide-react';
+import { Download, RotateCw, Upload } from 'lucide-react';
 import {
   useEffect,
   useId,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
   type SyntheticEvent,
 } from 'react';
 
+import { AccentPicker } from '../components/AccentPicker';
 import { ExportDialog, ImportConfirmDialog, ImportReportDialog } from '../components/ConfigTransfer';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
@@ -19,7 +19,6 @@ import type { RoutingController } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
 import { useToast } from '../hooks/useToast';
 import type { UpdateController } from '../hooks/useUpdate';
-import { ACCENT_PRESETS, readableOn } from '../lib/accent';
 import {
   configBackupDir,
   errorMessage,
@@ -42,8 +41,8 @@ import {
 import { SCORE_VARIABLES } from '../lib/routing';
 import type { ThemePreference } from '../lib/theme';
 import { BUSY_PHASES, pendingRelease, updateSummary } from '../lib/update';
-import { Flip } from './Flip';
-import { reducedMotion } from './motion';
+import { Flip } from '../components/Flip';
+import { reducedMotion } from '../lib/motion';
 
 const THEMES: readonly SegmentOption<ThemePreference>[] = [
   { value: 'system', label: '跟随系统' },
@@ -165,7 +164,9 @@ export function SettingsPage({
               onChange={theme.setPreference}
             />
           </div>
-          <Accent theme={theme} />
+          <Setting title="强调色" hint="按钮、开关、选中项和进度条用这个颜色">
+            <AccentPicker theme={theme} />
+          </Setting>
         </Section>
         <Section id="start">
           <Autostart />
@@ -323,52 +324,6 @@ function TextForm({
         }}
       />
     </form>
-  );
-}
-
-/** 强调色：六个预设加自定义 */
-function Accent({ theme }: { theme: ThemeController }) {
-  const { accent } = theme;
-  const custom = accent.kind === 'custom';
-  // 还没选过自定义色时，取色器从一个和预设都不同的橙红开始
-  const color = custom ? accent.color : '#e8590c';
-  return (
-    <Setting title="强调色" hint="用在开关、选中项和进度条，路网的绿和蓝不跟着变">
-      <div role="radiogroup" aria-label="强调色" className="flex items-center gap-3">
-        {ACCENT_PRESETS.map((preset) => (
-          <button
-            key={preset.id}
-            type="button"
-            role="radio"
-            aria-checked={accent.kind === 'preset' && accent.id === preset.id}
-            aria-label={preset.label}
-            title={preset.label}
-            className="swatch"
-            style={{ '--k': preset.color } as CSSProperties}
-            onClick={() => {
-              theme.setAccent({ kind: 'preset', id: preset.id });
-            }}
-          />
-        ))}
-        <label
-          title="自定义颜色"
-          data-checked={custom}
-          className="swatch relative grid cursor-pointer place-items-center has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent-text"
-          style={{ '--k': color, color: readableOn(color) } as CSSProperties}
-        >
-          <Pipette aria-hidden size={14} />
-          <input
-            type="color"
-            aria-label="自定义强调色"
-            value={color}
-            className="absolute inset-0 size-full cursor-pointer opacity-0"
-            onChange={(e) => {
-              theme.setAccent({ kind: 'custom', color: e.target.value.toLowerCase() });
-            }}
-          />
-        </label>
-      </div>
-    </Setting>
   );
 }
 

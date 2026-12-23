@@ -1,7 +1,7 @@
 import { ArrowLeftRight, Pin, Power, TriangleAlert, Zap } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { LatencyDot } from '../components/LatencyDot';
+import { Delay, Region } from '../components/ui';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { TimeSeriesChart, type ChartLine } from '../components/TimeSeriesChart';
 import type { CoreStatusController } from '../hooks/useCoreStatus';
@@ -24,7 +24,7 @@ import {
   type SwitchEvent,
 } from '../lib/ipc';
 import { formatSpeed, rangeOf } from '../lib/stats';
-import { BUTTON_TALL, CONTROL, PRIMARY_BUTTON_TALL } from '../lib/styles';
+import { BUTTON, CONTROL, PRIMARY_BUTTON } from '../lib/styles';
 import { expireText, formatBytes, usageOf } from '../lib/subscription';
 
 interface HomePageProps {
@@ -40,8 +40,8 @@ interface HomePageProps {
 
 // 模块级常量：图表按它重建，不能每次渲染新建
 const RATE_LINES: readonly ChartLine[] = [
-  { label: '下载', tone: 'accent' },
-  { label: '上传', tone: 'muted' },
+  { label: '下载', tone: 'down' },
+  { label: '上传', tone: 'up' },
 ];
 
 /** 常用组卡片最多几张：再多首页就成了第二个代理页 */
@@ -322,7 +322,7 @@ function ExitCard({
       ) : (
         <>
           <div className="flex min-w-0 items-center gap-3">
-            <RegionBadge region={node?.region ?? null} large />
+            <Region code={node?.region} large />
             <p className="min-w-0 truncate text-2xl font-semibold tracking-tight select-text">
               {finalNode ?? '—'}
             </p>
@@ -332,14 +332,14 @@ function ExitCard({
             {node !== undefined && <span className="font-mono text-xs">{node.type}</span>}
             {finalNode !== null && (
               <span className="text-fg">
-                <LatencyDot delay={delays.delays[finalNode]} testing={delays.testing.has(finalNode)} />
+                <Delay value={delays.delays[finalNode]} testing={delays.testing.has(finalNode)} />
               </span>
             )}
           </p>
           <div className="mt-auto flex flex-wrap gap-2">
             <button
               type="button"
-              className={BUTTON_TALL}
+              className={BUTTON}
               disabled={finalNode === null}
               onClick={test}
             >
@@ -349,7 +349,7 @@ function ExitCard({
             {groupName !== null && (
               <button
                 type="button"
-                className={PRIMARY_BUTTON_TALL}
+                className={PRIMARY_BUTTON}
                 onClick={() => {
                   onOpenGroup(groupName);
                 }}
@@ -509,7 +509,7 @@ function CommonGroups({
                   {final === null ? (
                     '内核未运行'
                   ) : (
-                    <LatencyDot delay={delays.delays[final]} testing={delays.testing.has(final)} />
+                    <Delay value={delays.delays[final]} testing={delays.testing.has(final)} />
                   )}
                   {groupKindText(g)}
                 </span>
@@ -635,19 +635,6 @@ function SwitchEvents({ routing }: { routing: Routing | null }) {
         </ul>
       )}
     </section>
-  );
-}
-
-function RegionBadge({ region, large = false }: { region: string | null; large?: boolean }) {
-  return (
-    <span
-      className={[
-        'inline-flex shrink-0 items-center justify-center rounded-md bg-surface-2 font-mono font-semibold text-fg-muted',
-        large ? 'h-7 min-w-10 px-1.5 text-sm' : 'h-5 min-w-8 px-1 text-xs',
-      ].join(' ')}
-    >
-      {region ?? '—'}
-    </span>
   );
 }
 

@@ -87,7 +87,7 @@ function delaysOf(): DelaysController {
 const matchExit: MainExit = { kind: 'group', name: '节点选择', pinned: false, pinBroken: false };
 
 function renderHome(main: MainExitController, status: CoreStatus = running) {
-  const props = { core: coreOf(status), delays: delaysOf(), main, onOpenGroup: vi.fn() };
+  const props = { core: coreOf(status), delays: delaysOf(), main, onOpenGroup: vi.fn(), onGo: vi.fn() };
   render(
     <HomePage
       {...props}
@@ -127,7 +127,7 @@ describe('HomePage', () => {
     const exit = screen.getByRole('region', { name: '当前出口' });
 
     expect(within(exit).getByText('东京 01')).toBeDefined();
-    expect(within(exit).getByText('62')).toBeDefined();
+    expect(within(exit).getByText('62 ms')).toBeDefined();
     expect(within(exit).getByText('JP')).toBeDefined();
 
     await user.click(within(exit).getByRole('button', { name: '测速' }));
@@ -154,13 +154,13 @@ describe('HomePage', () => {
     renderHome(mainOf(matchExit, '自动选择'));
     const exit = screen.getByRole('region', { name: '当前出口' });
     expect(within(exit).getByText('新加坡 02')).toBeDefined();
-    expect(within(exit).getByText('140')).toBeDefined();
+    expect(within(exit).getByText('140 ms')).toBeDefined();
   });
 
   it('says the core is not running and offers a restart', async () => {
     const user = userEvent.setup();
     const { core } = renderHome(mainOf(matchExit, null), { ...running, core: { state: 'stopped' } });
-    expect(screen.getByText('内核未运行', { selector: '.title' })).toBeDefined();
+    expect(within(screen.getByRole('region', { name: '当前出口' })).getByText('内核未运行')).toBeDefined();
     await user.click(screen.getByRole('button', { name: '重启内核' }));
     expect(core.restart).toHaveBeenCalled();
   });
@@ -186,17 +186,35 @@ describe('HomePage', () => {
     expect(onOpenGroup).toHaveBeenCalledWith('流媒体');
   });
 
-  it('draws where each app goes from the live connections', async () => {
-    renderHome(mainOf(matchExit, '东京 01'));
+  it('lists the apps using the network with their exit and links to all connections', async () => {
+    const user = userEvent.setup();
+    const { onOpenGroup, onGo } = renderHome(mainOf(matchExit, '东京 01'));
     await act(async () => {
       await Promise.resolve();
     });
     act(() => {
       push([conn({}), conn({ id: 'c2', process: 'steam.exe', chains: ['DIRECT'] })]);
     });
-    const map = screen.getByRole('group', { name: '此刻的流向' });
-    expect(within(map).getByText('chrome')).toBeDefined();
-    expect(within(map).getByText('steam')).toBeDefined();
-    expect(within(map).getAllByText('直连').length).toBeGreaterThan(0);
+    const list = screen.getByRole('list', { name: '正在用网的程序' });
+    expect(within(list).getByText('chrome')).toBeDefined();
+    expect(within(list).getByText('东京 01')).toBeDefined();
+    expect(within(list).getByText('steam')).toBeDefined();
+    expect(within(list).getByText('直连')).toBeDefined();
+
+    await user.click(within(list).getByRole('button', { name: '节点选择' }));
+    expect(onOpenGroup).toHaveBeenCalledWith('节点选择');
+    await user.click(screen.getByRole('button', { name: '全部 2 条连接' }));
+    expect(onGo).toHaveBeenCalledWith('conn');
+  });
+
+  it('offers to turn on the system proxy when nothing is taken over', async () => {
+    const user = userEvent.setup();
+    const { core } = renderHome(mainOf(matchExit, '东京 01'), {
+      ...running,
+      settings: { ...running.settings, systemProxy: false },
+    });
+    expect(screen.getByText(/^打开后走这个出口/)).toBeDefined();
+    await user.click(screen.getByRole('button', { name: '打开系统代理' }));
+    expect(core.update).toHaveBeenCalledWith({ systemProxy: true });
   });
 });

@@ -10,9 +10,9 @@ import { matchNode } from '../lib/nodes';
 import { followSelection } from '../lib/mainExit';
 import type { ExitView } from './exit';
 import { Popover } from './Popover';
-import { Delay, Region, SearchField } from './ui';
+import { Delay, Region, SearchField } from '../components/ui';
 
-/** 点路牌弹出来的出口快切：选节点就地切换，底下能改主出口用哪个组 */
+/** 「换出口」弹出来的出口快切：选节点就地切换，底下能改主出口用哪个组 */
 export function ExitPicker({
   anchor,
   view,

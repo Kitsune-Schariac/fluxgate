@@ -1,6 +1,6 @@
 // 手机端切页过渡。旧页面照常卸载（连接页的实时订阅要跟着停），
 // 换页前先把它的画面克隆一份留在原地，新旧两层一起推。只动 transform 和 opacity。
-import { EASE, reducedMotion } from '../desktop/motion';
+import { EASE, reducedMotion } from './motion';
 
 /** push / pop：进出下一级；left / right：换到左边 / 右边的标签 */
 export type PaneDirection = 'push' | 'pop' | 'left' | 'right';

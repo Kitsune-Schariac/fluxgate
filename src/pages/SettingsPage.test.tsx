@@ -30,7 +30,7 @@ const theme: ThemeController = {
   preference: 'system',
   resolved: 'light',
   setPreference: vi.fn(),
-  accent: { kind: 'preset', id: 'blue' },
+  accent: 'blue',
   setAccent: vi.fn(),
 };
 
@@ -318,12 +318,10 @@ describe('SettingsPage accent color', () => {
     const user = userEvent.setup();
     render(<Harness />);
 
-    const group = screen.getByRole('group', { name: '强调色' });
-    expect(within(group).getByRole('button', { name: '蓝色' }).getAttribute('aria-pressed')).toBe(
-      'true',
-    );
-    await user.click(within(group).getByRole('button', { name: '粉色' }));
+    const group = screen.getByRole('radiogroup', { name: '强调色' });
+    expect(within(group).getByRole('radio', { name: '蓝' }).getAttribute('aria-checked')).toBe('true');
+    await user.click(within(group).getByRole('radio', { name: '靛紫' }));
 
-    expect(theme.setAccent).toHaveBeenCalledWith({ kind: 'preset', id: 'pink' });
+    expect(theme.setAccent).toHaveBeenCalledWith('violet');
   });
 });

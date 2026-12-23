@@ -1,28 +1,43 @@
-// 桌面端各页共用的小件。样式在 desktop.css
-import { Search } from 'lucide-react';
+// 两端共用的小件。样式在 controls.css
+import { Globe, Search } from 'lucide-react';
 import type { Ref } from 'react';
 
-import { latencyText } from '../lib/latency';
+import { latencyText, latencyTier } from '../lib/latency';
 import { regionName } from '../lib/subscription';
 
-/** 地区小牌：和路牌上的国道编号牌一个样子 */
-export function Region({ code }: { code: string | null | undefined }) {
+/** 地区代码块。常见的几个地区各有底色，其余用灰底；认不出地区的显示地球 */
+export function Region({ code, large = false }: { code: string | null | undefined; large?: boolean }) {
   return (
-    <span className="region" title={code ? regionName(code) : undefined}>
-      {code ?? '--'}
+    <span
+      className={large ? 'region region-lg' : 'region'}
+      data-hue={code ?? undefined}
+      title={code ? regionName(code) : undefined}
+    >
+      {code ?? <Globe aria-hidden size={16} />}
     </span>
   );
 }
 
-/** 延迟数字。250 ms 起用警示色，超时用危险色；颜色只是辅助，文字本身说得清 */
+const TIER_CLASS = { ok: 'text-ok', warn: 'text-warn', bad: 'text-danger', unknown: 'text-fg-muted' } as const;
+
+/** 延迟数字。颜色只是辅助，文字本身说得清 */
 export function Delay({ value, testing = false }: { value: number | null | undefined; testing?: boolean }) {
-  if (testing) return <span className="text-fg-muted">测速中</span>;
-  const tone =
-    value === undefined ? 'text-fg-muted' : value === null ? 'text-danger' : value >= 250 ? 'text-warn' : '';
-  return <span className={['whitespace-nowrap', tone].join(' ')}>{latencyText(value)}</span>;
+  if (testing) return <span className="whitespace-nowrap text-fg-muted">测速中</span>;
+  return (
+    <span className={['whitespace-nowrap', TIER_CLASS[latencyTier(value)]].join(' ')}>{latencyText(value)}</span>
+  );
 }
 
-/** 去向标：绿走代理、蓝直连、红拒绝。给了 onOpen 就能点过去看那个组 */
+const TIER_TAG = { ok: 'tag tag-ok', warn: 'tag tag-warn', bad: 'tag tag-bad', unknown: 'tag' } as const;
+
+/** 大标题旁边的延迟，带底色 */
+export function DelayTag({ value, testing = false }: { value: number | null | undefined; testing?: boolean }) {
+  return (
+    <span className={testing ? 'tag' : TIER_TAG[latencyTier(value)]}>{testing ? '测速中' : latencyText(value)}</span>
+  );
+}
+
+/** 去向：走代理只写名字，直连灰标签，拒绝红标签。给了 onOpen 就能点过去看那个组 */
 export function TargetMark({ name, onOpen }: { name: string; onOpen?: (() => void) | undefined }) {
   const upper = name.toUpperCase();
   const direct = upper === 'DIRECT' || name === '直连';

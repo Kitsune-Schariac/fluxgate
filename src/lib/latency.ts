@@ -5,16 +5,13 @@ export type Delays = Readonly<Record<string, number | null>>;
 
 export type LatencyTier = 'ok' | 'warn' | 'bad' | 'unknown';
 
-// 分档阈值：低于 120 ms 流畅，120–250 ms 能用，再高或超时就该换了
-const OK_BELOW_MS = 120;
-const WARN_BELOW_MS = 250;
+/** 到这个数就算慢 */
+const SLOW_MS = 250;
 
 export function latencyTier(delay: number | null | undefined): LatencyTier {
   if (delay === undefined) return 'unknown';
   if (delay === null) return 'bad';
-  if (delay < OK_BELOW_MS) return 'ok';
-  if (delay < WARN_BELOW_MS) return 'warn';
-  return 'bad';
+  return delay < SLOW_MS ? 'ok' : 'warn';
 }
 
 export function latencyText(delay: number | null | undefined): string {

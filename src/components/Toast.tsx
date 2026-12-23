@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 
-import { EASE, reducedMotion } from '../desktop/motion';
+import { EASE, reducedMotion } from '../lib/motion';
 import { playExit } from '../lib/exit';
 import { currentShift } from '../lib/paneTransition';
 import { IS_ANDROID } from '../lib/platform';

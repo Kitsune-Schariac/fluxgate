@@ -10,7 +10,7 @@ import { clearNodeFront, errorMessage, type ChainView, type Issue } from '../lib
 import { latencyText } from '../lib/latency';
 import { followSelection } from '../lib/mainExit';
 import { ChainDialog } from '../pages/proxy/ChainDialog';
-import { Delay, Region } from './ui';
+import { Delay, Region } from '../components/ui';
 
 type DialogState = { kind: 'new' } | { kind: 'edit'; chain: ChainView } | null;
 
