@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "fluxgate"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fluxgate-core",
  "futures-util",
@@ -1243,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "fluxgate-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "fluxgate-svc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.4.3",
  "reqwest",
@@ -4129,7 +4129,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svc-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde-saphyr",
