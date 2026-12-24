@@ -605,7 +605,7 @@
       line-height: 16px;
     }
     .app-row {
-      grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1fr) 72px;
+      grid-template-columns: 20px minmax(0, 1fr) fit-content(88px) 72px;
       height: 48px;
     }
   }

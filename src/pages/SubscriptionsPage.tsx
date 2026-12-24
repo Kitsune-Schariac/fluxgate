@@ -275,7 +275,7 @@ function MainCard({
   onDelete,
 }: { sub: Subscription; now: number; isMain: boolean } & RowActions) {
   const usage = usageOf(sub);
-  const days = sub.expireAt === null ? null : Math.ceil((sub.expireAt - now) / 86_400);
+  const days = sub.expireAt === null ? null : Math.floor((sub.expireAt - now) / 86_400);
   return (
     <section aria-label={`订阅 ${sub.name}`} className="card flex flex-col gap-3">
       <header className="flex items-center gap-2">
@@ -298,7 +298,7 @@ function MainCard({
         <div>
           <dt>到期</dt>
           <dd className={days !== null && days <= 7 ? 'text-danger' : ''}>
-            {days === null ? '长期' : days <= 0 ? '已到期' : `${String(days)} 天`}
+            {days === null ? '长期' : days < 0 ? '已到期' : days === 0 ? '不足 1 天' : `${String(days)} 天`}
           </dd>
         </div>
         <div>

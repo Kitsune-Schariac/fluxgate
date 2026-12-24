@@ -119,7 +119,7 @@ export function SettingsPage({ theme, core, update, focus, onOpenPerApp }: Setti
           </button>
         )}
         <Panel title="外观">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col gap-2">
             <span id="theme-label" className="text-sm">
               主题
             </span>
@@ -712,7 +712,7 @@ function PortForm({
       <span className="text-xs text-fg-muted">
         HTTP 与 SOCKS5 代理共用的本机端口，浏览器插件、终端代理里填的就是它。范围 1024–65535，保存后立即生效，不需要重启内核
       </span>
-      <div className="mt-1 flex gap-2">
+      <div className="mt-1 flex items-center gap-2">
         <input
           id="mixed-port"
           type="number"
@@ -836,7 +836,7 @@ function CompilerSettingsForm({
         <span className="text-xs text-fg-muted">
           切换引擎经各节点访问这个地址来测延迟和失败率；接管组自己没有测速地址时使用它
         </span>
-        <div className="mt-1 flex gap-2">
+        <div className="mt-1 flex items-center gap-2">
           <input
             id="probe-url"
             className={INPUT}

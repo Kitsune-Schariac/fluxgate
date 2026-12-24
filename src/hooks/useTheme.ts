@@ -3,6 +3,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 import { applyAccent, readAccent, writeAccent, type AccentId } from '../lib/accent';
+import { setSystemBars } from '../lib/ipc';
+import { IS_ANDROID } from '../lib/platform';
 import {
   applyTheme,
   DARK_QUERY,
@@ -54,6 +56,14 @@ export function useTheme(): ThemeController {
         console.warn('同步窗口主题失败', error);
       });
   }, [preference]);
+
+  // Android 没有标题栏，但状态栏图标的深浅只认系统设置，要按应用实际的主题告诉它
+  useEffect(() => {
+    if (!IS_ANDROID || !isTauri()) return;
+    setSystemBars(resolved === 'dark').catch((error: unknown) => {
+      console.warn('同步状态栏颜色失败', error);
+    });
+  }, [resolved]);
 
   const setPreference = useCallback((next: ThemePreference) => {
     setPreferenceState(next);

@@ -146,6 +146,16 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve()
     }
 
+    /** 界面主题变了，系统栏图标跟着换深浅。改窗口外观只能在主线程 */
+    @Command
+    fun set_system_bars(invoke: Invoke) {
+        val dark = invoke.getArgs().optBoolean("dark", false)
+        activity.runOnUiThread {
+            MainActivity.setDarkTheme(dark)
+            invoke.resolve()
+        }
+    }
+
     /** 装了并且申请了 INTERNET 权限的应用（父任务 design §5）。查包在后台线程，按应用名排序给界面直接用。 */
     @Command
     fun list_apps(invoke: Invoke) {

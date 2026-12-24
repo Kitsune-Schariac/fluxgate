@@ -1009,18 +1009,13 @@ pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
         input.detected_outbound_interface,
         input.target,
     )?;
-    let mut warnings = prepared.warnings;
     if input.target == TargetOs::Android
         && input.tun_allowed
         && let Some(rewritten) = rewrite_fake_ip_range(&yaml)
     {
+        // VpnService 的地址写死 198.18.0.1/30，内核从 fake-ip-range 推 tun 地址，两边必须一致（父任务 design §4）。
+        // 不进编译提醒：用户处理不了，常驻的提醒只会盖过真正要处理的问题
         yaml = rewritten;
-        // VpnService 的地址写死 198.18.0.1/30，内核从 fake-ip-range 推 tun 地址，两边必须一致（父任务 design §4）
-        warnings.push(Issue::new(
-            LocationKind::Settings,
-            None,
-            "Android 上 fake-ip 网段固定为 198.18.0.1/16".to_owned(),
-        ));
     }
     let outbound_interface = (input.target == TargetOs::Desktop
         && input.core.tun
@@ -1030,7 +1025,7 @@ pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
         .map(str::to_owned);
     Ok(Compiled {
         yaml,
-        warnings,
+        warnings: prepared.warnings,
         smart_groups: prepared.smart_groups,
         outbound_interface,
     })
@@ -2381,7 +2376,7 @@ mod tests {
     }
 
     #[test]
-    fn android_rewrites_foreign_fake_ip_range_and_warns() {
+    fn android_rewrites_foreign_fake_ip_range_without_warning() {
         let mut f = Fixture::new();
         f.target = TargetOs::Android;
         f.base.fields.insert(
@@ -2397,23 +2392,13 @@ mod tests {
         let v: Value = serde_json::from_str(&compiled.yaml).expect("json");
         assert_eq!(v["dns"]["fake-ip-range"], "198.18.0.1/16");
         assert!(
-            compiled
+            !compiled
                 .warnings
                 .iter()
-                .any(|w| w.message.contains("198.18.0.1/16")),
-            "改写要有编译提示：{:?}",
+                .any(|w| w.message.contains("fake-ip")),
+            "用户处理不了的事不该常驻提醒：{:?}",
             compiled.warnings
         );
-
-        // 已经是目标网段时不改写，也不多一条提示
-        let mut ok = Fixture::new();
-        ok.target = TargetOs::Android;
-        ok.base.fields.insert(
-            "dns".into(),
-            json!({"enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16"}),
-        );
-        let out = ok.ok();
-        assert!(!out.warnings.iter().any(|w| w.message.contains("fake-ip")));
     }
 
     #[test]
