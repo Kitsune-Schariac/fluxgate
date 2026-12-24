@@ -11,7 +11,6 @@ use tauri::{AppHandle, State};
 
 use fluxgate_core::Core;
 use fluxgate_core::compiler::CompilerManager;
-use fluxgate_core::core::Mode;
 use fluxgate_core::error::{AppError, AppResult};
 use fluxgate_core::per_app::{self, PerAppConfig};
 use fluxgate_core::transfer::ImportReport;
@@ -48,29 +47,13 @@ pub async fn vpn_prepare(app: AppHandle) -> AppResult<PrepareView> {
     })
 }
 
-/// 拉起 VpnService。分应用设置从 `android.per_app` 读，IPv6 开关跟编译器的设置走。
+/// 拉起 VpnService，连接要用的设置一起带过去。
 #[tauri::command]
-pub async fn vpn_connect(
-    app: AppHandle,
-    core: State<'_, Arc<Core>>,
-    compiler: State<'_, Arc<CompilerManager>>,
-) -> AppResult<()> {
-    let ipv6 = compiler.routing()?.settings.ipv6;
-    let per_app = serde_json::to_value(per_app::load(&core)?)
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    // 通知栏显示当前出站模式：Kotlin 不自己查数据库，模式由这里带过去
-    let mode = match core.core().status().await.settings.mode {
-        Mode::Rule => "rule",
-        Mode::Global => "global",
-        Mode::Direct => "direct",
-    };
-    call_vpn_plugin::<serde_json::Value>(
-        &app,
-        "vpn_connect",
-        serde_json::json!({ "perApp": per_app, "ipv6": ipv6, "mode": mode }),
-    )
-    .await
-    .map_err(AppError::Core)?;
+pub async fn vpn_connect(app: AppHandle, core: State<'_, Arc<Core>>) -> AppResult<()> {
+    let args = super::connect_args(&core).await?;
+    call_vpn_plugin::<serde_json::Value>(&app, "vpn_connect", args)
+        .await
+        .map_err(AppError::Core)?;
     Ok(())
 }
 

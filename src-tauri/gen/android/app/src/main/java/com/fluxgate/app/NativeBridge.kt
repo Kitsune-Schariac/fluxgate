@@ -3,17 +3,27 @@ package com.fluxgate.app
 /**
  * Kotlin → Rust 的 JNI 入口。
  *
- * 不自己 System.loadLibrary：Tauri 的 WryActivity.onCreate 里已经加载过 so。
- * 调用方：MainActivity（初始化 / Activity 重建）、FluxVpnService（TUN fd / 错误 / 熄屏）、
+ * 自己加载 so：从控制中心连接时没有 Activity，WryActivity 不会替我们加载；重复加载是空操作。
+ * 调用方：MainActivity（初始化 / Activity 重建）、FluxVpnService（初始化 / TUN fd / 错误 / 熄屏）、
  * 通知栏动作（切换模式）。对应的 Rust 函数在 `src-tauri/src/android/mod.rs`，
  * 函数名带 `Java_com_fluxgate_app_NativeBridge_` 前缀。
  */
 object NativeBridge {
-    /** 在 Tauri 初始化之前把两个目录交给 Rust：核心、内核和 VpnService 共用同一个 filesDir。 */
+    init {
+        System.loadLibrary("fluxgate_lib")
+    }
+
+    /** 在核心启动之前把两个目录交给 Rust：核心、内核和 VpnService 共用同一个 filesDir。只认第一次。 */
     @JvmStatic external fun nativeInit(filesDir: String, nativeLibraryDir: String)
 
     /** 有 Activity 在等窗口时通知 Rust：Tauri 还活着但窗口随旧 Activity 没了，需要重建主窗口。立即返回。 */
     @JvmStatic external fun nativeOnActivityCreated()
+
+    /**
+     * 不经界面连接时取连接设置（perApp / ipv6 / mode 的 JSON，失败时是 error），核心没启动会先启动。
+     * 会读库、等锁，只能在后台线程调。
+     */
+    @JvmStatic external fun nativePrepareConnect(): String?
 
     /** detachFd() 之后 fd 的所有权交给 Rust；这个函数只记状态，不在主线程等内核。 */
     @JvmStatic external fun nativeOnTun(fd: Int)

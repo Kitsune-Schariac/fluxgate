@@ -19,15 +19,15 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use fluxgate_core::core::{CoreManager, Mode, SettingsPatch, api};
-use fluxgate_core::engine::EngineManager;
 use fluxgate_core::error::{AppError, AppResult};
-use fluxgate_core::runtime;
-use jni::objects::{GlobalRef, JClass, JString, JValue};
+use fluxgate_core::{Core, Platform, per_app, runtime};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
 use tauri::plugin::PluginHandle;
 use tauri::{AppHandle, Emitter, Manager, Wry};
 use tokio::sync::watch;
+use tracing_appender::non_blocking::WorkerGuard;
 
 /// Kotlin `NativeBridge.nativeInit` 在 Tauri 初始化之前交过来的 `Context.filesDir`。
 ///
@@ -44,6 +44,11 @@ static REBUILD: Mutex<()> = Mutex::new(());
 /// 等旧窗口除名：每 50ms 看一次，最多约 3 秒
 const REBUILD_INTERVAL: Duration = Duration::from_millis(50);
 const REBUILD_ATTEMPTS: u32 = 60;
+/// 进程内唯一的核心。界面和 VpnService（控制中心快捷开关）谁先来谁启动，见 [`ensure_core`]
+static CORE: OnceLock<Arc<Core>> = OnceLock::new();
+static CORE_START: Mutex<()> = Mutex::new(());
+/// 日志写线程的 guard，要活到进程结束，否则会丢日志
+static LOG_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
 /// VpnService 回调没有 Tauri 参数，只能通过这个单例找到托管方。
 static PLATFORM: OnceLock<Arc<AndroidPlatform>> = OnceLock::new();
 /// Kotlin 的 `FluxVpnService` 类：后台线程找不到应用自己的类，在 `nativeInit`（主线程）里存下来。
@@ -88,10 +93,47 @@ pub fn native_lib_dir() -> AppResult<PathBuf> {
         .ok_or_else(|| AppError::Internal("Kotlin 没有在初始化之前传入 nativeLibraryDir".into()))
 }
 
-/// setup 里调用一次：JNI 回调和命令都靠这两个单例。
-pub fn init(app: &AppHandle, platform: Arc<AndroidPlatform>) {
+/// setup 里调用一次：重建窗口和推送 VPN 错误要用它。
+pub fn init(app: &AppHandle) {
     let _ = APP_HANDLE.set(app.clone());
-    let _ = PLATFORM.set(platform);
+}
+
+/// 启动核心，已经启动过就返回现成的。
+///
+/// 不放在 Tauri setup 里：从控制中心点快捷开关时进程可能刚被系统拉起，没有 Activity 也就没有 Tauri，
+/// 由 VpnService 先启动核心，之后打开界面再挂上事件出口。两边可能同时到，用锁排队。
+pub fn ensure_core() -> AppResult<Arc<Core>> {
+    let _guard = CORE_START.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(core) = CORE.get() {
+        return Ok(Arc::clone(core));
+    }
+    let data_dir = data_dir()?;
+    let lib_dir = native_lib_dir()?;
+    // 上一次可能在日志之后的步骤失败，重试时不能再初始化一遍日志
+    if LOG_GUARD.get().is_none() {
+        let _ = LOG_GUARD.set(crate::logging::init(&data_dir.join("logs"))?);
+    }
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "FluxGate 启动");
+    // JNI 回调靠这个单例找到托管方，必须在 Core::start 之前挂上
+    let platform =
+        PLATFORM.get_or_init(|| Arc::new(AndroidPlatform::new(data_dir.clone(), lib_dir)));
+    let core = Core::start(data_dir, Arc::clone(platform) as Arc<dyn Platform>, None)
+        .inspect_err(|e| tracing::error!(error = %e, "初始化失败"))?;
+    // 出站模式变化后刷新通知栏的文案（R3）：界面上改设置与通知栏按钮都走这条
+    watch_mode(core.core());
+    // 通知标题里的实时速率
+    watch_rate(core.core());
+    let _ = CORE.set(Arc::clone(&core));
+    Ok(core)
+}
+
+/// 建 VPN 接口要用的设置：分应用名单、IPv6 开关（跟编译器的设置走）和出站模式（通知栏显示）。
+/// 界面连接和快捷开关连接共用，字段名与 `VpnPlugin.vpn_connect`、`FluxVpnService` 的读取一致。
+pub async fn connect_args(core: &Core) -> AppResult<serde_json::Value> {
+    let ipv6 = core.compiler().routing()?.settings.ipv6;
+    let per_app = per_app::load(core)?;
+    let mode = core.core().status().await.settings.mode;
+    Ok(serde_json::json!({ "perApp": per_app, "ipv6": ipv6, "mode": mode }))
 }
 
 pub fn platform() -> Option<&'static Arc<AndroidPlatform>> {
@@ -203,6 +245,28 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnActivityCreate
     });
 }
 
+/// `NativeBridge.nativePrepareConnect()`：不经界面直接连接（控制中心快捷开关）时，服务来取连接设置。
+///
+/// 核心没起来就先启动它。会读库、等锁，只能在 Kotlin 的后台线程上调。
+/// 返回 [`connect_args`] 的 JSON；失败时是 `{"error": "原因"}`。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativePrepareConnect<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> JString<'local> {
+    let args = ensure_core().and_then(|core| runtime().block_on(connect_args(&core)));
+    let args = args.unwrap_or_else(|e| {
+        tracing::error!(error = %e, "准备连接失败");
+        serde_json::json!({ "error": e.to_string() })
+    });
+    env.new_string(args.to_string()).unwrap_or_else(|e| {
+        // Kotlin 按 null 处理成失败
+        tracing::error!(error = %e, "返回连接设置失败");
+        JObject::null().into()
+    })
+}
+
 /// `FluxVpnService` 建好 TUN 后把 fd 交过来。只记状态立即返回，不在 Kotlin 主线程上等内核。
 #[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
 #[unsafe(no_mangle)]
@@ -244,8 +308,8 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnScreen(
     on: jboolean,
 ) {
     SCREEN_ON.send_replace(on != 0);
-    if let Some(app) = APP_HANDLE.get() {
-        app.state::<Arc<EngineManager>>().set_screen(on != 0);
+    if let Some(core) = CORE.get() {
+        core.engine().set_screen(on != 0);
     }
 }
 
@@ -266,10 +330,9 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeSetMode(
         tracing::warn!("通知栏传来的出站模式不认识");
         return;
     };
-    let Some(app) = APP_HANDLE.get() else {
+    let Some(core) = CORE.get().map(|core| Arc::clone(core.core())) else {
         return;
     };
-    let core = app.state::<Arc<CoreManager>>().inner().clone();
     runtime().spawn(async move {
         let patch = SettingsPatch {
             mode: Some(mode),
@@ -284,25 +347,15 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeSetMode(
 /// 出站模式变化后刷新通知栏（父任务 design §7）：订阅内核状态，`mode` 变了就告诉 Kotlin。
 ///
 /// 界面里改设置、通知栏按钮触发都走这里，Kotlin 不用自己猜当前模式。
-pub fn watch_mode(app: &AppHandle, core: &Arc<CoreManager>) {
-    let app = app.clone();
+fn watch_mode(core: &Arc<CoreManager>) {
     let mut rx = core.subscribe_status();
     runtime().spawn(async move {
         let mut last = None;
         loop {
-            let mode = rx.borrow_and_update().clone().settings.mode;
+            let mode = rx.borrow_and_update().settings.mode;
             if last != Some(mode) {
                 last = Some(mode);
-                if let Err(e) = call_vpn_plugin::<serde_json::Value>(
-                    &app,
-                    "vpn_notify",
-                    serde_json::json!({ "mode": mode }),
-                )
-                .await
-                {
-                    // 服务没在跑、插件还没就绪时会失败，不影响别的东西
-                    tracing::debug!(error = %e, "刷新 VPN 通知失败");
-                }
+                notify_mode(mode);
             }
             if rx.changed().await.is_err() {
                 break;
@@ -315,7 +368,7 @@ pub fn watch_mode(app: &AppHandle, core: &Arc<CoreManager>) {
 ///
 /// 不复用概览页那份订阅，它只在页面打开时存在，而通知在应用划掉之后还要更新。
 /// 熄屏就断开：没人看，每秒唤醒一次白费电。
-pub fn watch_rate(core: &Arc<CoreManager>) {
+fn watch_rate(core: &Arc<CoreManager>) {
     let core = Arc::clone(core);
     let mut screen = SCREEN_ON.subscribe();
     runtime().spawn(async move {
@@ -337,8 +390,35 @@ pub fn watch_rate(core: &Arc<CoreManager>) {
     });
 }
 
-/// 直接走 JNI 而不是插件命令：插件命令要经过 Activity 的事件循环，应用被划掉后不一定有人处理。
 fn notify_rate(up: u64, down: u64) {
+    let args = [up, down].map(|v| JValue::Long(jlong::try_from(v).unwrap_or(jlong::MAX)));
+    call_service(|env, class| {
+        env.call_static_method(class, "updateRate", "(JJ)V", &args)
+            .map(|_| ())
+    });
+}
+
+fn notify_mode(mode: Mode) {
+    let mode = match mode {
+        Mode::Rule => "rule",
+        Mode::Global => "global",
+        Mode::Direct => "direct",
+    };
+    call_service(|env, class| {
+        let mode = env.new_string(mode)?;
+        env.call_static_method(
+            class,
+            "updateMode",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&mode)],
+        )
+        .map(|_| ())
+    });
+}
+
+/// 调 `FluxVpnService` 的静态方法。直接走 JNI 而不是插件命令：插件命令要经过 Activity 的事件循环，
+/// 应用被划掉、或从没打开过界面时没有人处理。
+fn call_service(call: impl FnOnce(&mut JNIEnv<'_>, &GlobalRef) -> jni::errors::Result<()>) {
     let Some((vm, class)) = SERVICE_CLASS.get() else {
         return;
     };
@@ -349,13 +429,12 @@ fn notify_rate(up: u64, down: u64) {
             return;
         }
     };
-    let args = [up, down].map(|v| JValue::Long(jlong::try_from(v).unwrap_or(jlong::MAX)));
-    if let Err(e) = env.call_static_method(class, "updateRate", "(JJ)V", &args) {
+    if let Err(e) = call(&mut env, class) {
         // jni-rs 只报错不清理：异常挂在当前线程上的话，下一次 JNI 调用会直接失败
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
         }
-        tracing::debug!(error = %e, "刷新通知里的速率失败");
+        tracing::debug!(error = %e, "刷新通知失败");
     }
 }
 

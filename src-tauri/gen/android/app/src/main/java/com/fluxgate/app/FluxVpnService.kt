@@ -21,8 +21,9 @@ import java.util.concurrent.Executors
 /**
  * 前台 VpnService：建 TUN、把 fd 交给 Rust，然后由 Rust 拉起并监管 mihomo（父任务 design §2、§4）。
  *
- * 只由界面启动：服务被系统杀掉后返回 START_NOT_STICKY，VPN 随之断开，用户重新打开应用手动连接。
- * 分应用名单、IPv6 开关和出站模式由 Rust 经插件命令传进来（存储与校验都在 Rust）。
+ * 由界面或控制中心快捷开关启动：服务被系统杀掉后返回 START_NOT_STICKY，VPN 随之断开，用户手动重连。
+ * 分应用名单、IPv6 开关和出站模式的存储与校验都在 Rust：界面启动时随 Intent 传进来，
+ * 快捷开关启动时没有界面可传，服务自己向 Rust 要。
  */
 class FluxVpnService : VpnService() {
     companion object {
@@ -44,7 +45,7 @@ class FluxVpnService : VpnService() {
         @Volatile
         var lastError: String? = null
 
-        /** 当前出站模式（rule / global / direct）。Rust 在设置变化后经 `vpn_notify` 刷新 */
+        /** 当前出站模式（rule / global / direct）。Rust 在设置变化后经 `updateMode` 刷新 */
         @Volatile
         var mode = "rule"
 
@@ -55,7 +56,7 @@ class FluxVpnService : VpnService() {
         @Volatile
         private var downRate = 0L
 
-        /** 服务实例：插件要在没有 Invoke 的情况下刷新通知，只能从这里找 */
+        /** 服务实例：刷新通知、快捷开关查连接进度都从这里找 */
         @Volatile
         private var instance: FluxVpnService? = null
 
@@ -65,7 +66,14 @@ class FluxVpnService : VpnService() {
          */
         private val notifyLock = Any()
 
-        /** 插件命令 `vpn_notify`：Rust 的模式变了就刷新通知；服务没在跑时只记下模式 */
+        /** 已经要求连接、接口还没建好 */
+        val connecting: Boolean
+            get() = instance?.let { it.establishing && !it.stopped } == true && !running
+
+        /**
+         * Rust 的模式变了就经 JNI 调它刷新通知（`src/android/mod.rs` 的 `watch_mode`），改签名要同步改
+         * proguard-rules.pro；服务没在跑时只记下模式
+         */
         @JvmStatic
         fun updateMode(next: String) {
             mode = next
@@ -130,6 +138,8 @@ class FluxVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // 从控制中心启动时没有 MainActivity 先做这件事；下面的 nativeOnScreen 也要求 so 已加载
+        NativeBridge.nativeInit(filesDir.absolutePath, applicationInfo.nativeLibraryDir ?: "")
         // 后台线程（Rust 的 JNI 调用）从这里拿 Context 查连接归属
         OwnerResolver.init(this)
         val filter = IntentFilter().apply {
@@ -138,7 +148,7 @@ class FluxVpnService : VpnService() {
         }
         // 两个都是受保护的系统广播，Android 14 起用两参数重载注册是允许的
         registerReceiver(screenReceiver, filter)
-        // 服务总是由界面（亮屏状态下）拉起，先把引擎的屏幕状态对齐
+        // 服务总是由用户在亮屏状态下拉起，先把引擎的屏幕状态对齐
         NativeBridge.nativeOnScreen(true)
     }
 
@@ -161,15 +171,18 @@ class FluxVpnService : VpnService() {
                 }
                 stopped = false
                 establishing = true
-                val perApp = intent?.getStringExtra(EXTRA_PER_APP) ?: "{\"mode\":\"off\"}"
+                val perApp = intent?.getStringExtra(EXTRA_PER_APP)
                 val ipv6 = intent?.getBooleanExtra(EXTRA_IPV6, false) ?: false
                 lastError = null
                 startForegroundCompat()
+                FluxTileService.refresh()
                 worker.execute {
                     try {
-                        establishAndHandOver(perApp, ipv6)
+                        // 快捷开关启动的不带设置
+                        if (perApp == null) connectWithoutUi() else establishAndHandOver(perApp, ipv6)
                     } finally {
                         establishing = false
+                        FluxTileService.refresh()
                     }
                 }
             }
@@ -194,6 +207,7 @@ class FluxVpnService : VpnService() {
             running = false
             instance = null
         }
+        FluxTileService.refresh()
         try {
             unregisterReceiver(screenReceiver)
         } catch (e: IllegalArgumentException) {
@@ -204,6 +218,27 @@ class FluxVpnService : VpnService() {
         NativeBridge.nativeOnScreen(true)
         worker.shutdown()
         super.onDestroy()
+    }
+
+    /** 核心可能还没启动，设置也没人传进来：先让 Rust 准备好，再走和界面连接一样的流程 */
+    private fun connectWithoutUi() {
+        val args = try {
+            JSONObject(NativeBridge.nativePrepareConnect() ?: "{\"error\":\"读取连接设置失败\"}")
+        } catch (e: Exception) {
+            JSONObject().put("error", "读取连接设置失败：${e.message}")
+        }
+        // 核心冷启动要一会儿，期间用户可能已经取消，不能再去建接口
+        if (stopped) return
+        val error = args.optString("error")
+        if (error.isNotEmpty()) {
+            fail(error)
+            return
+        }
+        mode = args.optString("mode", "rule")
+        val perApp = args.optJSONObject("perApp")?.toString() ?: "{\"mode\":\"off\"}"
+        establishAndHandOver(perApp, args.optBoolean("ipv6", false))
+        // 前台通知在读到模式之前就发出去了，补一次
+        refreshNotification()
     }
 
     private fun establishAndHandOver(perAppJson: String, ipv6: Boolean) {
@@ -411,6 +446,7 @@ class FluxVpnService : VpnService() {
             NativeBridge.nativeOnTunClosed()
         }
         synchronized(notifyLock) { running = false }
+        FluxTileService.refresh()
         NativeBridge.nativeOnVpnError(message)
         // onRevoke 时服务可能还没 startForeground 过，stopForeground 是空操作
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -421,6 +457,7 @@ class FluxVpnService : VpnService() {
         Log.i(TAG, "停止 VPN：$reason")
         stopped = true
         synchronized(notifyLock) { running = false }
+        FluxTileService.refresh()
         NativeBridge.nativeOnTunClosed()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

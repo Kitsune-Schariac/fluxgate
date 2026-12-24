@@ -26,7 +26,8 @@
   public static java.lang.String[] resolve(int[], java.lang.String[], int[], java.lang.String[], int[]);
 }
 
-# 同上：通知里的实时速率由 Rust 调（src/android/mod.rs 的 watch_rate）
+# 同上：通知里的实时速率和出站模式由 Rust 调（src/android/mod.rs 的 watch_rate、watch_mode）
 -keep class com.fluxgate.app.FluxVpnService {
   public static void updateRate(long, long);
+  public static void updateMode(java.lang.String);
 }

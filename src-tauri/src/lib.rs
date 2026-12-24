@@ -21,6 +21,7 @@ mod android;
 
 use std::sync::Arc;
 
+use fluxgate_core::EventSink;
 use fluxgate_core::core::CoreManager;
 #[cfg(windows)]
 use fluxgate_core::core::{CoreStatus, CoreView, Mode, SettingsPatch};
@@ -28,7 +29,8 @@ use fluxgate_core::engine::EngineManager;
 #[cfg(windows)]
 use fluxgate_core::error::AppError;
 use fluxgate_core::stats::StatsManager;
-use fluxgate_core::{Core, EventSink, Platform};
+#[cfg(windows)]
+use fluxgate_core::{Core, Platform};
 #[cfg(windows)]
 use tauri::Wry;
 #[cfg(windows)]
@@ -39,8 +41,6 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindowBuilder, WindowE
 #[cfg(windows)]
 use tauri_plugin_autostart::MacosLauncher;
 
-#[cfg(target_os = "android")]
-use crate::android::AndroidPlatform;
 #[cfg(windows)]
 use crate::desktop::DesktopPlatform;
 
@@ -93,40 +93,29 @@ pub fn run() {
 
     let app = builder
         .setup(|app| {
-            // Android 上数据目录必须等于 Kotlin 的 filesDir（VpnService、内核和核心共用同一个目录，
-            // 父任务 design §2）。拿不到就是 bug，不回退到 Tauri 的路径 API：那是个系统分配的缓存目录
-            #[cfg(target_os = "android")]
-            let data_dir = android::data_dir()?;
-            #[cfg(windows)]
-            let data_dir = app.path().data_dir()?.join("FluxGate");
-            // guard 必须活到进程结束，否则非阻塞写线程会提前退出、丢日志
-            let log_guard = logging::init(&data_dir.join("logs"))?;
-            app.manage(log_guard);
-            tracing::info!(version = env!("CARGO_PKG_VERSION"), "FluxGate 启动");
-
-            // 启动顺序（编译器先于内核、引擎和统计在两者之后）由 Core::start 负责
             let sink: Arc<dyn EventSink> = Arc::new(TauriSink(app.handle().clone()));
             #[cfg(windows)]
-            let platform: Arc<dyn Platform> = Arc::new(DesktopPlatform::default());
-            #[cfg(target_os = "android")]
-            let platform: Arc<dyn Platform> = {
-                let platform = Arc::new(AndroidPlatform::new(
-                    android::data_dir()?,
-                    android::native_lib_dir()?,
-                ));
-                // JNI 回调和命令都靠这个单例找到托管方；必须在 Core::start 之前挂上
-                android::init(app.handle(), Arc::clone(&platform));
-                platform
+            let core = {
+                let data_dir = app.path().data_dir()?.join("FluxGate");
+                // guard 必须活到进程结束，否则非阻塞写线程会提前退出、丢日志
+                let log_guard = logging::init(&data_dir.join("logs"))?;
+                app.manage(log_guard);
+                tracing::info!(version = env!("CARGO_PKG_VERSION"), "FluxGate 启动");
+                // 启动顺序（编译器先于内核、引擎和统计在两者之后）由 Core::start 负责
+                let platform: Arc<dyn Platform> = Arc::new(DesktopPlatform::default());
+                Core::start(data_dir, platform, Some(sink)).inspect_err(|e| {
+                    tracing::error!(error = %e, "初始化失败");
+                })?
             };
-            let core = Core::start(data_dir, platform, Some(sink)).inspect_err(|e| {
-                tracing::error!(error = %e, "初始化失败");
-            })?;
-            // 出站模式变化后刷新通知栏的文案（R3）：界面上改设置与通知栏按钮都走这条
+            // Android 上核心可能已经被快捷开关带起来了，界面只是后来挂上的视图；
+            // 窗口在最后才建，这里才挂事件出口不会漏掉页面需要的事件
             #[cfg(target_os = "android")]
-            android::watch_mode(app.handle(), core.core());
-            // 通知标题里的实时速率
-            #[cfg(target_os = "android")]
-            android::watch_rate(core.core());
+            let core = {
+                android::init(app.handle());
+                let core = android::ensure_core()?;
+                core.set_sink(sink);
+                core
+            };
             // 命令按类型从 managed state 取：各 Manager 自己，再加上 Core（应用信息要读数据目录）
             app.manage(Arc::clone(core.compiler()));
             app.manage(Arc::clone(core.core()));

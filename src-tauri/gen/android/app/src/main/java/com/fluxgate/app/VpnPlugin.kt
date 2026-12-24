@@ -139,13 +139,6 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(out)
     }
 
-    /** 出站模式变化（界面里改设置、通知栏按钮改的）后刷新通知文案，父任务 design §7 */
-    @Command
-    fun vpn_notify(invoke: Invoke) {
-        FluxVpnService.updateMode(invoke.getArgs().optString("mode", "rule"))
-        invoke.resolve()
-    }
-
     /** 界面主题变了，系统栏图标跟着换深浅。改窗口外观只能在主线程 */
     @Command
     fun set_system_bars(invoke: Invoke) {
