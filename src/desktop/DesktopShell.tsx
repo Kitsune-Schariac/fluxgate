@@ -265,17 +265,10 @@ function BrandMark() {
   return (
     <svg aria-hidden viewBox="0 0 1024 1024" className="size-6">
       <rect width="1024" height="1024" rx="224" fill="var(--brand)" />
-      <path
-        d="M232 300h560v96H232zM296 396h96v380h-96zM632 396h96v380h-96z"
-        fill="var(--accent-fg)"
-      />
-      <path
-        d="M168 620c120-110 240-110 344 0s224 110 344 0"
-        fill="none"
-        stroke="var(--brand-flow)"
-        strokeWidth="64"
-        strokeLinecap="round"
-      />
+      <g fill="none" strokeWidth="128" strokeLinecap="round">
+        <path d="M320 768V448A192 192 0 0 1 512 256H704" stroke="var(--accent-fg)" />
+        <path d="M512 768V608A96 96 0 0 1 608 512H672" stroke="var(--brand-flow)" />
+      </g>
     </svg>
   );
 }

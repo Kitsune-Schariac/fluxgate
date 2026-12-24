@@ -3,16 +3,18 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="800"
-    android:viewportHeight="800">
-  <group android:translateX="-112" android:translateY="-138">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M232,300h560v96H232zM296,396h96v380h-96zM632,396h96v380h-96z" />
+    android:viewportWidth="768"
+    android:viewportHeight="768">
+  <group android:translateX="-128" android:translateY="-128">
     <path
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="64"
+        android:strokeWidth="128"
         android:strokeLineCap="round"
-        android:pathData="M168,620c120,-110 240,-110 344,0s224,110 344,0" />
+        android:pathData="M320,768V448A192,192 0,0 1,512 256H704" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="128"
+        android:strokeLineCap="round"
+        android:pathData="M512,768V608A96,96 0,0 1,608 512H672" />
   </group>
 </vector>
