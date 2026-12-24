@@ -242,6 +242,8 @@ pub fn run() {
             #[cfg(target_os = "android")]
             android::commands::request_ignore_battery_optimization,
             #[cfg(target_os = "android")]
+            android::commands::set_system_bars,
+            #[cfg(target_os = "android")]
             android::commands::screen_state,
             #[cfg(target_os = "android")]
             android::commands::import_config_text,

@@ -1,4 +1,4 @@
-import { CircleAlert, Pencil, Plus, RotateCw, Trash2, Zap } from 'lucide-react';
+import { CircleAlert, Monitor, Pencil, Plus, RotateCw, Trash2, Zap } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
 
 import type { DelaysController } from '../hooks/useDelays';
@@ -10,7 +10,7 @@ import { clearNodeFront, errorMessage, type ChainView, type Issue } from '../lib
 import { latencyText } from '../lib/latency';
 import { followSelection } from '../lib/mainExit';
 import { ChainDialog } from '../pages/proxy/ChainDialog';
-import { Delay, Region } from './ui';
+import { Delay, Region } from '../components/ui';
 
 type DialogState = { kind: 'new' } | { kind: 'edit'; chain: ChainView } | null;
 
@@ -23,11 +23,11 @@ const HOP_KIND_TEXT: Record<HopKind, string> = {
 
 const CHAIN_CLASS: Record<FlowState, string> = { ok: '', blocked: 'chain-bad', missing: 'chain-bad chain-missing' };
 
-/** 落地牌子的高度和行距：分叉的路按它画 */
-const ROW = 48;
+/** 落地卡片的高度和行距：分叉的线按它画 */
+const ROW = 56;
 const ROW_GAP = 12;
 
-/** 链式代理：起点 → 中转 → 落地画成一条路。中转相同的落地画成岔路 */
+/** 链式代理：本机 → 中转 → 落地，用细线连起来。中转相同的落地从同一个中转分出去 */
 export function ChainPage({
   focus,
   routing: { state, reload },
@@ -110,7 +110,7 @@ export function ChainPage({
       <div className="hop" title={hop.name}>
         <Region code={nodesByName.get(final)?.region} />
         <span className="min-w-0">
-          <span className="block truncate font-semibold">{hop.name}</span>
+          <span className="block truncate">{hop.name}</span>
           <span className="block truncate text-xs text-fg-muted">
             {hop.kind === 'node'
               ? `节点，${delays.testing.has(hop.name) ? '测速中' : latencyText(delays.delays[hop.name])}`
@@ -150,7 +150,7 @@ export function ChainPage({
           >
             <Region code={nodesByName.get(chain.nodeName)?.region} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-semibold" title={chain.nodeName}>
+              <span className="block truncate" title={chain.nodeName}>
                 {chain.nodeName}
               </span>
               <span className="block truncate text-xs text-fg-muted" title={source}>
@@ -261,9 +261,7 @@ export function ChainPage({
                 className={['card chain', CHAIN_CLASS[flow.state]].join(' ')}
               >
                 <div className="chain-path">
-                  <span className="origin" title="本机">
-                    <span className="sr-only">本机</span>
-                  </span>
+                  <Monitor role="img" aria-label="本机" size={20} />
                   {flow.hops.map((hop) => (
                     <Fragment key={hop.name}>
                       <Wire width={36} rise={0} />
@@ -300,7 +298,7 @@ export function ChainPage({
   );
 }
 
-/** 第 i 个落地比第一个低多少：牌子高度 + 行距 + 前面各条底下的说明行 */
+/** 第 i 个落地比第一个低多少：卡片高度 + 行距 + 前面各条底下的说明行 */
 function landingOffset(landings: readonly ChainView[], index: number): number {
   return landings.slice(0, index).reduce((sum, chain) => {
     const notes =
@@ -312,7 +310,7 @@ function landingOffset(landings: readonly ChainView[], index: number): number {
   }, 0);
 }
 
-/** 一段路。rise：起点比终点高多少，用来从中转分岔到下面的落地 */
+/** 一段线。rise：起点比终点高多少，用来从中转分岔到下面的落地 */
 function Wire({ width, rise }: { width: number; rise: number }) {
   const y = ROW / 2;
   const d =
@@ -321,7 +319,6 @@ function Wire({ width, rise }: { width: number; rise: number }) {
       : `M0 ${y - rise}C${width * 0.6} ${y - rise} ${width * 0.4} ${y} ${width} ${y}`;
   return (
     <svg aria-hidden width={width} height={ROW} className="wire">
-      <path d={d} />
       <path d={d} />
     </svg>
   );

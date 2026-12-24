@@ -152,7 +152,7 @@ describe('App shell on Android', () => {
   it('renders the bottom tabs instead of the desktop sidebar and status bar', async () => {
     render(<App />);
 
-    expect(screen.getByRole('heading', { level: 1, name: '首页' })).toBeDefined();
+    expect(screen.getByRole('heading', { level: 1, name: 'FluxGate' })).toBeDefined();
     expect(screen.queryByRole('navigation', { name: '主导航' })?.tagName).toBe('NAV');
     expect(screen.queryByRole('contentinfo', { name: '状态栏' })).toBeNull();
     expect(screen.queryByRole('button', { name: '打开命令面板' })).toBeNull();
@@ -184,9 +184,14 @@ describe('App shell on Android', () => {
     });
     expect(screen.getByText('连接中')).toBeDefined();
     expect(screen.queryByText('未连接')).toBeNull();
+    // 开关先停到要去的那一侧，转着圈等
+    const toggle = screen.getByRole('switch', { name: 'VPN' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.getAttribute('aria-busy')).toBe('true');
 
     vi.mocked(vpnStatus).mockResolvedValue({ running: true, error: null });
     expect(await screen.findByText('已连接')).toBeDefined();
+    expect(toggle.getAttribute('aria-busy')).toBeNull();
   });
 
   it('does not start the service when VPN authorization is refused', async () => {

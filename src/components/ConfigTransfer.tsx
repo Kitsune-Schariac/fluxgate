@@ -8,8 +8,7 @@ import {
   saveExportText,
   type ImportReport,
 } from '../lib/ipc';
-import { IS_ANDROID } from '../lib/platform';
-import { PRIMARY_BUTTON, PRIMARY_BUTTON_TALL } from '../lib/styles';
+import { PRIMARY_BUTTON } from '../lib/styles';
 import { DialogActions, Modal } from './Modal';
 
 // 配置迁移的弹层：桌面选路径、Android 选文档 Uri，确认和结果弹层两边共用（design §7）。
@@ -212,7 +211,7 @@ export function ImportReportDialog({ report, onClose }: { report: ImportReport; 
         <div className="flex justify-end">
           <button
             type="button"
-            className={IS_ANDROID ? PRIMARY_BUTTON_TALL : PRIMARY_BUTTON}
+            className={PRIMARY_BUTTON}
             onClick={onClose}
           >
             知道了

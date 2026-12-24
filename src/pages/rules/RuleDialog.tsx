@@ -96,7 +96,7 @@ export function RuleDialog({
         ) : (
           <Field label="匹配内容">
             <input
-              className={[INPUT, 'font-mono text-xs'].join(' ')}
+              className={INPUT}
               value={value.payload}
               placeholder={info.placeholder}
               required

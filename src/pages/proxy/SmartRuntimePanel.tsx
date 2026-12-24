@@ -44,7 +44,7 @@ export function SmartRuntimePanel({ groupName }: SmartRuntimePanelProps) {
           <dd className="min-w-0 truncate font-medium select-text">{group.current ?? '—'}</dd>
           <dt className="text-fg-muted">状态</dt>
           <dd className={['flex items-center gap-1.5', alert ? 'text-danger' : ''].join(' ')}>
-            {alert && <CircleAlert aria-hidden size={14} />}
+            {alert && <CircleAlert aria-hidden size={16} />}
             {GROUP_STATE_TEXT[group.state]}
           </dd>
           <dt className="text-fg-muted">上次决策</dt>
@@ -58,8 +58,8 @@ export function SmartRuntimePanel({ groupName }: SmartRuntimePanelProps) {
         {group.nodes.length > 0 && (
           // 十列指标平时用不上，默认收起，只在排查切换原因时展开
           <details className="group">
-            <summary className="flex h-11 w-fit cursor-pointer items-center gap-1 rounded-md text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-accent">
-              <ChevronRight aria-hidden size={14} className="text-fg-muted group-open:rotate-90 motion-safe:transition-transform" />
+            <summary className="flex h-11 w-fit cursor-pointer items-center gap-1 rounded-md text-sm select-none">
+              <ChevronRight aria-hidden size={16} className="text-fg-muted group-open:rotate-90 motion-safe:transition-transform" />
               每个节点的指标与分数
             </summary>
             <div className="mt-2">
@@ -77,7 +77,7 @@ export function SmartRuntimePanel({ groupName }: SmartRuntimePanelProps) {
       title="运行状态"
       actions={
         <button type="button" className={BUTTON} aria-label="刷新运行状态" onClick={reload}>
-          <RotateCw aria-hidden size={15} />
+          <RotateCw aria-hidden size={16} />
         </button>
       }
     >
@@ -217,20 +217,20 @@ function History({ events }: { events: SwitchEvent[] }) {
                   }}
                   className={[
                     'flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-1 py-1 text-left text-sm',
-                    'outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent',
+                    'hover:bg-surface-2',
                     'disabled:cursor-default disabled:hover:bg-transparent motion-safe:transition-colors',
                   ].join(' ')}
                 >
                   {expanded ? (
-                    <ChevronDown aria-hidden size={14} className="shrink-0 text-fg-muted" />
+                    <ChevronDown aria-hidden size={16} className="shrink-0 text-fg-muted" />
                   ) : (
-                    <ChevronRight aria-hidden size={14} className="shrink-0 text-fg-muted" />
+                    <ChevronRight aria-hidden size={16} className="shrink-0 text-fg-muted" />
                   )}
                   <span className="shrink-0 text-xs text-fg-muted tabular-nums">
                     {formatTime(e.switchedAt)}
                   </span>
                   <span className="min-w-0 truncate">{e.fromNode ?? '—'}</span>
-                  <ArrowRight aria-label="切换到" size={14} className="shrink-0 text-fg-muted" />
+                  <ArrowRight aria-label="切换到" size={16} className="shrink-0 text-fg-muted" />
                   <span className="min-w-0 truncate font-medium">{e.toNode}</span>
                   <span
                     className={[

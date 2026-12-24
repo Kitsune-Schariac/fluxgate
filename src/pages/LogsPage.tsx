@@ -1,6 +1,7 @@
-import { Pause, Play, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
+import { HeaderActions } from '../components/HeaderActions';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import {
   errorMessage,
@@ -72,98 +73,72 @@ export function LogsPage() {
   return (
     // 外壳的内容区本身就是定高滚动容器，直接吃满
     <div className="flex h-full min-h-64 flex-col">
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <span id="log-level-label" className="text-sm text-fg-muted">
-          级别
-        </span>
-        <SegmentedControl
-          labelledBy="log-level-label"
-          options={LEVEL_OPTIONS}
-          value={level}
-          onChange={(next) => {
-            setError(null);
-            setLevel(next);
+      <HeaderActions>
+        <button
+          type="button"
+          className="btn"
+          aria-pressed={paused}
+          onClick={() => {
+            setPaused((p) => !p);
           }}
-        />
-        <div className="ml-auto flex items-center gap-2">
-          <span className="text-xs text-fg-muted">
-            {rows.length} / {MAX_LOG_ENTRIES} 条
-          </span>
-          <ToolbarButton
-            onClick={() => {
-              setPaused((p) => !p);
-            }}
-            pressed={paused}
-          >
-            {paused ? <Play aria-hidden size={15} /> : <Pause aria-hidden size={15} />}
-            {paused ? '继续' : '暂停'}
-          </ToolbarButton>
-          <ToolbarButton
-            onClick={() => {
-              setRows([]);
-            }}
-          >
-            <Trash2 aria-hidden size={15} />
-            清空
-          </ToolbarButton>
-        </div>
-      </div>
+        >
+          {paused ? '继续' : '暂停'}
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="清空"
+          onClick={() => {
+            setRows([]);
+          }}
+        >
+          <Trash2 aria-hidden size={20} />
+        </button>
+      </HeaderActions>
+      <span id="log-level-label" className="sr-only">
+        级别
+      </span>
+      <SegmentedControl
+        labelledBy="log-level-label"
+        options={LEVEL_OPTIONS}
+        value={level}
+        onChange={(next) => {
+          setError(null);
+          setLevel(next);
+        }}
+      />
+      <p className="my-2 text-xs text-fg-muted">
+        {paused ? '已暂停：暂停期间的新日志不会显示' : `${String(rows.length)} / ${String(MAX_LOG_ENTRIES)} 条`}
+      </p>
       {error !== null && (
         <p role="alert" className="mb-2 text-xs text-danger">
           订阅内核日志失败：{error}
         </p>
       )}
-      {paused && <p className="mb-2 text-xs text-fg-muted">已暂停：暂停期间的新日志不会显示</p>}
       <div
         ref={listRef}
         role="log"
         aria-live={paused ? 'off' : 'polite'}
-        className="min-h-0 flex-1 overflow-y-auto rounded-xl bg-surface p-2 font-mono text-xs leading-5 shadow-sm select-text"
+        className="card min-h-0 flex-1 overflow-y-auto p-2 font-mono text-xs leading-5 select-text"
       >
         {rows.length === 0 ? (
           <p className="p-2 text-fg-muted">暂无日志</p>
         ) : (
           rows.map((row) => (
-            <div key={row.id} className="flex gap-3 px-1 hover:bg-surface-2">
-              <span className="shrink-0 text-fg-muted">{formatTime(row.time)}</span>
-              <span
-                className={[
-                  'w-12 shrink-0',
-                  row.level === 'error' ? 'text-danger' : row.level === 'warning' ? 'font-semibold text-warn' : 'text-fg-muted',
-                ].join(' ')}
-              >
-                {row.level}
-              </span>
-              <span className="min-w-0 break-all">{row.message}</span>
-            </div>
+            // 时间和级别跟正文接着写：手机窄，分三列正文只剩半屏
+            <p
+              key={row.id}
+              className={[
+                'rounded-sm px-2 py-1 wrap-anywhere',
+                row.level === 'error' ? 'bg-danger-soft text-danger' : row.level === 'warning' ? 'text-warn' : '',
+              ].join(' ')}
+            >
+              <span className={row.level === 'error' ? '' : 'text-fg-muted'}>{formatTime(row.time)}</span>{' '}
+              {LEVEL_OPTIONS.find((o) => o.value === row.level)?.label ?? row.level} {row.message}
+            </p>
           ))
         )}
       </div>
     </div>
-  );
-}
-
-function ToolbarButton({
-  onClick,
-  pressed,
-  children,
-}: {
-  onClick: () => void;
-  pressed?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={pressed}
-      className={[
-        'flex h-11 items-center gap-1.5 rounded-md border border-line px-2.5 text-sm outline-none',
-        'hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors',
-        pressed ? 'bg-surface-2' : '',
-      ].join(' ')}
-    >
-      {children}
-    </button>
   );
 }

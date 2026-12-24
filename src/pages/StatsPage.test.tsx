@@ -72,7 +72,7 @@ describe('StatsPage', () => {
     // 趋势合计：下载 9 MB、上传 1 MB、合计 10 MB
     expect(screen.getByRole('img', { name: '流量趋势：下载 9 MB，上传 1 MB' })).toBeDefined();
     expect(await screen.findByText('剩余 60 GB / 100 GB')).toBeDefined();
-    expect(screen.getByRole('progressbar', { name: '机场A 已用流量' }).getAttribute('aria-valuenow')).toBe(
+    expect(screen.getByRole('meter', { name: '机场A 已用流量' }).getAttribute('aria-valuenow')).toBe(
       '40',
     );
   });

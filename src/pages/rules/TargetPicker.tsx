@@ -97,8 +97,8 @@ export function TargetPicker({
           onChange(option.target);
         }}
         className={[
-          'flex h-7 w-full min-w-0 items-center rounded px-2 text-left text-sm outline-none',
-          'focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 motion-safe:transition-colors',
+          'flex h-8 w-full min-w-0 items-center rounded-md px-3 text-left max-sm:h-11',
+          'disabled:opacity-50 motion-safe:transition-colors',
           selected ? 'bg-accent-soft font-medium text-accent-text' : 'hover:bg-surface-2',
         ].join(' ')}
       >
@@ -130,7 +130,7 @@ export function TargetPicker({
       <div
         role="listbox"
         aria-label={label === undefined ? '可选目标' : `${label}选项`}
-        className="max-h-52 overflow-y-auto rounded-md border border-line py-1"
+        className="max-h-52 overflow-y-auto rounded-md border border-line p-1"
       >
         {(allows('direct') || allows('reject')) && (
           <div role="group" aria-label="出站">

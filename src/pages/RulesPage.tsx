@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, GripVertical, Pencil, Plus, Search, Trash2, TriangleAlert, Zap } from 'lucide-react';
+import { ChevronRight, GripVertical, Plus, Trash2, Zap } from 'lucide-react';
 import {
   useEffect,
   useId,
@@ -11,6 +11,7 @@ import {
 } from 'react';
 
 import { Switch } from '../components/Switch';
+import { SearchField, TargetMark } from '../components/ui';
 import { useListMotion } from '../hooks/useListMotion';
 import { useRouting } from '../hooks/useRouting';
 import { useToast } from '../hooks/useToast';
@@ -39,13 +40,7 @@ import {
   targetLabel,
   type RulePrefill,
 } from '../lib/routing';
-import {
-  BUTTON,
-  CONTROL,
-  ICON_BUTTON_TALL,
-  INPUT,
-  PRIMARY_BUTTON_TALL,
-} from '../lib/styles';
+import { BUTTON, CONTROL, ICON_BUTTON, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import { QuickRuleDialog } from './rules/QuickRuleDialog';
 import { RuleDialog } from './rules/RuleDialog';
 
@@ -304,11 +299,11 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
   return (
     <>
       {error !== null && (
-        <p role="alert" className="mb-4 text-xs text-danger">
+        <p role="alert" className="mb-3 text-xs text-danger">
           {error}
         </p>
       )}
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3">
         <QuickAdd
           // 每次「为它加规则」都带来新的预填：换 key 重建输入行
           key={prefill === null ? 'blank' : `${prefill.host}|${prefill.group ?? ''}`}
@@ -320,17 +315,9 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
           }}
         />
 
-        <section aria-labelledby="my-rules" className="rounded-xl bg-surface p-2 shadow-sm">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 pt-2 pb-2">
-            <h2 id="my-rules" className="text-base font-semibold">
-              我的规则
-            </h2>
-            <span className="text-xs text-fg-muted">
-              {rules.length === 0
-                ? '排在机场规则之前，命中后走指定的代理组或节点'
-                : `${String(rules.length)} 条 · 长按左侧手柄拖动排序，越靠上越先匹配`}
-            </span>
-            <span className="flex-1" />
+        <section aria-labelledby="my-rules" className="card card-list">
+          <div className="card-head">
+            <h2 id="my-rules">我的规则</h2>
             <button
               type="button"
               className={BUTTON}
@@ -338,16 +325,19 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
                 setDialog({ kind: 'rule', rule: null });
               }}
             >
-              <Plus aria-hidden size={15} />
+              <Plus aria-hidden size={16} />
               完整规则
             </button>
           </div>
+          {rules.length > 0 && (
+            <p className="pb-2 text-xs text-fg-muted">越靠上越先匹配，长按左侧手柄拖动排序</p>
+          )}
           {rules.length === 0 ? (
-            <p className="px-2.5 pb-2 text-sm text-fg-muted">
+            <p className="pb-3 text-fg-muted">
               还没有覆盖规则。在上面输入域名，选好出口就能添加。
             </p>
           ) : (
-            <ol ref={listRef} className="relative flex flex-col gap-0.5" aria-label="覆盖规则列表">
+            <ol ref={listRef} className="relative flex flex-col" aria-label="覆盖规则列表">
               {rules.map((rule, index) => {
                 const invalid = rule.invalid;
                 const muted = !rule.enabled || invalid !== null;
@@ -380,18 +370,18 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
                           : undefined
                     }
                     className={[
-                      'flex flex-col gap-1 rounded-lg px-2 py-1',
+                      'border-t border-rule py-1',
                       focusKey === `rule-${String(rule.id)}` ? 'ring-2 ring-accent' : '',
                       // 拖着的是浮起来的一张卡片，不能透出下面的行
                       dropTarget ? 'ring-2 ring-accent' : '',
-                      dragging ? 'relative z-10 rounded-lg bg-surface shadow-lg' : '',
+                      dragging ? 'relative z-10 rounded-lg border-transparent bg-surface shadow-lg' : '',
                       dragId !== null && !dragging
                         ? 'motion-safe:transition-transform motion-safe:duration-200'
                         : '',
                       muted ? 'text-fg-muted' : '',
                     ].join(' ')}
                   >
-                    <div className="flex items-start gap-1">
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
                         aria-label={`调整${label}的顺序`}
@@ -410,76 +400,54 @@ export function RulesPage({ focus, prefill = null }: RulesPageProps) {
                         onPointerUp={finishPress}
                         onPointerCancel={resetPress}
                         className={[
-                          'flex h-11 w-8 shrink-0 touch-none items-center justify-center rounded-md text-fg-muted outline-none',
-                          'focus-visible:ring-2 focus-visible:ring-accent',
+                          'flex h-11 w-8 shrink-0 touch-none items-center justify-center rounded-md text-fg-muted',
+                          // 手柄图标贴着卡片内容左边
+                          '-ml-2',
                         ].join(' ')}
                       >
-                        <GripVertical aria-hidden size={15} />
+                        <GripVertical aria-hidden size={16} />
                       </button>
 
-                      <div className="flex min-w-0 flex-1 flex-col gap-1">
-                        <div className="flex items-center gap-2 pt-2">
-                          <span className="shrink-0 text-xs text-fg-muted tabular-nums">
-                            {index + 1}
-                          </span>
-                          <span className="shrink-0 text-xs text-fg-muted">
-                            {ruleTypeInfo(rule.ruleType).label}
-                          </span>
-                          <span
-                            className={[
-                              'min-w-0 flex-1 truncate font-mono text-xs select-text',
-                              rule.enabled ? '' : 'line-through',
-                            ].join(' ')}
-                          >
+                      <span className="w-4 shrink-0 text-xs text-fg-muted">{index + 1}</span>
+                      {/* 点整行就是编辑，不再单放一个铅笔：窄屏上域名才显示得下 */}
+                      <button
+                        type="button"
+                        aria-label={`编辑${label}`}
+                        aria-describedby={`rule-${String(rule.id)}-text`}
+                        className="min-w-0 flex-1 py-1 text-left"
+                        onClick={() => {
+                          setDialog({ kind: 'rule', rule });
+                        }}
+                      >
+                        <span id={`rule-${String(rule.id)}-text`}>
+                          <span className={['block truncate', rule.enabled ? '' : 'line-through'].join(' ')}>
                             {rule.payload}
                           </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="min-w-0 flex-1 truncate text-xs">
-                            <span className="text-fg-muted">→ </span>
-                            {targetLabel(rule.target)}
+                          <span className="flex h-6 items-center gap-1 text-xs text-fg-muted">
+                            <span className="shrink-0">{ruleTypeInfo(rule.ruleType).label} →</span>
+                            <TargetMark name={targetLabel(rule.target)} />
                           </span>
-                          <button
-                            type="button"
-                            aria-label={`编辑${label}`}
-                            className={ICON_BUTTON_TALL}
-                            onClick={() => {
-                              setDialog({ kind: 'rule', rule });
-                            }}
-                          >
-                            <Pencil aria-hidden size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`删除${label}`}
-                            className={ICON_BUTTON_TALL}
-                            onClick={() => {
-                              remove(rule, index);
-                            }}
-                          >
-                            <Trash2 aria-hidden size={15} />
-                          </button>
-                        </div>
-                        {rule.noResolve && <p className="text-xs text-fg-muted">不解析域名</p>}
-                        {invalid !== null && (
-                          <p className="flex items-start gap-1.5 text-xs">
-                            <CircleAlert aria-hidden size={13} className="mt-0.5 shrink-0 text-danger" />
-                            <span className="min-w-0 break-words">{invalid}</span>
-                          </p>
-                        )}
-                        {isProcessRule(rule.ruleType) && (
-                          // 内核在 Android 上识别不了连接属于哪个应用（prd 对齐表 V5）
-                          <p className="flex items-start gap-1.5 text-xs text-warn">
-                            <TriangleAlert aria-hidden size={13} className="mt-0.5 shrink-0" />
-                            <span className="min-w-0 break-words">
-                              Android 上不生效，按应用分流请用分应用代理
-                            </span>
-                          </p>
-                        )}
-                      </div>
-                      <div className="pt-2.5">
-                        <Switch label={`启用${label}`} checked={rule.enabled} onChange={toggle} />
-                      </div>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`删除${label}`}
+                        className={ICON_BUTTON}
+                        onClick={() => {
+                          remove(rule, index);
+                        }}
+                      >
+                        <Trash2 aria-hidden size={16} />
+                      </button>
+                      <Switch label={`启用${label}`} checked={rule.enabled} onChange={toggle} />
+                    </div>
+                    <div className="flex flex-col gap-1 pl-12 text-xs">
+                      {rule.noResolve && <p className="text-fg-muted">不解析域名</p>}
+                      {invalid !== null && <p className="pb-1 break-words text-danger">{invalid}</p>}
+                      {isProcessRule(rule.ruleType) && (
+                        // 内核在 Android 上识别不了连接属于哪个应用（prd 对齐表 V5）
+                        <p className="pb-1 text-warn">Android 上不生效，按应用分流请用分应用代理</p>
+                      )}
                     </div>
                   </li>
                 );
@@ -639,8 +607,8 @@ function QuickAdd({
     <section
       aria-label="快速添加规则"
       className={[
-        'flex flex-col gap-2 rounded-xl bg-surface p-4 shadow-sm motion-safe:transition-shadow',
-        highlight ? 'ring-2 ring-accent' : '',
+        'card flex flex-col gap-2',
+        highlight ? 'outline-2 outline-accent-line' : '',
       ].join(' ')}
     >
       <form className="flex flex-wrap items-center gap-2" onSubmit={submit}>
@@ -650,8 +618,8 @@ function QuickAdd({
         <input
           id={inputId}
           // 输入框独占一行，否则「走」会被挤到行尾、和下拉框分开
-          className={[INPUT, 'font-mono text-xs'].join(' ')}
-          placeholder="openai.com"
+          className={INPUT}
+          placeholder="域名、网址或 IP"
           spellCheck={false}
           autoFocus={prefill !== null}
           aria-invalid={invalid}
@@ -663,12 +631,12 @@ function QuickAdd({
             setTouched(false);
           }}
         />
-        <label htmlFor={targetId} className="text-sm text-fg-muted">
+        <label htmlFor={targetId} className="text-fg-muted">
           走
         </label>
         <select
           id={targetId}
-          className={[CONTROL, 'max-w-48'].join(' ')}
+          className={[CONTROL, 'flex-1'].join(' ')}
           value={targetKey(target)}
           disabled={busy}
           onChange={(e) => {
@@ -699,12 +667,12 @@ function QuickAdd({
             <option value="reject">拒绝</option>
           </optgroup>
         </select>
-        <button type="submit" className={PRIMARY_BUTTON_TALL} disabled={busy}>
-          <Plus aria-hidden size={15} />
+        <button type="submit" className={PRIMARY_BUTTON} disabled={busy}>
+          <Plus aria-hidden size={16} />
           添加
         </button>
       </form>
-      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      <p className="-mb-3 flex flex-wrap items-center justify-between gap-x-3 text-xs">
         <span
           id={`${inputId}-hint`}
           className={invalid ? 'text-danger' : 'text-fg-muted'}
@@ -715,17 +683,17 @@ function QuickAdd({
         <button
           type="button"
           onClick={onService}
-          className="flex h-11 items-center gap-1 rounded text-accent-text outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex h-11 items-center gap-1 text-accent-text"
         >
-          <Zap aria-hidden size={13} />
-          按服务添加（Netflix、OpenAI…）
+          <Zap aria-hidden size={16} />
+          按服务添加
         </button>
       </p>
     </section>
   );
 }
 
-const ROW_HEIGHT = 32;
+const ROW_HEIGHT = 48;
 const VIEWPORT_HEIGHT = 384;
 /** 可视范围外多渲染几行，滚动时不至于露出空白 */
 const OVERSCAN = 6;
@@ -753,26 +721,18 @@ function BaseRulesPanel({ source, rules }: { source: RoutingSource; rules: strin
   return (
     <Collapsible title={title} summary={`${String(rules.length)} 条 · 只读，排在我的规则之后`}>
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <label className="relative min-w-40 flex-1">
-          <Search
-            aria-hidden
-            size={15}
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-muted"
-          />
-          <input
-            type="search"
-            aria-label={`搜索${title}`}
-            placeholder="搜索规则内容或目标"
-            className={[INPUT, 'pl-8'].join(' ')}
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              // 过滤后原来的滚动位置没有意义，回到顶部
-              if (listRef.current !== null) listRef.current.scrollTop = 0;
-              setScrollTop(0);
-            }}
-          />
-        </label>
+        <SearchField
+          label={`搜索${title}`}
+          placeholder="规则内容或去向"
+          className="min-w-40 flex-1"
+          value={query}
+          onChange={(next) => {
+            setQuery(next);
+            // 过滤后原来的滚动位置没有意义，回到顶部
+            if (listRef.current !== null) listRef.current.scrollTop = 0;
+            setScrollTop(0);
+          }}
+        />
         <span className="text-xs text-fg-muted">
           {visible.length === rules.length
             ? `共 ${String(rules.length)} 条`
@@ -789,7 +749,7 @@ function BaseRulesPanel({ source, rules }: { source: RoutingSource; rules: strin
       ) : (
         <div
           ref={listRef}
-          className="overflow-y-auto rounded-md border border-line"
+          className="-mx-4 overflow-y-auto"
           style={{ height: VIEWPORT_HEIGHT }}
           onScroll={(e) => {
             setScrollTop(e.currentTarget.scrollTop);
@@ -807,25 +767,27 @@ function BaseRulesPanel({ source, rules }: { source: RoutingSource; rules: strin
                 <li
                   key={row}
                   style={{ top: row * ROW_HEIGHT, height: ROW_HEIGHT }}
-                  className="absolute inset-x-0 flex items-center gap-3 px-2"
+                  className="absolute inset-x-4 flex items-center gap-3 border-t border-rule"
                 >
-                  <span className="w-10 shrink-0 text-right text-xs text-fg-muted tabular-nums">
+                  <span className="w-8 shrink-0 text-xs text-fg-muted">
                     {row + 1}
                   </span>
                   {rule.kind === 'raw' ? (
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs select-text">
+                    <span className="min-w-0 flex-1 truncate select-text">
                       {rule.text}
                     </span>
                   ) : (
-                    <span className="grid min-w-0 flex-1 grid-cols-[6.5rem_minmax(0,1fr)_8rem] items-center gap-2 text-xs">
-                      <span className="truncate text-fg-muted">{rule.type}</span>
-                      <span className="truncate font-mono select-text" title={rule.payload}>
-                        {rule.payload}
+                    <>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate select-text" title={rule.payload}>
+                          {rule.payload}
+                        </span>
+                        <span className="block truncate text-xs text-fg-muted">{rule.type}</span>
                       </span>
-                      <span className="truncate" title={rule.target}>
-                        {rule.target}
+                      <span className="flex max-w-32 shrink-0">
+                        <TargetMark name={rule.target} />
                       </span>
-                    </span>
+                    </>
                   )}
                 </li>
               );
@@ -853,18 +815,18 @@ function ProviderPanel({
             : '底里没有规则集。覆盖规则只能引用底自带的规则集。'}
         </p>
       ) : (
-        <ul aria-label="规则集列表" className="flex flex-col divide-y divide-line">
+        <ul aria-label="规则集列表" className="flex flex-col divide-y divide-rule">
           {providers.map((p) => (
             <li
               key={p.name}
               className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-sm first:pt-0 last:pb-0"
             >
-              <span className="max-w-56 truncate font-medium">{p.name}</span>
+              <span className="max-w-56 truncate">{p.name}</span>
               <span className="text-xs text-fg-muted">
                 {[p.type, p.behavior, p.format].filter((part) => part !== null && part !== '').join(' · ')}
               </span>
               <span
-                className="min-w-0 flex-1 truncate font-mono text-xs text-fg-muted select-text"
+                className="min-w-0 basis-full truncate text-xs text-fg-muted select-text"
                 title={p.url ?? undefined}
               >
                 {p.url ?? '本地文件'}
@@ -893,9 +855,9 @@ function Collapsible({
   const [open, setOpen] = useState(false);
   const id = useId();
   return (
-    <section aria-labelledby={id} className="rounded-xl bg-surface shadow-sm">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 p-2">
-        <h2 id={id} className="text-base font-semibold">
+    <section aria-labelledby={id} className="card py-0">
+      <div className="flex items-center gap-2">
+        <h2 id={id} className="shrink-0 font-semibold">
           <button
             type="button"
             aria-expanded={open}
@@ -903,20 +865,20 @@ function Collapsible({
             onClick={() => {
               setOpen((v) => !v);
             }}
-            className="flex h-11 items-center gap-1.5 rounded-md px-1.5 outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent"
+            className="flex h-12 items-center gap-2"
           >
             <ChevronRight
               aria-hidden
-              size={15}
+              size={16}
               className={['text-fg-muted motion-safe:transition-transform', open ? 'rotate-90' : ''].join(' ')}
             />
             {title}
           </button>
         </h2>
-        <span className="text-xs text-fg-muted">{summary}</span>
+        <span className="min-w-0 truncate text-xs text-fg-muted">{summary}</span>
       </div>
       {open && (
-        <div id={`${id}-body`} className="px-4 pb-4">
+        <div id={`${id}-body`} className="pb-4">
           {children}
         </div>
       )}

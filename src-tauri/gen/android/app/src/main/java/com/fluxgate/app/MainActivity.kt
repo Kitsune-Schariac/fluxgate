@@ -11,10 +11,12 @@ import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.lang.ref.WeakReference
 
 /**
  * 主 Activity（fg-mobile-ui U2，design §4、§7）：
@@ -31,6 +33,8 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    current = WeakReference(this)
+    applySystemBars()
     // 连接归属由 Rust 从后台线程经 JNI 查，得先有 Context（V5）
     OwnerResolver.init(applicationContext)
     // 数据目录必须是最早一批交给 Rust 的东西：Tauri 的 main 跑在 ProcessLifecycleOwner 回调里，
@@ -46,6 +50,15 @@ class MainActivity : TauriActivity() {
     // 这时建不了，留给它的 onDestroy 来通知
     liveCount++
     if (liveCount == 1) NativeBridge.nativeOnActivityCreated()
+  }
+
+  /** enableEdgeToEdge 只看系统深浅色；应用里单独选了主题时，状态栏图标要跟着应用走，否则黑字落在黑底上 */
+  private fun applySystemBars() {
+    val dark = darkTheme ?: return
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+      isAppearanceLightStatusBars = !dark
+      isAppearanceLightNavigationBars = !dark
+    }
   }
 
   override fun onDestroy() {
@@ -196,10 +209,22 @@ class MainActivity : TauriActivity() {
     return if (message != null) "读取配置失败：$message" else "读取配置失败：${e.javaClass.simpleName}"
   }
 
-  private companion object {
-    const val MAX_IMPORT_BYTES = 16 * 1024 * 1024
+  companion object {
+    private const val MAX_IMPORT_BYTES = 16 * 1024 * 1024
 
     /** 已创建、还没销毁的 MainActivity 个数，只在主线程读写 */
-    var liveCount = 0
+    private var liveCount = 0
+
+    /** 界面最近一次报来的主题；null 表示还没报过，先跟随系统。Activity 重建后要接着用，所以放在这里 */
+    private var darkTheme: Boolean? = null
+
+    /** 插件只拿得到第一个 Activity，重建之后要改的是最新这个 */
+    private var current: WeakReference<MainActivity>? = null
+
+    /** 只在主线程调 */
+    fun setDarkTheme(dark: Boolean) {
+      darkTheme = dark
+      current?.get()?.applySystemBars()
+    }
   }
 }

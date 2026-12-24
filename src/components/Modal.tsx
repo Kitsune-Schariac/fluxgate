@@ -10,13 +10,13 @@ import {
   type ReactNode,
 } from 'react';
 
-import { EASE, reducedMotion } from '../desktop/motion';
+import { EASE, reducedMotion } from '../lib/motion';
 import { useBackStack } from '../hooks/useBackStack';
 import { useImeBottom } from '../hooks/useImeBottom';
 import { playExit } from '../lib/exit';
 import { currentShift } from '../lib/paneTransition';
 import { IS_ANDROID } from '../lib/platform';
-import { BUTTON, BUTTON_TALL, PRIMARY_BUTTON, PRIMARY_BUTTON_TALL } from '../lib/styles';
+import { BUTTON, PRIMARY_BUTTON } from '../lib/styles';
 
 /**
  * 弹层自己的关闭入口。Android 上它走 history.back()，这样界面上的「取消」和系统返回键
@@ -280,7 +280,7 @@ export function DialogActions({
       <div className="flex justify-end gap-2 pt-1">
         <button
           type="button"
-          className={IS_ANDROID ? BUTTON_TALL : BUTTON}
+          className={BUTTON}
           disabled={busy}
           onClick={cancel}
         >
@@ -289,17 +289,9 @@ export function DialogActions({
         <button
           type="submit"
           disabled={busy}
-          className={
-            danger
-              ? IS_ANDROID
-                ? [BUTTON_TALL, 'border-danger text-danger'].join(' ')
-                : 'btn btn-danger'
-              : IS_ANDROID
-                ? PRIMARY_BUTTON_TALL
-                : PRIMARY_BUTTON
-          }
+          className={danger ? 'btn btn-danger' : PRIMARY_BUTTON}
         >
-          {busy && <RotateCw aria-hidden size={15} className="motion-safe:animate-spin" />}
+          {busy && <RotateCw aria-hidden size={16} className="motion-safe:animate-spin" />}
           {busy ? busyText : submitText}
         </button>
       </div>

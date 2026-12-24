@@ -17,7 +17,7 @@ import {
 } from '../lib/ipc';
 import { expireText, formatBytes, hostOf, intervalText, relativeTime, usageOf } from '../lib/subscription';
 import { AddDialog, DeleteDialog, EditDialog } from '../pages/subs/dialogs';
-import { BigValue, Meter } from './ui';
+import { BigValue, Meter } from '../components/ui';
 
 type DialogState =
   | { kind: 'add'; url: string }
@@ -310,14 +310,14 @@ function MainCard({
   children: React.ReactNode;
 }) {
   const usage = usageOf(sub);
-  const days = sub.expireAt === null ? null : Math.ceil((sub.expireAt - now) / 86_400);
+  const days = sub.expireAt === null ? null : Math.floor((sub.expireAt - now) / 86_400);
   return (
     <section aria-label={`订阅 ${sub.name}`} className="card p-5">
       <div className="flex items-start gap-4">
         <div className="min-w-0 flex-1">
           <h2 className="flex items-center gap-2">
             <span className={['title truncate', sub.enabled ? '' : 'text-fg-muted'].join(' ')}>{sub.name}</span>
-            {several && <span className="tag font-normal">主订阅</span>}
+            {several && <span className="tag tag-main font-normal">主订阅</span>}
             {sub.kind === 'local' && <span className="tag font-normal">本地</span>}
             {!sub.enabled && <span className="tag font-normal">已停用</span>}
           </h2>
@@ -340,7 +340,7 @@ function MainCard({
           {usage === null ? (
             <p className="py-2 text-fg-muted">订阅没有提供流量信息</p>
           ) : (
-            <p>
+            <p className="flex">
               <BigValue
                 text={formatBytes(usage.total > 0 ? Math.max(0, usage.total - usage.used) : usage.used)}
               />
@@ -351,7 +351,7 @@ function MainCard({
           <div>
             <dt>到期</dt>
             <dd className={days !== null && days <= 7 ? 'text-danger' : ''}>
-              {days === null ? '长期' : days <= 0 ? '已到期' : `${String(days)} 天`}
+              {days === null ? '长期' : days < 0 ? '已到期' : days === 0 ? '不足 1 天' : `${String(days)} 天`}
             </dd>
           </div>
           <div>

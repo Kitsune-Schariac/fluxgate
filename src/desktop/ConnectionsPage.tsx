@@ -8,7 +8,7 @@ import type { RulePrefill } from '../lib/routing';
 import { chainText, filterConnections, formatDuration, formatSpeed, keyText } from '../lib/stats';
 import { formatBytes } from '../lib/subscription';
 import { CloseAllDialog } from '../pages/connections/CloseAllDialog';
-import { SearchField, TargetMark } from './ui';
+import { SearchField, TargetMark } from '../components/ui';
 
 // 内置出站不是代理组，链路里遇到它们不给跳转
 const BUILTIN = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL']);

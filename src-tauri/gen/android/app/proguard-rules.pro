@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# 只有 Rust 经 JNI 按名字调它（src/android/owners.rs），R8 看不到调用方，会当成没用的代码删掉：
+# 调试包不压缩所以正常，正式包里每条连接的应用都成了「未知」
+-keep class com.fluxgate.app.OwnerResolver {
+  public static java.lang.String[] resolve(int[], java.lang.String[], int[], java.lang.String[], int[]);
+}

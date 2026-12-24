@@ -1,12 +1,13 @@
-import { Pencil, Plus, RotateCw, Star, Trash2, type LucideIcon } from 'lucide-react';
+import { Pencil, RotateCw, Trash2, type LucideIcon } from 'lucide-react';
 import {
   useCallback,
   useEffect,
   useState,
-  type ReactNode,
 } from 'react';
 
+import { HeaderActions } from '../components/HeaderActions';
 import { Switch } from '../components/Switch';
+import { Meter } from '../components/ui';
 import { useNow } from '../hooks/useNow';
 import type { RoutingState } from '../hooks/useRouting';
 import { useSubscriptions } from '../hooks/useSubscriptions';
@@ -38,8 +39,6 @@ type DialogState =
   | { kind: 'edit'; sub: Subscription }
   | { kind: 'delete'; sub: Subscription }
   | null;
-
-const CARD = 'rounded-xl bg-surface shadow-sm';
 
 export function SubscriptionsPage() {
   const { state, reload } = useSubscriptions();
@@ -161,17 +160,11 @@ export function SubscriptionsPage() {
 
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <p className="min-w-0 flex-1 text-sm text-fg-muted">
-          {subs.length > 1
-            ? '主订阅决定代理组和规则的来源；其他订阅的节点并入节点库，可以在智能组和规则里使用。'
-            : '导入订阅链接，或直接粘贴分享链接。'}
-        </p>
+      <HeaderActions>
         <button type="button" className={PRIMARY_BUTTON} onClick={openAdd}>
-          <Plus aria-hidden size={15} />
           添加订阅
         </button>
-      </div>
+      </HeaderActions>
 
       {state.status === 'loading' && <p className="text-sm text-fg-muted">读取中…</p>}
       {state.status === 'error' && (
@@ -180,8 +173,8 @@ export function SubscriptionsPage() {
         </p>
       )}
       {state.status === 'ready' && subs.length === 0 && (
-        <section className={[CARD, 'p-6 text-sm text-fg-muted'].join(' ')}>
-          还没有订阅。点「添加订阅」导入订阅链接或粘贴分享链接。
+        <section className="card text-fg-muted">
+          还没有订阅。点右上角「添加订阅」，填订阅链接，或者粘贴分享链接。
         </section>
       )}
       {actionError !== null && (
@@ -190,16 +183,17 @@ export function SubscriptionsPage() {
         </p>
       )}
 
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3">
         {main !== null && (
           <MainCard sub={main} now={now} isMain={subs.length > 1} {...actions(main)} />
         )}
 
         {others.length > 0 && (
-          <section aria-labelledby="other-subs" className={[CARD, 'p-2'].join(' ')}>
-            <h2 id="other-subs" className="px-2.5 pt-2 pb-1 text-base font-semibold">
+          <section aria-labelledby="other-subs" className="card pb-1">
+            <h2 id="other-subs" className="font-semibold">
               其他订阅
             </h2>
+            <p className="text-xs text-fg-muted">只提供节点，可以在智能组和规则里使用</p>
             <ul aria-label="其他订阅" className="flex flex-col">
               {others.map((sub) => (
                 <OtherRow
@@ -281,72 +275,42 @@ function MainCard({
   onDelete,
 }: { sub: Subscription; now: number; isMain: boolean } & RowActions) {
   const usage = usageOf(sub);
-  const days = sub.expireAt === null ? null : Math.ceil((sub.expireAt - now) / 86_400);
+  const days = sub.expireAt === null ? null : Math.floor((sub.expireAt - now) / 86_400);
   return (
-    <section aria-label={`订阅 ${sub.name}`} className={[CARD, 'flex flex-col gap-4 p-5'].join(' ')}>
-      <header className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-        {isMain && (
-          <span className="rounded-md bg-accent px-1.5 text-xs leading-5 font-semibold text-accent-fg">
-            主订阅
-          </span>
-        )}
-        <h2
-          className={['text-xl font-semibold tracking-tight', sub.enabled ? '' : 'text-fg-muted'].join(' ')}
-        >
-          {sub.name}
-        </h2>
-        {sub.kind === 'local' ? (
-          <Badge>本地</Badge>
-        ) : (
-          <span className="truncate font-mono text-xs text-fg-muted">{hostOf(sub.url ?? '')}</span>
-        )}
-        {!sub.enabled && <Badge>已停用</Badge>}
+    <section aria-label={`订阅 ${sub.name}`} className="card flex flex-col gap-3">
+      <header className="flex items-center gap-2">
+        <h2 className={['title truncate', sub.enabled ? '' : 'text-fg-muted'].join(' ')}>{sub.name}</h2>
+        {isMain && <span className="tag tag-main">主订阅</span>}
+        <Tags sub={sub} />
         <span className="flex-1" />
-        <RowButtons sub={sub} onRefresh={onRefresh} onToggle={onToggle} onEdit={onEdit} onDelete={onDelete} />
+        <Switch label={`启用订阅 ${sub.name}`} checked={sub.enabled} onChange={onToggle} />
       </header>
 
-      <dl className="grid grid-cols-3 gap-2">
-        <Stat
-          label={usage !== null && usage.total > 0 ? '剩余流量' : '已用流量'}
-          value={
-            usage === null
+      <dl className="facts justify-between">
+        <div>
+          <dt>{usage !== null && usage.total > 0 ? '剩余流量' : '已用流量'}</dt>
+          <dd>
+            {usage === null
               ? '—'
-              : usage.total > 0
-                ? formatBytes(Math.max(0, usage.total - usage.used))
-                : formatBytes(usage.used)
-          }
-          accent
-        />
-        <Stat
-          label="到期"
-          value={days === null ? '长期' : days <= 0 ? '已到期' : `${String(days)} 天`}
-          danger={days !== null && days <= 7}
-        />
-        <Stat label="节点" value={String(sub.nodeCount)} />
+              : formatBytes(usage.total > 0 ? Math.max(0, usage.total - usage.used) : usage.used)}
+          </dd>
+        </div>
+        <div>
+          <dt>到期</dt>
+          <dd className={days !== null && days <= 7 ? 'text-danger' : ''}>
+            {days === null ? '长期' : days < 0 ? '已到期' : days === 0 ? '不足 1 天' : `${String(days)} 天`}
+          </dd>
+        </div>
+        <div>
+          <dt>节点</dt>
+          <dd>{sub.nodeCount}</dd>
+        </div>
       </dl>
 
       {usage !== null && (
-        <div className="flex flex-col gap-1.5">
-          {usage.ratio !== null && (
-            <span
-              role="meter"
-              aria-label="已用流量"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(usage.ratio * 100)}
-              className="h-1.5 overflow-hidden rounded-full bg-surface-2"
-            >
-              <span
-                className={[
-                  'block h-full rounded-full',
-                  // 用量超过九成才换成警示色
-                  usage.ratio >= 0.9 ? 'bg-danger' : 'bg-accent',
-                ].join(' ')}
-                style={{ width: `${String(Math.max(usage.ratio * 100, 2))}%` }}
-              />
-            </span>
-          )}
-          <p className="flex flex-wrap gap-x-4 text-xs text-fg-muted tabular-nums">
+        <div className="flex flex-col gap-2">
+          {usage.ratio !== null && <Meter label="已用流量" ratio={usage.ratio} />}
+          <p className="flex flex-wrap justify-between gap-x-4 text-xs text-fg-muted">
             <span>
               已用 {formatBytes(usage.used)}
               {usage.total > 0 && ` / ${formatBytes(usage.total)}`}
@@ -356,41 +320,21 @@ function MainCard({
         </div>
       )}
 
-      <p className="text-xs text-fg-muted">
-        {[sub.hasConfig ? '机场完整配置托管' : '按默认模板生成代理组', metaOf(sub, now)].join(' · ')}
-      </p>
       {sub.lastError !== null && (
-        <p role="alert" className="text-xs text-danger">
+        <p role="alert" className="text-xs break-words text-danger">
           最近一次更新失败：{sub.lastError}（已保留上次的节点）
         </p>
       )}
+      <p className="text-xs text-fg-muted">
+        {[sub.hasConfig ? '机场完整配置托管' : '按默认模板生成代理组', metaOf(sub, now)].join(' · ')}
+      </p>
+      <div className="-my-2 flex items-center justify-between gap-3">
+        <span className="min-w-0 truncate text-xs text-fg-muted">
+          {sub.kind === 'remote' ? hostOf(sub.url ?? '') : ''}
+        </span>
+        <RowButtons sub={sub} onRefresh={onRefresh} onEdit={onEdit} onDelete={onDelete} />
+      </div>
     </section>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  accent = false,
-  danger = false,
-}: {
-  label: string;
-  value: string;
-  accent?: boolean;
-  danger?: boolean;
-}) {
-  return (
-    <div className="min-w-0 rounded-lg bg-surface-2 px-3 py-2.5">
-      <dt className="text-xs text-fg-muted">{label}</dt>
-      <dd
-        className={[
-          'truncate text-base font-semibold tabular-nums',
-          danger ? 'text-danger' : accent ? 'text-accent-text' : '',
-        ].join(' ')}
-      >
-        {value}
-      </dd>
-    </div>
   );
 }
 
@@ -413,52 +357,61 @@ function OtherRow({
 } & RowActions) {
   const usage = usageOf(sub);
   return (
-    <li className="flex flex-col gap-1.5 rounded-lg px-2.5 py-2.5 hover:bg-surface-2/50">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className={['truncate text-sm font-semibold', sub.enabled ? '' : 'text-fg-muted'].join(' ')}>
+    <li className="flex flex-col gap-1 border-t border-rule py-2 first:border-t-0">
+      <div className="flex items-center gap-2">
+        <span className={['truncate font-semibold', sub.enabled ? '' : 'text-fg-muted'].join(' ')}>
           {sub.name}
         </span>
-        {sub.kind === 'local' ? (
-          <Badge>本地</Badge>
-        ) : (
-          <span className="truncate font-mono text-xs text-fg-muted">{hostOf(sub.url ?? '')}</span>
+        <Tags sub={sub} />
+        {sub.kind === 'remote' && (
+          <span className="min-w-0 truncate text-xs text-fg-muted">{hostOf(sub.url ?? '')}</span>
         )}
-        {!sub.enabled && <Badge>已停用</Badge>}
         <span className="flex-1" />
-        {canSetMain && (
-          <button type="button" className={BUTTON} disabled={mainBusy} onClick={onSetMain}>
-            <Star aria-hidden size={14} />
-            设为主订阅
-          </button>
-        )}
-        <RowButtons sub={sub} onRefresh={onRefresh} onToggle={onToggle} onEdit={onEdit} onDelete={onDelete} />
+        <Switch label={`启用订阅 ${sub.name}`} checked={sub.enabled} onChange={onToggle} />
       </div>
-      <p className="flex flex-wrap gap-x-3 text-xs text-fg-muted tabular-nums">
-        <span>{metaOf(sub, now)}</span>
-        {usage !== null && (
-          <span>
-            {usage.total > 0
-              ? `剩余 ${formatBytes(Math.max(0, usage.total - usage.used))} / ${formatBytes(usage.total)}`
-              : `已用 ${formatBytes(usage.used)}`}
-          </span>
-        )}
-        {sub.expireAt !== null && <span>{expireText(sub.expireAt, now)}</span>}
-      </p>
+      <p className="text-xs text-fg-muted">{metaOf(sub, now)}</p>
+      {(usage !== null || sub.expireAt !== null) && (
+        <p className="flex flex-wrap gap-x-3 text-xs text-fg-muted">
+          {usage !== null && (
+            <span>
+              {usage.total > 0
+                ? `剩余 ${formatBytes(Math.max(0, usage.total - usage.used))} / ${formatBytes(usage.total)}`
+                : `已用 ${formatBytes(usage.used)}`}
+            </span>
+          )}
+          {sub.expireAt !== null && <span>{expireText(sub.expireAt, now)}</span>}
+        </p>
+      )}
       {sub.lastError !== null && (
-        <p role="alert" className="text-xs text-danger">
+        <p role="alert" className="text-xs break-words text-danger">
           最近一次更新失败：{sub.lastError}（已保留上次的节点）
         </p>
       )}
+      <div className="flex items-center justify-between">
+        {canSetMain ? (
+          <button type="button" className={BUTTON} disabled={mainBusy} onClick={onSetMain}>
+            设为主订阅
+          </button>
+        ) : (
+          <span />
+        )}
+        <RowButtons sub={sub} onRefresh={onRefresh} onEdit={onEdit} onDelete={onDelete} />
+      </div>
     </li>
   );
 }
 
-/** 每个订阅都有的一排操作：启用、更新（本地订阅没有，占位保持对齐）、编辑、删除 */
-function RowButtons({ sub, onRefresh, onToggle, onEdit, onDelete }: { sub: Subscription } & RowActions) {
+/** 更新（本地订阅没有）、编辑、删除 */
+function RowButtons({
+  sub,
+  onRefresh,
+  onEdit,
+  onDelete,
+}: { sub: Subscription } & Omit<RowActions, 'onToggle'>) {
   return (
-    <span className="flex shrink-0 items-center gap-1">
-      <Switch label={`启用订阅 ${sub.name}`} checked={sub.enabled} onChange={onToggle} />
-      {sub.kind === 'remote' ? (
+    // 图标比点击区小，往右让出差的 12px，和卡片内容右边对齐
+    <span className="-mr-3 flex shrink-0">
+      {sub.kind === 'remote' && (
         <IconButton
           icon={RotateCw}
           label={sub.updating ? `正在更新 ${sub.name}` : `更新 ${sub.name}`}
@@ -466,8 +419,6 @@ function RowButtons({ sub, onRefresh, onToggle, onEdit, onDelete }: { sub: Subsc
           disabled={sub.updating}
           onClick={onRefresh}
         />
-      ) : (
-        <span aria-hidden className="w-10" />
       )}
       <IconButton icon={Pencil} label={`编辑 ${sub.name}`} onClick={onEdit} />
       <IconButton icon={Trash2} label={`删除 ${sub.name}`} onClick={onDelete} />
@@ -475,11 +426,12 @@ function RowButtons({ sub, onRefresh, onToggle, onEdit, onDelete }: { sub: Subsc
   );
 }
 
-function Badge({ children }: { children: ReactNode }) {
+function Tags({ sub }: { sub: Subscription }) {
   return (
-    <span className="shrink-0 rounded border border-line px-1.5 text-xs leading-5 text-fg-muted">
-      {children}
-    </span>
+    <>
+      {sub.kind === 'local' && <span className="tag">本地</span>}
+      {!sub.enabled && <span className="tag">已停用</span>}
+    </>
   );
 }
 
@@ -505,7 +457,7 @@ function IconButton({
       onClick={onClick}
       className={ICON_BUTTON}
     >
-      <Icon aria-hidden size={15} className={spinning ? 'motion-safe:animate-spin' : undefined} />
+      <Icon aria-hidden size={16} className={spinning ? 'motion-safe:animate-spin' : undefined} />
     </button>
   );
 }

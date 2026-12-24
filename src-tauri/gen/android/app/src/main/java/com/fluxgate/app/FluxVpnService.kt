@@ -337,7 +337,7 @@ class FluxVpnService : VpnService() {
         return Notification.Builder(this, CHANNEL)
             .setContentTitle("FluxGate")
             .setContentText("VPN 已连接 · 出站模式：$modeLabel")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(

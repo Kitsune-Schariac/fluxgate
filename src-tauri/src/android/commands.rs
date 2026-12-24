@@ -249,6 +249,19 @@ pub async fn request_ignore_battery_optimization(app: AppHandle) -> AppResult<()
     Ok(())
 }
 
+/// 状态栏和导航栏图标的深浅跟随应用主题，不跟随系统。
+#[tauri::command]
+pub async fn set_system_bars(app: AppHandle, dark: bool) -> AppResult<()> {
+    call_vpn_plugin::<serde_json::Value>(
+        &app,
+        "set_system_bars",
+        serde_json::json!({ "dark": dark }),
+    )
+    .await
+    .map_err(AppError::Core)?;
+    Ok(())
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenState {

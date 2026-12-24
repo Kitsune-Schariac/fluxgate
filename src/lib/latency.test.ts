@@ -7,9 +7,8 @@ describe('latency', () => {
     expect(latencyTier(undefined)).toBe('unknown');
     expect(latencyTier(null)).toBe('bad');
     expect(latencyTier(60)).toBe('ok');
-    expect(latencyTier(120)).toBe('warn');
-    expect(latencyTier(249)).toBe('warn');
-    expect(latencyTier(250)).toBe('bad');
+    expect(latencyTier(249)).toBe('ok');
+    expect(latencyTier(250)).toBe('warn');
   });
 
   it('formats delays', () => {

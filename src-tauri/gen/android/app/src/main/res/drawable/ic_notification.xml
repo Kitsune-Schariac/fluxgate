@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏小图标：系统只取轮廓着色，不能用带底色的启动图标 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="800"
+    android:viewportHeight="800">
+  <group android:translateX="-112" android:translateY="-138">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M232,300h560v96H232zM296,396h96v380h-96zM632,396h96v380h-96z" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="64"
+        android:strokeLineCap="round"
+        android:pathData="M168,620c120,-110 240,-110 344,0s224,110 344,0" />
+  </group>
+</vector>

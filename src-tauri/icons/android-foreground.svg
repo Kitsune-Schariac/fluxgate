@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- 安卓会把图标裁成圆形等形状，图形缩到中间的安全区里 -->
+  <g transform="translate(512 512) scale(.7) translate(-512 -538)">
+    <!-- 两根门柱 + 门楣：「Gate」 -->
+    <path d="M232 300h560v96H232z" fill="#ffffff"/>
+    <path d="M296 396h96v380h-96zM632 396h96v380h-96z" fill="#ffffff"/>
+    <!-- 穿门而过的流线：「Flux」 -->
+    <path d="M168 620c120-110 240-110 344 0s224 110 344 0" fill="none" stroke="#93c5fd" stroke-width="64" stroke-linecap="round"/>
+  </g>
+</svg>

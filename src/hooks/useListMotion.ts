@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
 
-import { EASE, reducedMotion } from '../desktop/motion';
+import { EASE, reducedMotion } from '../lib/motion';
 import { currentShift } from '../lib/paneTransition';
 
 const MOVE_MS = 320;

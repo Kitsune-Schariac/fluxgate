@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
-import { growFrom } from './motion';
+import { growFrom } from '../lib/motion';
 
 interface PopoverProps {
   /** 触发它的控件：弹层从这里长出来，关闭后焦点还回去 */
@@ -16,7 +16,7 @@ interface PopoverProps {
 const EDGE = 12;
 const GAP = 8;
 
-/** 非模态弹层。放到 body 下：触发它的路牌自己是一个层叠上下文，留在里面会被别的卡片盖住 */
+/** 非模态弹层。放到 body 下：留在卡片里会被卡片的 overflow 裁掉 */
 export function Popover({ anchor, label, width, maxHeight = 480, onClose, children }: PopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
   const plateRef = useRef<HTMLElement>(null);
@@ -31,8 +31,7 @@ export function Popover({ anchor, label, width, maxHeight = 480, onClose, childr
     const plate = plateRef.current;
     const trigger = anchor.current;
     if (el === null || plate === null) return;
-    // 路牌上的按钮很小，从整块路牌长出来才连得上
-    const from = (trigger?.closest('.sign') ?? trigger)?.getBoundingClientRect() ?? null;
+    const from = trigger?.getBoundingClientRect() ?? null;
     if (from !== null) {
       const { innerWidth, innerHeight } = window;
       const x = from.x + width > innerWidth - EDGE ? from.right - width : from.x;

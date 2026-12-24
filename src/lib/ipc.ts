@@ -948,6 +948,11 @@ export function requestIgnoreBatteryOptimization(): Promise<void> {
   return invoke('request_ignore_battery_optimization');
 }
 
+/** 状态栏图标的深浅跟随应用主题（Android 默认只跟随系统） */
+export function setSystemBars(dark: boolean): Promise<void> {
+  return invoke('set_system_bars', { dark });
+}
+
 export interface ScreenState {
   /** false = 熄屏调度：只探各智能组的当前节点，间隔放大 */
   screenOn: boolean;

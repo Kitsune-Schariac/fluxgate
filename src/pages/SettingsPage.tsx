@@ -1,15 +1,14 @@
 import {
-  Check,
   ChevronRight,
   Download,
   Monitor,
   Moon,
-  Pipette,
   RotateCw,
   Save,
   Sun,
   Upload,
 } from 'lucide-react';
+import { AccentPicker } from '../components/AccentPicker';
 import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 
 import {
@@ -22,7 +21,7 @@ import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
 import { UpdateDetails } from '../components/UpdateDetails';
-import { reducedMotion } from '../desktop/motion';
+import { reducedMotion } from '../lib/motion';
 import type { CoreStatusController } from '../hooks/useCoreStatus';
 import { useRouting } from '../hooks/useRouting';
 import type { ThemeController } from '../hooks/useTheme';
@@ -56,7 +55,6 @@ import {
   type DnsMode,
   type Issue,
 } from '../lib/ipc';
-import { ACCENT_PRESETS, accentColor, readableOn } from '../lib/accent';
 import {
   appListHint,
   batteryHint,
@@ -65,13 +63,7 @@ import {
   permissionText,
 } from '../lib/android';
 import { SCORE_VARIABLES } from '../lib/routing';
-import {
-  BUTTON,
-  BUTTON_TALL,
-  CONTROL,
-  INPUT,
-  PRIMARY_BUTTON,
-} from '../lib/styles';
+import { BUTTON, CONTROL, INPUT, PRIMARY_BUTTON } from '../lib/styles';
 import type { ThemePreference } from '../lib/theme';
 import { BUSY_PHASES, pendingRelease, updateSummary } from '../lib/update';
 
@@ -109,7 +101,7 @@ export function SettingsPage({ theme, core, update, focus, onOpenPerApp }: Setti
 
   return (
     <>
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3">
         {/* 更新在最底下的「关于」里，从标记点进来要能一步到位 */}
         {release !== null && (
           <button
@@ -120,14 +112,14 @@ export function SettingsPage({ theme, core, update, focus, onOpenPerApp }: Setti
                 behavior: reducedMotion() ? 'auto' : 'smooth',
               });
             }}
-            className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-surface px-4 text-left text-sm shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="card flex min-h-12 w-full items-center gap-2 py-0 text-left"
           >
             <span className="min-w-0 flex-1">有新版本 {release.version}</span>
             <ChevronRight aria-hidden size={16} className="shrink-0 text-fg-muted" />
           </button>
         )}
         <Panel title="外观">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col gap-2">
             <span id="theme-label" className="text-sm">
               主题
             </span>
@@ -138,7 +130,10 @@ export function SettingsPage({ theme, core, update, focus, onOpenPerApp }: Setti
               onChange={theme.setPreference}
             />
           </div>
-          <AccentPicker theme={theme} />
+          <div className="mt-3 flex items-center justify-between gap-3 border-t border-rule pt-3">
+            <span className="text-sm">强调色</span>
+            <AccentPicker theme={theme} />
+          </div>
         </Panel>
         {/* Android 专属：VPN 授权、通知、读取应用列表、电池豁免和分应用代理入口（design §5） */}
         <AndroidPanel onOpenPerApp={onOpenPerApp} />
@@ -156,7 +151,7 @@ export function SettingsPage({ theme, core, update, focus, onOpenPerApp }: Setti
               }}
             />
           )}
-          <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3">
+          <div className="mt-3 flex items-center justify-between gap-4 border-t border-rule pt-3">
             <div>
               <p className="text-sm">局域网共享</p>
               <p className="mt-0.5 text-xs text-fg-muted">允许同一局域网的设备通过本机的混合端口上网</p>
@@ -348,7 +343,7 @@ function AndroidPanel({
             vpn?.running !== true && (
               <button
                 type="button"
-                className={BUTTON_TALL}
+                className={BUTTON}
                 disabled={busy !== null}
                 onClick={() => {
                   void authorize();
@@ -369,7 +364,7 @@ function AndroidPanel({
             permissionCanRequest(notification) && (
               <button
                 type="button"
-                className={BUTTON_TALL}
+                className={BUTTON}
                 disabled={busy !== null}
                 onClick={() => {
                   void askNotification();
@@ -390,7 +385,7 @@ function AndroidPanel({
             permissionCanRequest(appList) && (
               <button
                 type="button"
-                className={BUTTON_TALL}
+                className={BUTTON}
                 disabled={busy !== null}
                 onClick={() => {
                   void askAppList();
@@ -412,7 +407,7 @@ function AndroidPanel({
             !battery.ignoring && (
               <button
                 type="button"
-                className={BUTTON_TALL}
+                className={BUTTON}
                 disabled={busy !== null}
                 onClick={() => {
                   void askBattery();
@@ -433,7 +428,7 @@ function AndroidPanel({
           onClick={() => {
             onOpenPerApp?.();
           }}
-          className="flex min-h-14 w-full items-center gap-3 border-t border-line py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex min-h-14 w-full items-center gap-3 border-t border-rule py-2 text-left"
         >
           <span className="min-w-0 flex-1">
             <span className="flex text-sm">
@@ -468,7 +463,7 @@ function SettingRow({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex items-start justify-between gap-3 border-b border-line py-3 last:border-b-0">
+    <div className="flex items-start justify-between gap-3 border-b border-rule py-3 last:border-b-0">
       <div className="min-w-0 flex-1">
         <p className="text-sm">{title}</p>
         {children}
@@ -516,24 +511,24 @@ function AndroidTransferPanel({ onImported }: { onImported: () => void }) {
         </div>
         <button
           type="button"
-          className={BUTTON_TALL}
+          className={BUTTON}
           onClick={() => {
             setExportOpen(true);
           }}
         >
-          <Download aria-hidden size={14} />
+          <Download aria-hidden size={16} />
           导出
         </button>
       </div>
-      <div className="mt-3 flex items-center justify-between gap-4 border-t border-line pt-3">
+      <div className="mt-3 flex items-center justify-between gap-4 border-t border-rule pt-3">
         <div className="min-w-0">
           <p className="text-sm">导入配置</p>
           <p className="mt-0.5 text-xs text-fg-muted">
             整体替换当前的配置，导入前会自动备份；订阅刷新失败时先保留名称快照，之后刷新成功会自动接回
           </p>
         </div>
-        <button type="button" className={BUTTON_TALL} disabled={picking} onClick={chooseImport}>
-          <Upload aria-hidden size={14} />
+        <button type="button" className={BUTTON} disabled={picking} onClick={chooseImport}>
+          <Upload aria-hidden size={16} />
           {picking ? '选择中…' : '导入'}
         </button>
       </div>
@@ -608,7 +603,7 @@ function AboutPanel({ core, update }: { core: CoreStatusController; update: Upda
           disabled={status === null || core.busy}
           onClick={core.restart}
         >
-          <RotateCw aria-hidden size={14} />
+          <RotateCw aria-hidden size={16} />
           重启内核
         </button>
       }
@@ -637,7 +632,7 @@ function AboutPanel({ core, update }: { core: CoreStatusController; update: Upda
           {status.error}
         </p>
       )}
-      <div className="mt-3 border-t border-line">
+      <div className="mt-3 border-t border-rule">
         {/* 单独包一层：SettingRow 自带的下边线会贴着更新说明 */}
         <div>
           <SettingRow
@@ -646,7 +641,7 @@ function AboutPanel({ core, update }: { core: CoreStatusController; update: Upda
             action={
               <button
                 type="button"
-                className={BUTTON_TALL}
+                className={BUTTON}
                 disabled={update.status === null || BUSY_PHASES.includes(update.status.state.phase)}
                 onClick={update.check}
               >
@@ -660,7 +655,7 @@ function AboutPanel({ core, update }: { core: CoreStatusController; update: Upda
           </SettingRow>
         </div>
         <UpdateDetails update={update} />
-        <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+        <div className="flex items-center justify-between gap-3 border-t border-rule pt-3">
           <div className="min-w-0 flex-1">
             <p className="text-sm">自动检查更新</p>
             <p className="mt-0.5 text-xs leading-5 text-fg-muted">
@@ -693,105 +688,6 @@ function coreStateText(status: CoreStatus): string {
   }
 }
 
-const SWATCH = [
-  // 描边：石墨这类深色色块放在深色卡片上会和底色糊在一起
-  'relative flex size-7 shrink-0 items-center justify-center rounded-full border border-line outline-none',
-  // 色块画 28px，热区扩到 36×44：再宽就和旁边的色块抢了（多出的 1px 是边框）
-  "before:absolute before:-inset-x-[5px] before:-inset-y-[9px] before:content-['']",
-  'focus-visible:ring-2 focus-visible:ring-accent-text focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
-].join(' ');
-const SWATCH_SELECTED = 'ring-2 ring-accent-text ring-offset-2 ring-offset-surface';
-
-/** 强调色：8 个预设 + 自定义取色，下面一行预览各类控件在当前颜色下的实际效果 */
-function AccentPicker({ theme }: { theme: ThemeController }) {
-  const current = theme.accent;
-  // 还没选过自定义色时，取色器从一个和预设都不同的橙红开始
-  const customHex = current.kind === 'custom' ? current.color : '#e8590c';
-  const customSelected = current.kind === 'custom';
-
-  return (
-    <div className="mt-3 border-t border-line pt-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p id="accent-label" className="text-sm">
-            强调色
-          </p>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            按钮、开关、进度条、图表和关键数字使用这个颜色
-          </p>
-        </div>
-        <div role="group" aria-labelledby="accent-label" className="flex flex-wrap items-center gap-x-2 gap-y-4">
-          {ACCENT_PRESETS.map((preset) => {
-            const selected = current.kind === 'preset' && current.id === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                aria-label={preset.label}
-                aria-pressed={selected}
-                title={preset.label}
-                onClick={() => {
-                  theme.setAccent({ kind: 'preset', id: preset.id });
-                }}
-                className={[SWATCH, selected ? SWATCH_SELECTED : ''].join(' ')}
-                // 色块本身就是要展示的内容，只能直接用预设的色值
-                style={{ backgroundColor: preset.color }}
-              >
-                {selected && <Check aria-hidden size={14} style={{ color: readableOn(preset.color) }} />}
-              </button>
-            );
-          })}
-          <label
-            title="自定义颜色"
-            className={[
-              SWATCH,
-              'cursor-pointer focus-within:ring-2',
-              'focus-within:ring-accent-text focus-within:ring-offset-2 focus-within:ring-offset-surface',
-              customSelected ? SWATCH_SELECTED : '',
-            ].join(' ')}
-            style={{ backgroundColor: customHex }}
-          >
-            {customSelected ? (
-              <Check aria-hidden size={14} style={{ color: readableOn(customHex) }} />
-            ) : (
-              <Pipette aria-hidden size={14} style={{ color: readableOn(customHex) }} />
-            )}
-            <input
-              type="color"
-              aria-label="自定义强调色"
-              value={customHex}
-              onChange={(e) => {
-                theme.setAccent({ kind: 'custom', color: e.target.value.toLowerCase() });
-              }}
-              className="absolute -inset-x-[5px] -inset-y-[9px] h-11 w-9 cursor-pointer opacity-0"
-            />
-          </label>
-        </div>
-      </div>
-      {/* 预览只是示意，不可交互，读屏跳过 */}
-      <div
-        aria-hidden
-        className="mt-3 flex flex-wrap items-center gap-4 rounded-md bg-surface-2 px-3 py-2.5"
-      >
-        <span className="text-xs text-fg-muted">预览</span>
-        <span className="inline-flex h-7 items-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg">
-          主按钮
-        </span>
-        <span className="relative inline-flex h-5 w-9 items-center rounded-full bg-accent">
-          <span className="inline-block size-4 translate-x-4.5 rounded-full bg-white shadow-sm" />
-        </span>
-        <span className="h-1.5 min-w-24 flex-1 overflow-hidden rounded-full bg-line">
-          <span className="block h-full w-3/5 rounded-full bg-accent" />
-        </span>
-        <span className="text-sm font-semibold text-accent-text tabular-nums">3.4 MB/s</span>
-        <span className="font-mono text-xs text-fg-muted select-text">
-          {accentColor(current).toUpperCase()}
-        </span>
-      </div>
-    </div>
-  );
-}
-
 function PortForm({
   port,
   busy,
@@ -816,7 +712,7 @@ function PortForm({
       <span className="text-xs text-fg-muted">
         HTTP 与 SOCKS5 代理共用的本机端口，浏览器插件、终端代理里填的就是它。范围 1024–65535，保存后立即生效，不需要重启内核
       </span>
-      <div className="mt-1 flex gap-2">
+      <div className="mt-1 flex items-center gap-2">
         <input
           id="mixed-port"
           type="number"
@@ -834,7 +730,7 @@ function PortForm({
           className={[PRIMARY_BUTTON, 'shrink-0'].join(' ')}
           disabled={busy || Number(draft) === port}
         >
-          <Save aria-hidden size={15} />
+          <Save aria-hidden size={16} />
           保存
         </button>
       </div>
@@ -940,7 +836,7 @@ function CompilerSettingsForm({
         <span className="text-xs text-fg-muted">
           切换引擎经各节点访问这个地址来测延迟和失败率；接管组自己没有测速地址时使用它
         </span>
-        <div className="mt-1 flex gap-2">
+        <div className="mt-1 flex items-center gap-2">
           <input
             id="probe-url"
             className={INPUT}
@@ -956,7 +852,7 @@ function CompilerSettingsForm({
             className={[PRIMARY_BUTTON, 'shrink-0'].join(' ')}
             disabled={busy || probeDraft.trim() === settings.probeUrl}
           >
-            <Save aria-hidden size={15} />
+            <Save aria-hidden size={16} />
             保存
           </button>
         </div>
@@ -978,8 +874,7 @@ function CompilerSettingsForm({
           </span>
           <textarea
             className={[
-              'mt-1 min-h-40 w-full rounded-md border border-line bg-surface px-2.5 py-2 font-mono text-xs select-text',
-              'outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              'input mt-1 min-h-40',
             ].join(' ')}
             spellCheck={false}
             value={draft}
@@ -1001,9 +896,9 @@ function CompilerSettingsForm({
             disabled={busy || draft === settings.overrideYaml}
           >
             {busy ? (
-              <RotateCw aria-hidden size={15} className="motion-safe:animate-spin" />
+              <RotateCw aria-hidden size={16} className="motion-safe:animate-spin" />
             ) : (
-              <Save aria-hidden size={15} />
+              <Save aria-hidden size={16} />
             )}
             保存覆写
           </button>
@@ -1124,7 +1019,7 @@ function EngineSettingsForm({
         </p>
       )}
       <details className="text-xs text-fg-muted">
-        <summary className="min-h-11 cursor-pointer py-3.5 outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        <summary className="min-h-11 cursor-pointer py-3.5">
           可用变量与函数
         </summary>
         <ul className="mt-1.5 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
@@ -1225,9 +1120,9 @@ function EngineSettingsForm({
       <div className="flex justify-end">
         <button type="submit" className={PRIMARY_BUTTON} disabled={busy || !dirty}>
           {busy ? (
-            <RotateCw aria-hidden size={15} className="motion-safe:animate-spin" />
+            <RotateCw aria-hidden size={16} className="motion-safe:animate-spin" />
           ) : (
-            <Save aria-hidden size={15} />
+            <Save aria-hidden size={16} />
           )}
           保存
         </button>

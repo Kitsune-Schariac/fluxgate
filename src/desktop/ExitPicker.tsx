@@ -1,4 +1,4 @@
-import { ChevronRight, TriangleAlert } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { useId, useState, type RefObject } from 'react';
 
 import type { DelaysController } from '../hooks/useDelays';
@@ -8,11 +8,12 @@ import { errorMessage, type Node, type Routing } from '../lib/ipc';
 import { compareByLatency } from '../lib/latency';
 import { matchNode } from '../lib/nodes';
 import { followSelection } from '../lib/mainExit';
-import type { ExitView } from './exit';
+import type { ExitView } from '../lib/exitView';
 import { Popover } from './Popover';
-import { Delay, Region, SearchField } from './ui';
+import { PinBroken } from '../components/HomeCards';
+import { Delay, Region, SearchField } from '../components/ui';
 
-/** 点路牌弹出来的出口快切：选节点就地切换，底下能改主出口用哪个组 */
+/** 「换出口」弹出来的出口快切：选节点就地切换，底下能改主出口用哪个组 */
 export function ExitPicker({
   anchor,
   view,
@@ -145,14 +146,5 @@ export function ExitPicker({
         </button>
       )}
     </Popover>
-  );
-}
-
-export function PinBroken({ name }: { name: string }) {
-  return (
-    <p className="flex items-start gap-2 text-xs text-warn">
-      <TriangleAlert aria-hidden size={16} className="shrink-0" />
-      钉选的组「{name}」不在当前配置里，暂时改用兜底规则指向的组
-    </p>
   );
 }

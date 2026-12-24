@@ -6,7 +6,7 @@ import { useSubscriptions } from '../hooks/useSubscriptions';
 import { errorMessage, getTrafficTop, getTrafficTrend, type Dimension, type TrafficTop } from '../lib/ipc';
 import { axisStep, barStarts, bucketize, keyText, rangeOf, type RangeId, type Series } from '../lib/stats';
 import { expireText, formatBytes, usageOf } from '../lib/subscription';
-import { Meter } from './ui';
+import { Meter } from '../components/ui';
 
 const RANGES: readonly SegmentOption<RangeId>[] = [
   { value: 'today', label: '今天' },
@@ -179,8 +179,8 @@ function Trend({ range, series }: { range: RangeId; series: Series }) {
           </div>
         </dl>
         <p aria-hidden className="flex gap-4 text-xs text-fg-muted">
-          <span className="legend [--k:var(--route)]">下载</span>
-          <span className="legend [--k:var(--off)]">上传</span>
+          <span className="legend [--k:var(--chart-down)]">下载</span>
+          <span className="legend [--k:var(--chart-up)]">上传</span>
         </p>
       </div>
       <div
@@ -309,10 +309,7 @@ function Top({ top, dimension }: { top: TrafficTop; dimension: Dimension }) {
               </td>
               <td aria-hidden>
                 <i
-                  className={[
-                    'rank-bar',
-                    r.muted ? 'bg-line-strong' : r.key === 'DIRECT' ? 'bg-direct' : '',
-                  ].join(' ')}
+                  className={['rank-bar', r.muted ? 'bg-line-strong' : ''].join(' ')}
                   style={{ width: `${Math.max(1, ((r.upload + r.download) / biggest) * 100)}%` }}
                 />
               </td>

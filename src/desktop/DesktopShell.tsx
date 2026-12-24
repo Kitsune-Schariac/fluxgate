@@ -18,8 +18,8 @@ import { Bus } from './Bus';
 import { ChainPage } from './ChainPage';
 import { ConnectionsPage } from './ConnectionsPage';
 import { CoreState } from './CoreState';
-import { describeExit } from './exit';
-import { Flip } from './Flip';
+import { describeExit } from '../lib/exitView';
+import { Flip } from '../components/Flip';
 import { HomePage } from './HomePage';
 import { LogsPage } from './LogsPage';
 import { ProxyPage } from './ProxyPage';
@@ -50,7 +50,7 @@ export interface DesktopShellProps {
 
 const SECTIONS: readonly NavSection[] = ['use', 'config', 'observe', 'bottom'];
 
-/** 桌面外壳：左侧导航，顶部总线，其余是页面。根部的 hook 都在 App 里调一次再传进来 */
+/** 桌面外壳：左侧导航，顶栏，其余是页面。根部的 hook 都在 App 里调一次再传进来 */
 export function DesktopShell(props: DesktopShellProps) {
   const { page, onGo, theme, core, traffic, compile, routing, delays, main, onOpenGroup } = props;
   const toast = useToast();
@@ -72,7 +72,7 @@ export function DesktopShell(props: DesktopShellProps) {
           rules: ready.routing.overrideRules.length,
         };
 
-  // 改设置失败时的原因：总线放不下一行错误，交给全局提示
+  // 改设置失败时的原因：顶栏放不下一行错误，交给全局提示
   useEffect(() => {
     if (core.actionError !== null) toast.show(core.actionError, { tone: 'error' });
   }, [core.actionError, toast]);
@@ -134,7 +134,7 @@ export function DesktopShell(props: DesktopShellProps) {
         FluxGate
       </div>
       <Bus
-        home={page === 'home'}
+        page={page}
         core={core}
         traffic={traffic}
         view={view}
@@ -247,6 +247,7 @@ function Page(props: DesktopShellProps & { view: ReturnType<typeof describeExit>
           delays={delays}
           main={main}
           onOpenGroup={props.onOpenGroup}
+          onGo={props.onGo}
         />
       );
   }
@@ -259,17 +260,21 @@ function isEditable(target: EventTarget | null): boolean {
   );
 }
 
-/** 一块高速路牌：绿底白边，路在这里拐弯 */
+/** 应用图标，图形和 src-tauri/icons/source.svg 一致 */
 function BrandMark() {
   return (
-    <svg aria-hidden viewBox="0 0 24 24" className="size-6">
-      <rect width="24" height="24" rx="6" fill="var(--route)" />
-      <rect x="2" y="2" width="20" height="20" rx="4.2" fill="none" stroke="#fff" strokeOpacity=".7" />
+    <svg aria-hidden viewBox="0 0 1024 1024" className="size-6">
+      <rect width="1024" height="1024" rx="224" fill="var(--brand)" />
       <path
-        d="M7.5 18v-5.2c0-2.5 1.7-3.8 3.7-3.8h5M13.6 5.8 16.8 9l-3.2 3.2"
+        d="M232 300h560v96H232zM296 396h96v380h-96zM632 396h96v380h-96z"
+        fill="var(--accent-fg)"
+      />
+      <path
+        d="M168 620c120-110 240-110 344 0s224 110 344 0"
         fill="none"
-        stroke="#fff"
-        strokeWidth="2.2"
+        stroke="var(--brand-flow)"
+        strokeWidth="64"
+        strokeLinecap="round"
       />
     </svg>
   );

@@ -33,8 +33,8 @@ import { indexAtCenters, reorderTo } from '../lib/reorder';
 import { inputOf, parseBaseRule, ruleTypeInfo, targetKey, targetLabel, type RulePrefill } from '../lib/routing';
 import { QuickRuleDialog } from '../pages/rules/QuickRuleDialog';
 import { RuleDialog } from '../pages/rules/RuleDialog';
-import { EASE, reducedMotion } from './motion';
-import { SearchField, TargetMark } from './ui';
+import { EASE, reducedMotion } from '../lib/motion';
+import { SearchField, TargetMark } from '../components/ui';
 
 type Tab = 'mine' | 'base' | 'set';
 type DialogState = { kind: 'service' } | { kind: 'rule'; rule: OverrideRule | null } | null;
@@ -589,12 +589,13 @@ function MyRules({
                 <span className="flex w-24 shrink-0 pl-2">
                   <span className="tag">{ruleTypeInfo(rule.ruleType).label}</span>
                 </span>
-                <span className="rule-payload min-w-0 truncate font-semibold select-text" title={rule.payload}>
-                  {rule.payload}
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="rule-payload truncate select-text" title={rule.payload}>
+                    {rule.payload}
+                  </span>
+                  {rule.noResolve && <span className="shrink-0 text-xs text-fg-muted">不解析域名</span>}
                 </span>
-                {rule.noResolve && <span className="shrink-0 text-xs text-fg-muted">不解析域名</span>}
-                <span aria-hidden className="lead" />
-                <span className="flex max-w-48 shrink-0">
+                <span className="flex w-32 shrink-0 min-[1000px]:w-48">
                   <TargetMark name={targetLabel(rule.target)} onOpen={openTarget(rule.target)} />
                 </span>
                 <span className="reveal keep">
@@ -703,11 +704,10 @@ function BaseRules({
               ) : (
                 <>
                   <span className="w-36 shrink-0 truncate pl-2 text-xs text-fg-muted">{rule.type}</span>
-                  <span className="min-w-0 truncate select-text" title={rule.payload}>
+                  <span className="min-w-0 flex-1 truncate select-text" title={rule.payload}>
                     {rule.payload === '' ? '其余全部流量' : rule.payload}
                   </span>
-                  <span aria-hidden className="lead" />
-                  <span className="flex max-w-48 shrink-0">
+                  <span className="flex w-32 shrink-0 min-[1000px]:w-48">
                     <TargetMark name={rule.target} />
                   </span>
                 </>
@@ -735,7 +735,7 @@ function Providers({ providers, source }: { providers: readonly ProviderView[]; 
       <ul aria-label="规则集">
         {providers.map((p) => (
           <li key={p.name} className="rule rule-base">
-            <span className="w-44 shrink-0 truncate font-semibold select-text" title={p.name}>
+            <span className="w-44 shrink-0 truncate select-text" title={p.name}>
               {p.name}
             </span>
             <span className="w-40 shrink-0 truncate text-xs text-fg-muted">

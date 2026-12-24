@@ -2,7 +2,7 @@ import type { MainExitController } from '../hooks/useMainExit';
 import type { CoreMode, Node, Routing } from '../lib/ipc';
 import { followSelection } from '../lib/mainExit';
 
-/** 路牌上写什么 */
+/** 首页出口卡片（两端）和桌面顶栏的出口按钮写什么 */
 export type ExitView =
   | { kind: 'loading' }
   | { kind: 'stopped' }

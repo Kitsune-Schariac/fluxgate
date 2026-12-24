@@ -1,14 +1,15 @@
-import { Check, Search, ShieldAlert } from 'lucide-react';
+import { Check, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 
 import { Modal, DialogActions } from '../components/Modal';
 import { Panel } from '../components/Panel';
 import { SegmentedControl, type SegmentOption } from '../components/SegmentedControl';
 import { Switch } from '../components/Switch';
+import { SearchField } from '../components/ui';
+import { cachedIcon, requestIcon } from '../hooks/useAndroidApps';
 import { useToast } from '../hooks/useToast';
 import { appListHint } from '../lib/android';
 import {
-  appIcon,
   appListPermission,
   errorMessage,
   listApps,
@@ -33,11 +34,7 @@ import {
   togglePackage,
   visibleRange,
 } from '../lib/perApp';
-import {
-  BUTTON_TALL,
-  INPUT,
-  PRIMARY_BUTTON_TALL,
-} from '../lib/styles';
+import { BUTTON, PRIMARY_BUTTON } from '../lib/styles';
 
 interface PerAppPageProps {
   /**
@@ -58,27 +55,6 @@ const MODE_HINT: Record<PerAppMode, string> = {
   allow: '只有勾选的应用走 VPN，其余应用直连。',
   deny: '勾选的应用不走 VPN，其余应用照常走 VPN。',
 };
-
-// 图标按包名缓存在模块级：页面重进、切模式都不再请求同一个应用（design §6）
-const iconCache = new Map<string, string | null>();
-const iconPending = new Set<string>();
-
-function requestIcon(pkg: string, done: () => void) {
-  if (iconCache.has(pkg) || iconPending.has(pkg)) return;
-  iconPending.add(pkg);
-  appIcon(pkg)
-    .then((icon) => {
-      iconCache.set(pkg, icon);
-    })
-    .catch(() => {
-      // 取不到图标不该让整页报错：缓存成 null，这个应用只显示占位块
-      iconCache.set(pkg, null);
-    })
-    .finally(() => {
-      iconPending.delete(pkg);
-      done();
-    });
-}
 
 /**
  * 分应用代理（design §6）：模式切换、搜索、显示系统应用、虚拟滚动的应用列表、两份名单分开存。
@@ -305,7 +281,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="flex shrink-0 flex-col gap-2 rounded-xl bg-surface p-4 shadow-sm">
+      <div className="card flex shrink-0 flex-col gap-2">
         <span id="per-app-mode-label" className="text-sm font-medium">
           代理范围
         </span>
@@ -329,23 +305,13 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
       )}
 
       <div className="flex shrink-0 items-center gap-2">
-        <label className="relative min-w-0 flex-1">
-          <Search
-            aria-hidden
-            size={15}
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-muted"
-          />
-          <input
-            type="search"
-            value={query}
-            placeholder="搜索应用名或包名"
-            aria-label="搜索应用"
-            onChange={(e) => {
-              setQuery(e.target.value);
-            }}
-            className={[INPUT, 'pl-8'].join(' ')}
-          />
-        </label>
+        <SearchField
+          label="搜索应用"
+          placeholder="应用名或包名"
+          className="min-w-0 flex-1"
+          value={query}
+          onChange={setQuery}
+        />
         <label className="flex shrink-0 items-center gap-2 text-xs text-fg-muted">
           <Switch
             label="显示系统应用"
@@ -359,12 +325,12 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
       {appList === 'denied' && (
         <Panel title="需要先允许读取应用列表">
           <p className="flex items-start gap-2 text-xs leading-5 text-fg-muted">
-            <ShieldAlert aria-hidden size={15} className="mt-0.5 shrink-0 text-warn" />
+            <ShieldAlert aria-hidden size={16} className="mt-0.5 shrink-0 text-warn" />
             <span>{appListHint(appList)}</span>
           </p>
           <button
             type="button"
-            className={[BUTTON_TALL, 'mt-3'].join(' ')}
+            className={[BUTTON, 'mt-3'].join(' ')}
             onClick={() => {
               void allowAppList();
             }}
@@ -390,7 +356,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
           onScroll={(e) => {
             setScrollTop(e.currentTarget.scrollTop);
           }}
-          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface"
+          className="card relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-0"
         >
           <p className="sr-only" aria-live="polite">
             共 {shownApps.length} 个应用
@@ -405,7 +371,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
               <ul style={{ transform: `translateY(${range.start * PER_APP_ROW_HEIGHT}px)` }}>
                 {rows.map((app) => {
                   const checked = selected.has(app.package);
-                  const icon = iconCache.get(app.package);
+                  const icon = cachedIcon(app.package);
                   return (
                     <li key={app.package} style={{ height: PER_APP_ROW_HEIGHT }}>
                       <button
@@ -417,8 +383,8 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
                           toggle(app.package);
                         }}
                         className={[
-                          'flex h-full w-full items-center gap-3 px-3 text-left outline-none',
-                          'focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60',
+                          'flex h-full w-full items-center gap-3 px-3 text-left',
+                          'disabled:cursor-not-allowed disabled:opacity-60',
                           'hover:bg-surface-2 motion-safe:transition-colors',
                         ].join(' ')}
                       >
@@ -441,10 +407,10 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
                           aria-hidden
                           className={[
                             'flex size-5 shrink-0 items-center justify-center rounded-md border',
-                            checked ? 'border-accent bg-accent text-accent-fg' : 'border-line',
+                            checked ? 'border-accent bg-accent text-accent-fg' : 'border-off-ring',
                           ].join(' ')}
                         >
-                          {checked && <Check size={14} strokeWidth={3} />}
+                          {checked && <Check size={16} strokeWidth={3} />}
                         </span>
                       </button>
                     </li>
@@ -466,7 +432,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
           type="button"
           disabled={draft === null || !canSave(draft) || saving}
           onClick={save}
-          className={[PRIMARY_BUTTON_TALL, 'w-full justify-center'].join(' ')}
+          className={[PRIMARY_BUTTON, 'w-full justify-center'].join(' ')}
         >
           {saving ? '正在保存…' : '保存'}
         </button>
@@ -521,7 +487,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                className={BUTTON_TALL}
+                className={BUTTON}
                 onClick={() => {
                   setConfirmLeave(false);
                   leaveProceed.current = null;
@@ -529,7 +495,7 @@ export function PerAppPage({ onBeforeLeave }: PerAppPageProps) {
               >
                 继续编辑
               </button>
-              <button type="button" className={PRIMARY_BUTTON_TALL} onClick={discard}>
+              <button type="button" className={PRIMARY_BUTTON} onClick={discard}>
                 放弃修改
               </button>
             </div>

@@ -1,7 +1,7 @@
-import { CircleAlert, Link2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { CircleAlert, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
-import { RegionBadge } from '../../components/RegionBadge';
+import { Region } from '../../components/ui';
 import {
   clearNodeFront,
   errorMessage,
@@ -22,7 +22,7 @@ interface ChainPanelProps {
 
 type DialogState = { kind: 'new' } | { kind: 'edit'; chain: ChainView } | null;
 
-/** 代理页右栏的链式面板：集中列出所有链，改设置不用在几百个节点里翻 */
+/** 手机代理页选「链式代理」时的面板：集中列出所有链，改设置不用在几百个节点里翻 */
 export function ChainPanel({ chains, nodes, groups, onChanged }: ChainPanelProps) {
   const [dialog, setDialog] = useState<DialogState>(null);
   const [busy, setBusy] = useState<number | null>(null);
@@ -43,14 +43,9 @@ export function ChainPanel({ chains, nodes, groups, onChanged }: ChainPanelProps
   };
 
   return (
-    <section
-      aria-label="链式代理"
-      className="flex flex-col gap-3 rounded-xl bg-surface p-4 shadow-sm"
-    >
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h2 className="text-base font-semibold">链式代理</h2>
-        <span className="text-xs text-fg-muted">{chains.length} 条</span>
-        <span className="flex-1" />
+    <section aria-label="链式代理" className="card card-list">
+      <header className="card-head">
+        <h2>{chains.length} 条链</h2>
         <button
           type="button"
           className={BUTTON}
@@ -58,25 +53,24 @@ export function ChainPanel({ chains, nodes, groups, onChanged }: ChainPanelProps
             setDialog({ kind: 'new' });
           }}
         >
-          <Plus aria-hidden size={14} />
+          <Plus aria-hidden size={16} />
           新增
         </button>
       </header>
 
       {error !== null && (
-        <p role="alert" className="flex items-start gap-1.5 text-xs text-danger">
-          <CircleAlert aria-hidden size={13} className="mt-0.5 shrink-0" />
+        <p role="alert" className="flex items-start gap-2 pb-3 text-xs text-danger">
+          <CircleAlert aria-hidden size={16} className="shrink-0" />
           <span className="min-w-0 break-words">{error}</span>
         </p>
       )}
 
       {chains.length === 0 ? (
-        <p className="flex items-start gap-1.5 text-sm text-fg-muted">
-          <Link2 aria-hidden size={14} className="mt-0.5 shrink-0" />
+        <p className="pb-3 text-fg-muted">
           给自建或住宅 IP 节点设一个前置，流量先经前置再从它出去。
         </p>
       ) : (
-        <ul className="flex flex-col gap-0.5" aria-label="链式代理列表">
+        <ul aria-label="链式代理列表">
           {chains.map((chain) => {
             const node = nodesByName.get(chain.nodeName) ?? null;
             const blocked = chain.blocked !== null;
@@ -92,80 +86,65 @@ export function ChainPanel({ chains, nodes, groups, onChanged }: ChainPanelProps
                   : '自己设置'
                 : '订阅自带';
             return (
-              <li
-                key={String(chain.nodeId)}
-                className="flex flex-col gap-1 rounded-lg px-2.5 py-2"
-              >
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <RegionBadge region={node?.region ?? null} />
-                  <span className="min-w-0 truncate text-sm font-semibold">{chain.nodeName}</span>
-                  <span aria-hidden className="text-fg-muted">
-                    →
+              <li key={String(chain.nodeId)} className="flex flex-col gap-1 border-t border-rule py-2">
+                <div className="flex items-center gap-3">
+                  <Region code={node?.region} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{chain.nodeName}</span>
+                    <span
+                      className={['block truncate text-xs', blocked ? 'text-danger' : 'text-fg-muted'].join(' ')}
+                    >
+                      {chain.nodeMissing ? '落地节点已不在订阅里' : `先经 ${frontText}`}
+                    </span>
                   </span>
-                  <span
-                    className={[
-                      'min-w-0 truncate text-sm',
-                      blocked ? 'text-danger' : '',
-                      chain.nodeMissing ? 'text-fg-muted' : '',
-                    ].join(' ')}
-                  >
-                    {chain.nodeMissing ? '落地节点已不在订阅里' : frontText}
-                  </span>
-                  <span className="ml-auto flex shrink-0 items-center gap-1">
+                  {chain.nodeMissing ? (
+                    <span className="tag tag-warn">不下发</span>
+                  ) : blocked ? (
+                    <span className="tag tag-bad">已拦截</span>
+                  ) : null}
+                  <span className="-mr-3 flex shrink-0">
                     {!chain.nodeMissing && (
                       <button
                         type="button"
                         aria-label={`修改「${chain.nodeName}」的链式代理`}
-                        title="修改"
                         className={ICON_BUTTON}
                         disabled={busy !== null}
                         onClick={() => {
                           setDialog({ kind: 'edit', chain });
                         }}
                       >
-                        <Pencil aria-hidden size={15} />
+                        <Pencil aria-hidden size={16} />
                       </button>
                     )}
                     {chain.target !== null && (
                       <button
                         type="button"
                         aria-label={`清除「${chain.nodeName}」的链式代理设置`}
-                        title="清除设置"
                         className={ICON_BUTTON}
                         disabled={busy !== null}
                         onClick={() => {
                           clear(chain);
                         }}
                       >
-                        <Trash2 aria-hidden size={15} />
+                        <Trash2 aria-hidden size={16} />
                       </button>
                     )}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
-                  <span className="text-fg-muted">{source}</span>
-                  {chain.nodeMissing ? (
-                    <span className="text-warn">不下发</span>
-                  ) : blocked ? (
-                    <span className="text-danger">已拦截</span>
-                  ) : (
-                    <span className="text-ok">生效</span>
-                  )}
+                {/* 和名称对齐：地区代码 28 加间距 12 */}
+                <div className="flex flex-col gap-1 pl-10 text-xs break-words text-fg-muted">
+                  <p>
+                    {source}
+                    {!chain.nodeMissing && !blocked && <span className="ml-2 text-ok">生效</span>}
+                  </p>
                   {chain.excludedFrom.length > 0 && (
-                    <span className="text-fg-muted">
-                      已从{chain.excludedFrom.map((name) => `「${name}」`).join('、')}剔除
-                    </span>
+                    <p>已从{chain.excludedFrom.map((name) => `「${name}」`).join('、')}剔除</p>
                   )}
                   {chain.directInFront && (
-                    <span className="text-warn">前置组里有 DIRECT，选中它时落地会直连</span>
+                    <p className="text-warn">前置组里有 DIRECT，选中它时落地会直连</p>
                   )}
+                  {chain.blocked !== null && <p className="text-danger">{chain.blocked}</p>}
                 </div>
-                {chain.blocked !== null && (
-                  <p className="flex items-start gap-1.5 text-xs text-danger">
-                    <CircleAlert aria-hidden size={13} className="mt-0.5 shrink-0" />
-                    <span className="min-w-0 break-words">{chain.blocked}</span>
-                  </p>
-                )}
               </li>
             );
           })}

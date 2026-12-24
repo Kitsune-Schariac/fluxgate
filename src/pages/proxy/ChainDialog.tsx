@@ -111,8 +111,9 @@ export function ChainDialog({ chain, nodes, groups, onClose, onSaved }: ChainDia
             订阅自带的前置是「{chain.subscriptionFront}」，保存后会被这次设置覆盖，清除设置即恢复。
           </p>
         )}
-        {/* 窗口矮时内容区会滚动，操作条贴在底部，不用滚到底才能保存 */}
-        <div className="sticky bottom-0 bg-surface pt-1">
+        {/* 窗口矮时内容区会滚动，操作条贴在底部，不用滚到底才能保存。
+            sticky 停在内容区的下内边距之上，负边距把那一条也盖住，不然列表的字会从按钮下面露出来 */}
+        <div className="sticky -bottom-4 -mb-4 bg-surface pt-1 pb-4 sm:-bottom-5 sm:-mb-5 sm:pb-5">
           <DialogActions
             busy={busy}
             busyText="正在保存"
