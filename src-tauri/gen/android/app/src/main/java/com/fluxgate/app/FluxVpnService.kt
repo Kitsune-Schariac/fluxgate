@@ -15,6 +15,7 @@ import android.os.Build
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -47,20 +48,61 @@ class FluxVpnService : VpnService() {
         @Volatile
         var mode = "rule"
 
+        /** 当前每秒上下行字节，通知标题用 */
+        @Volatile
+        private var upRate = 0L
+
+        @Volatile
+        private var downRate = 0L
+
         /** 服务实例：插件要在没有 Invoke 的情况下刷新通知，只能从这里找 */
         @Volatile
         private var instance: FluxVpnService? = null
+
+        /**
+         * 刷新通知和「标记为已停止」互斥：速率从 Rust 的后台线程过来，要是在 stopForeground 之后才
+         * notify，会留下一条划不掉、点断开也没反应的通知。
+         */
+        private val notifyLock = Any()
 
         /** 插件命令 `vpn_notify`：Rust 的模式变了就刷新通知；服务没在跑时只记下模式 */
         @JvmStatic
         fun updateMode(next: String) {
             mode = next
-            instance?.let { service ->
-                if (running) {
+            refreshNotification()
+        }
+
+        /** Rust 每秒经 JNI 调一次（`src/android/mod.rs` 的 `watch_rate`），改签名要同步改 proguard-rules.pro */
+        @JvmStatic
+        fun updateRate(up: Long, down: Long) {
+            // 空闲时一直是 0，没变化就不打扰系统
+            if (up == upRate && down == downRate) return
+            upRate = up
+            downRate = down
+            refreshNotification()
+        }
+
+        private fun refreshNotification() {
+            synchronized(notifyLock) {
+                val service = instance
+                if (running && service != null) {
                     service.getSystemService(NotificationManager::class.java)
                         .notify(NOTIFICATION_ID, service.buildNotification())
                 }
             }
+        }
+
+        /** 与界面的 `formatBytes` 同一套规则：1024 进制，不到 100 时最多一位小数 */
+        private fun formatSpeed(bytesPerSec: Long): String {
+            val units = arrayOf("B", "KB", "MB", "GB")
+            var value = bytesPerSec.toDouble()
+            var unit = 0
+            while (value >= 1024 && unit < units.lastIndex) {
+                value /= 1024
+                unit++
+            }
+            val number = String.format(Locale.ROOT, if (value >= 100 || unit == 0) "%.0f" else "%.1f", value)
+            return "${number.removeSuffix(".0")} ${units[unit]}/s"
         }
     }
 
@@ -72,6 +114,8 @@ class FluxVpnService : VpnService() {
     // 建接口进行中：连着点两次「连接」不能建两条 TUN
     @Volatile
     private var establishing = false
+    // 通知的排序时间固定成连接时刻：每秒刷新都用新时间的话，它会不停跳到其他通知前面
+    private var connectedAt = 0L
 
     // 熄屏 / 亮屏要通知引擎降频（M9）：这两个广播只有动态注册的接收方能收到
     private val screenReceiver = object : BroadcastReceiver() {
@@ -146,8 +190,10 @@ class FluxVpnService : VpnService() {
         if (running) {
             NativeBridge.nativeOnTunClosed()
         }
-        running = false
-        instance = null
+        synchronized(notifyLock) {
+            running = false
+            instance = null
+        }
         try {
             unregisterReceiver(screenReceiver)
         } catch (e: IllegalArgumentException) {
@@ -295,6 +341,10 @@ class FluxVpnService : VpnService() {
     }
 
     private fun startForegroundCompat() {
+        connectedAt = System.currentTimeMillis()
+        // 上一次连接留下的速率不能带进这一次
+        upRate = 0
+        downRate = 0
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW).apply {
@@ -315,7 +365,7 @@ class FluxVpnService : VpnService() {
         }
     }
 
-    /** 连接状态 + 当前出站模式，带「切换模式」「断开」两个动作（父任务 design §7） */
+    /** 标题是实时速率（收起时也看得到），正文是连接状态 + 当前出站模式，带「切换模式」「断开」两个动作（父任务 design §7） */
     private fun buildNotification(): Notification {
         val modeLabel = when (mode) {
             "global" -> "全局"
@@ -335,8 +385,10 @@ class FluxVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("FluxGate")
-            .setContentText("VPN 已连接 · 出站模式：$modeLabel")
+            .setContentTitle("↓ ${formatSpeed(downRate)}   ↑ ${formatSpeed(upRate)}")
+            .setContentText("已连接 · $modeLabel")
+            .setWhen(connectedAt)
+            .setOnlyAlertOnce(true)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(open)
             .setOngoing(true)
@@ -358,7 +410,7 @@ class FluxVpnService : VpnService() {
         if (running) {
             NativeBridge.nativeOnTunClosed()
         }
-        running = false
+        synchronized(notifyLock) { running = false }
         NativeBridge.nativeOnVpnError(message)
         // onRevoke 时服务可能还没 startForeground 过，stopForeground 是空操作
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -368,7 +420,7 @@ class FluxVpnService : VpnService() {
     private fun stopVpn(reason: String) {
         Log.i(TAG, "停止 VPN：$reason")
         stopped = true
-        running = false
+        synchronized(notifyLock) { running = false }
         NativeBridge.nativeOnTunClosed()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

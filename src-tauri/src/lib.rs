@@ -124,6 +124,9 @@ pub fn run() {
             // 出站模式变化后刷新通知栏的文案（R3）：界面上改设置与通知栏按钮都走这条
             #[cfg(target_os = "android")]
             android::watch_mode(app.handle(), core.core());
+            // 通知标题里的实时速率
+            #[cfg(target_os = "android")]
+            android::watch_rate(core.core());
             // 命令按类型从 managed state 取：各 Manager 自己，再加上 Core（应用信息要读数据目录）
             app.manage(Arc::clone(core.compiler()));
             app.manage(Arc::clone(core.core()));

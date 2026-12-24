@@ -25,3 +25,8 @@
 -keep class com.fluxgate.app.OwnerResolver {
   public static java.lang.String[] resolve(int[], java.lang.String[], int[], java.lang.String[], int[]);
 }
+
+# 同上：通知里的实时速率由 Rust 调（src/android/mod.rs 的 watch_rate）
+-keep class com.fluxgate.app.FluxVpnService {
+  public static void updateRate(long, long);
+}

@@ -15,18 +15,19 @@ mod platform;
 pub use platform::AndroidPlatform;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use fluxgate_core::core::{CoreManager, Mode, SettingsPatch};
+use fluxgate_core::core::{CoreManager, Mode, SettingsPatch, api};
 use fluxgate_core::engine::EngineManager;
 use fluxgate_core::error::{AppError, AppResult};
 use fluxgate_core::runtime;
-use jni::JNIEnv;
-use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint};
+use jni::objects::{GlobalRef, JClass, JString, JValue};
+use jni::sys::{jboolean, jint, jlong};
+use jni::{JNIEnv, JavaVM};
 use tauri::plugin::PluginHandle;
 use tauri::{AppHandle, Emitter, Manager, Wry};
+use tokio::sync::watch;
 
 /// Kotlin `NativeBridge.nativeInit` 在 Tauri 初始化之前交过来的 `Context.filesDir`。
 ///
@@ -45,6 +46,12 @@ const REBUILD_INTERVAL: Duration = Duration::from_millis(50);
 const REBUILD_ATTEMPTS: u32 = 60;
 /// VpnService 回调没有 Tauri 参数，只能通过这个单例找到托管方。
 static PLATFORM: OnceLock<Arc<AndroidPlatform>> = OnceLock::new();
+/// Kotlin 的 `FluxVpnService` 类：后台线程找不到应用自己的类，在 `nativeInit`（主线程）里存下来。
+static SERVICE_CLASS: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
+/// 屏幕是否亮着，默认亮屏。引擎自己也记了一份，这份是给 [`watch_rate`] 等变化用的
+static SCREEN_ON: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::Sender::new(true));
+/// 速率订阅断开（内核重启、VPN 断开）后隔多久再连
+const RATE_RECONNECT: Duration = Duration::from_secs(1);
 /// 「用 FluxGate 打开」收到的配置文本（design §7）：Kotlin 在后台读好文件后交过来，
 /// 前端启动 / 回到前台时取走。Err 是读取失败（读不了、超过 16 MiB），前端直接提示。
 static PENDING_IMPORT: Mutex<Option<Result<String, String>>> = Mutex::new(None);
@@ -151,6 +158,18 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeInit(
     if let Err(e) = owners::init(&mut env) {
         tracing::error!(error = %e, "初始化连接归属查询失败");
     }
+    if SERVICE_CLASS.get().is_none() {
+        let class = env
+            .find_class("com/fluxgate/app/FluxVpnService")
+            .and_then(|class| env.new_global_ref(class))
+            .and_then(|class| Ok((env.get_java_vm()?, class)));
+        match class {
+            Ok(class) => {
+                let _ = SERVICE_CLASS.set(class);
+            }
+            Err(e) => tracing::error!(error = %e, "初始化通知速率失败"),
+        }
+    }
 }
 
 /// `MainActivity.onCreate` 在 Tauri 初始化之后（Activity 重建时）通知这里。
@@ -216,7 +235,7 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnTunClosed(
 
 /// `NativeBridge.nativeOnScreen(on)`：服务的熄屏 / 亮屏广播（M9）。
 ///
-/// 只改引擎里的一个布尔，只做内存操作，可以在 Kotlin 主线程上直接跑。
+/// 只改两个布尔，只做内存操作，可以在 Kotlin 主线程上直接跑。
 #[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnScreen(
@@ -224,6 +243,7 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnScreen(
     _class: JClass<'_>,
     on: jboolean,
 ) {
+    SCREEN_ON.send_replace(on != 0);
     if let Some(app) = APP_HANDLE.get() {
         app.state::<Arc<EngineManager>>().set_screen(on != 0);
     }
@@ -289,6 +309,54 @@ pub fn watch_mode(app: &AppHandle, core: &Arc<CoreManager>) {
             }
         }
     });
+}
+
+/// 通知里的实时速率：亮屏期间订阅内核的 `/traffic`（每秒一条），逐条交给 Kotlin。
+///
+/// 不复用概览页那份订阅，它只在页面打开时存在，而通知在应用划掉之后还要更新。
+/// 熄屏就断开：没人看，每秒唤醒一次白费电。
+pub fn watch_rate(core: &Arc<CoreManager>) {
+    let core = Arc::clone(core);
+    let mut screen = SCREEN_ON.subscribe();
+    runtime().spawn(async move {
+        loop {
+            // 发送端是静态变量，不会关闭；真关了也只是不再更新
+            if screen.wait_for(|on| *on).await.is_err() {
+                break;
+            }
+            if let Some(ep) = core.endpoint().await {
+                tokio::select! {
+                    _ = api::stream_traffic(&ep, |rate| notify_rate(rate.up, rate.down)) => {}
+                    _ = screen.wait_for(|on| !*on) => {}
+                }
+                // 内核断开后不会再有新的一条，不归零就会一直显示断开前的速率
+                notify_rate(0, 0);
+            }
+            tokio::time::sleep(RATE_RECONNECT).await;
+        }
+    });
+}
+
+/// 直接走 JNI 而不是插件命令：插件命令要经过 Activity 的事件循环，应用被划掉后不一定有人处理。
+fn notify_rate(up: u64, down: u64) {
+    let Some((vm, class)) = SERVICE_CLASS.get() else {
+        return;
+    };
+    let mut env = match vm.attach_current_thread() {
+        Ok(env) => env,
+        Err(e) => {
+            tracing::debug!(error = %e, "附加到 Java 线程失败");
+            return;
+        }
+    };
+    let args = [up, down].map(|v| JValue::Long(jlong::try_from(v).unwrap_or(jlong::MAX)));
+    if let Err(e) = env.call_static_method(class, "updateRate", "(JJ)V", &args) {
+        // jni-rs 只报错不清理：异常挂在当前线程上的话，下一次 JNI 调用会直接失败
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        tracing::debug!(error = %e, "刷新通知里的速率失败");
+    }
 }
 
 /// 服务里的失败（授权被撤销、`establish` 返回 null、被别的 VPN 抢占）走这里告诉界面。
