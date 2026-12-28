@@ -45,7 +45,7 @@ export function ExportDialog({ onClose, onDone }: { onClose: () => void; onDone:
     <Modal title="导出配置" busy={busy} onClose={onClose}>
       <form className="flex flex-col gap-3" onSubmit={submit}>
         <p className="text-sm">
-          导出的文件里有订阅链接和其中的 token，等同于密码，请不要发给别人。
+          导出的文件里有订阅链接和其中的 token，还有组网的网络密钥，等同于密码，请不要发给别人。
         </p>
         <p className="text-xs text-fg-muted">
           文件里包含订阅、覆盖规则、智能组、链式代理和相关设置；节点、探测样本、流量统计和桌面专属设置不带。
@@ -91,7 +91,7 @@ export function AndroidExportDialog({ onClose, onDone }: { onClose: () => void; 
     <Modal title="导出配置" busy={busy} onClose={onClose}>
       <form className="flex flex-col gap-3" onSubmit={submit}>
         <p className="text-sm">
-          导出的文件里有订阅链接和其中的 token，等同于密码，请不要发给别人。
+          导出的文件里有订阅链接和其中的 token，还有组网的网络密钥，等同于密码，请不要发给别人。
         </p>
         <p className="text-xs text-fg-muted">
           文件里包含订阅、覆盖规则、智能组、链式代理和相关设置；节点、探测样本、流量统计和桌面专属设置不带。

@@ -71,6 +71,42 @@ export function getCoreStatus(): Promise<CoreStatus> {
   return invoke<CoreStatus>('get_core_status');
 }
 
+/** 对应 Rust 的 mesh::MeshSettings */
+export interface MeshSettings {
+  enabled: boolean;
+  /** `tcp://主机:端口` */
+  server: string;
+  networkName: string;
+  networkSecret: string;
+  /** 带前缀长度，如 `10.144.77.3/24` */
+  virtualIp: string;
+  allowAccess: boolean;
+}
+
+/** offline：组网开着，但内核没在运行（Android 上是 VPN 没连） */
+export type MeshStatus =
+  | { state: 'disabled' | 'offline' | 'connecting' | 'connected' }
+  | { state: 'failed'; reason: string };
+
+export interface MeshView {
+  settings: MeshSettings;
+  status: MeshStatus;
+}
+
+export function getMesh(): Promise<MeshView> {
+  return invoke<MeshView>('get_mesh');
+}
+
+export function saveMesh(settings: MeshSettings): Promise<MeshView> {
+  return invoke<MeshView>('save_mesh', { settings });
+}
+
+export function onMeshStatus(handler: (status: MeshStatus) => void): Promise<UnlistenFn> {
+  return listen<MeshStatus>('mesh-status', (event) => {
+    handler(event.payload);
+  });
+}
+
 export function updateCoreSettings(patch: SettingsPatch): Promise<CoreStatus> {
   return invoke<CoreStatus>('update_core_settings', { patch });
 }

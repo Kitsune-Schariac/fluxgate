@@ -14,6 +14,7 @@ import type { CompileStatus, Issue } from '../lib/ipc';
 import type { RulePrefill } from '../lib/routing';
 import { pendingRelease } from '../lib/update';
 import { NAV_ITEMS, type NavItem, type NavSection, type PageId } from '../navigation';
+import { MeshPage } from '../pages/MeshPage';
 import { Bus } from './Bus';
 import { ChainPage } from './ChainPage';
 import { ConnectionsPage } from './ConnectionsPage';
@@ -222,6 +223,17 @@ function Page(props: DesktopShellProps & { view: ReturnType<typeof describeExit>
       );
     case 'subs':
       return <SubscriptionsPage />;
+    case 'mesh':
+      return (
+        <>
+          <div className="bar">
+            <h1 className="title">组网</h1>
+          </div>
+          <div className="page-scroll">
+            <MeshPage core={core} />
+          </div>
+        </>
+      );
     case 'stats':
       return <StatsPage />;
     case 'logs':

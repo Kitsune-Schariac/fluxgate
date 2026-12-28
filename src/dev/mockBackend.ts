@@ -1,7 +1,7 @@
 // 开发用的假后端：在普通浏览器里打开 `pnpm dev` 就能看到全部页面，不用起 Tauri 和内核。
 // 只由 main.tsx 在开发模式、且不在 Tauri 里时动态加载，生产构建不会带上。
 // 用 URL 的 ?scene= 换场景：off（没接管流量）、empty（没有订阅）、fault（内核故障）、many（500 条连接）、nodes（200 多个节点）、noproc（没开识别进程）、noapps（手机没给读应用列表权限）、
-// update（有新版本，能走完下载）、updatefail（检查和下载都失败）
+// update（有新版本，能走完下载）、updatefail（检查和下载都失败）、mesh（组网已连接）、meshfail（组网连不上）
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 
@@ -13,6 +13,8 @@ import type {
   CoreStatus,
   GroupView,
   LogEntry,
+  MeshSettings,
+  MeshStatus,
   Node,
   NodeEval,
   OverrideRule,
@@ -211,6 +213,19 @@ let core: CoreStatus = {
   tunAvailable: true,
   error: null,
 };
+const meshOn = scene === 'mesh' || scene === 'meshfail';
+let mesh: MeshSettings = {
+  enabled: meshOn, server: meshOn ? 'tcp://mesh.example.com:11010' : '', networkName: meshOn ? 'home' : '',
+  networkSecret: meshOn ? 'demo-secret' : '', virtualIp: meshOn ? '10.144.77.3/24' : '', allowAccess: false,
+};
+let meshStatus: MeshStatus =
+  scene === 'mesh' ? { state: 'connected' }
+  : scene === 'meshfail' ? { state: 'failed', reason: '服务器断开了连接，请检查网络名和网络密钥' }
+  : { state: 'disabled' };
+const setMeshStatus = (next: MeshStatus) => {
+  meshStatus = next;
+  void emit('mesh-status', next);
+};
 let compile: CompileStatus = {
   state: 'ok', issues: [], pending: false, appliedAt: now() - 600,
   warnings: [
@@ -401,6 +416,15 @@ const handlers: Record<string, (args: Args) => unknown> = {
   get_core_status: () => core,
   update_core_settings: ({ patch }) => (core = { ...core, settings: { ...core.settings, ...(patch as object) } }),
   restart_core: () => undefined,
+  get_mesh: () => ({ settings: mesh, status: meshStatus }),
+  save_mesh: ({ settings: next }) => {
+    const wanted = next as MeshSettings;
+    if (wanted.enabled && wanted.server === '') throw new Error('请填写服务器地址');
+    mesh = wanted;
+    setMeshStatus({ state: wanted.enabled ? 'connecting' : 'disabled' });
+    if (wanted.enabled) setTimeout(() => { if (mesh.enabled) setMeshStatus({ state: 'connected' }); }, 2000);
+    return { settings: mesh, status: meshStatus };
+  },
   start_core_logs: ({ level }) => void (logLevel = level as string),
   stop_core_logs: () => void (logLevel = null),
   list_subscriptions: () => (scene === 'empty' ? [] : subscriptions),
