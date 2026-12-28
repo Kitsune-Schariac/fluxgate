@@ -10,12 +10,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
-use serde_json::Value;
 use svc_proto::CoreState;
 use svc_proto::backoff::{Backoff, Decision};
 use svc_proto::sanitize::{Policy, sanitize};
 use tokio::sync::oneshot;
 
+use fluxgate_core::compiler::{ProxyAuth, proxy_auth_for};
 use fluxgate_core::core::Backend;
 use fluxgate_core::core::api::Endpoint;
 use fluxgate_core::error::AppResult;
@@ -43,7 +43,7 @@ struct Inner {
     /// 归属反查用的本机 DNS 端口（design §6），和控制口一起每次启动换一个；
     /// 内核把 `dns.listen` 开在这里，应用向它问 host 的 A 记录才能拿到假 IP
     dns_port: Option<u16>,
-    /// mixed-port 的 `(user, pass)`；`allow-lan` 打开时为 None，和桌面一样不设鉴权
+    /// mixed-port 的 `(user, pass)`；只开了 `allow-lan`、没开组网时为 None，和桌面一样不设鉴权
     proxy_auth: Option<(String, String)>,
     state: CoreState,
     backoff: Backoff,
@@ -225,7 +225,10 @@ impl AndroidPlatform {
         // 归属反查要连这个端口，真机排障时要看得到它（随内核重启变化）
         tracing::info!(dns_port, "归属反查用的 DNS 监听端口");
         let endpoint = Endpoint { port, secret };
-        let auth = self.new_auth(&source)?;
+        let (auth, skip_auth_prefixes) = match proxy_auth_for(&source) {
+            ProxyAuth::Open => (None, Vec::new()),
+            ProxyAuth::Required { skip } => (Some(kernel::new_mixed_credentials()?), skip),
+        };
         let sanitized = sanitize(
             &source,
             &Policy {
@@ -233,6 +236,7 @@ impl AndroidPlatform {
                 secret: endpoint.secret.clone(),
                 force_tun_off: false,
                 proxy_auth: policy_auth(&auth),
+                skip_auth_prefixes,
                 // 归属反查要问内核的 DNS：内核把 A 记录回成应用当时连的假 IP（design §6）
                 dns_listen: Some(dns_port),
             },
@@ -266,24 +270,16 @@ impl AndroidPlatform {
         )
     }
 
-    /// mixed-port 凭据：`allow-lan` 打开时和桌面一样不设鉴权（用户主动分享），关时随机生成。
-    fn new_auth(&self, source: &str) -> Result<Option<(String, String)>, String> {
-        if allow_lan(source) {
-            return Ok(None);
-        }
-        kernel::new_mixed_credentials().map(Some)
-    }
-
     async fn apply_config_inner(&self, yaml: &str) -> Result<(), String> {
-        let (endpoint, dns_port, auth) = {
+        let (endpoint, dns_port, auth, skip_auth_prefixes) = {
             let mut state = self.lock();
-            // allow-lan 开着时和桌面一样不设凭据；关着时沿用本次会话的凭据（启动时生成）
-            let auth = if allow_lan(yaml) {
-                None
-            } else {
-                match state.proxy_auth.clone() {
-                    Some(auth) => Some(auth),
-                    None => Some(kernel::new_mixed_credentials()?),
+            // 需要凭据时沿用本次会话的（启动时生成）
+            let (auth, skip_auth_prefixes) = match (proxy_auth_for(yaml), state.proxy_auth.clone())
+            {
+                (ProxyAuth::Open, _) => (None, Vec::new()),
+                (ProxyAuth::Required { skip }, Some(auth)) => (Some(auth), skip),
+                (ProxyAuth::Required { skip }, None) => {
+                    (Some(kernel::new_mixed_credentials()?), skip)
                 }
             };
             state.proxy_auth = auth.clone();
@@ -307,7 +303,7 @@ impl AndroidPlatform {
                     port
                 }
             };
-            (endpoint, dns_port, auth)
+            (endpoint, dns_port, auth, skip_auth_prefixes)
         };
         let sanitized = sanitize(
             yaml,
@@ -316,6 +312,7 @@ impl AndroidPlatform {
                 secret: endpoint.secret.clone(),
                 force_tun_off: false,
                 proxy_auth: policy_auth(&auth),
+                skip_auth_prefixes,
                 dns_listen: Some(dns_port),
             },
         )
@@ -359,14 +356,6 @@ impl AndroidPlatform {
 /// 净化策略里写的是 `user:pass`，而平台状态和订阅拉取那边用二元组。
 fn policy_auth(auth: &Option<(String, String)>) -> Option<String> {
     auth.as_ref().map(|(user, pass)| format!("{user}:{pass}"))
-}
-
-/// 配置原文是编译器输出的 JSON；容错地读一次 `allow-lan`，取不到时按「不开局域网」处理（更安全）。
-fn allow_lan(source: &str) -> bool {
-    serde_json::from_str::<Value>(source)
-        .ok()
-        .and_then(|v| v.get("allow-lan").and_then(Value::as_bool))
-        .unwrap_or(false)
 }
 
 /// 拉起子进程并登记状态；启动期间 VPN 被断开时不能留下一个没人管的孤儿内核。

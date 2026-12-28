@@ -10,8 +10,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -90,6 +93,17 @@ class FluxVpnService : VpnService() {
             refreshNotification()
         }
 
+        /** 组网允许被其他设备访问：VPN 连着的时候要持唤醒锁 */
+        @Volatile
+        private var meshAccess = false
+
+        /** Rust 在组网设置变化时经 JNI 调（`src/android/mod.rs` 的 `watch_mesh_access`），改签名要同步改 proguard-rules.pro */
+        @JvmStatic
+        fun updateMeshAccess(needed: Boolean) {
+            meshAccess = needed
+            instance?.syncWakeLock()
+        }
+
         private fun refreshNotification() {
             synchronized(notifyLock) {
                 val service = instance
@@ -135,6 +149,39 @@ class FluxVpnService : VpnService() {
         }
     }
 
+    // 组网允许被访问时，熄屏后也要能收到别的设备发来的连接。不计数：多次 acquire 一次 release 就放掉
+    private val wakeLock by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FluxGate:mesh")
+            .apply { setReferenceCounted(false) }
+    }
+
+    /**
+     * 按「VPN 在跑 && 允许被访问」持有或释放。running 变化和开关变化之后都要调。
+     * 加锁：开关从 Rust 的后台线程过来，和主线程上的断开可能同时到，不能在断开之后又锁上。
+     */
+    private fun syncWakeLock() {
+        synchronized(notifyLock) {
+            val needed = running && meshAccess && !stopped
+            if (needed == wakeLock.isHeld) return
+            // 没有超时：连着多久就要持多久，断开、关开关、服务销毁都会释放
+            if (needed) wakeLock.acquire() else wakeLock.release()
+            Log.i(TAG, if (needed) "组网允许被访问，已持唤醒锁" else "已释放唤醒锁")
+        }
+    }
+
+    // 本应用被排除在 VPN 之外，这里看到的默认网络就是底层的 Wi-Fi 或流量
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        private var current: Network? = null
+
+        override fun onAvailable(network: Network) {
+            // 注册后会立刻回调一次当前网络，那不是换网
+            val switched = current != null && current != network
+            current = network
+            if (switched) NativeBridge.nativeOnNetwork()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -148,6 +195,7 @@ class FluxVpnService : VpnService() {
         }
         // 两个都是受保护的系统广播，Android 14 起用两参数重载注册是允许的
         registerReceiver(screenReceiver, filter)
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
         // 服务总是由用户在亮屏状态下拉起，先把引擎的屏幕状态对齐
         NativeBridge.nativeOnScreen(true)
     }
@@ -207,12 +255,18 @@ class FluxVpnService : VpnService() {
             running = false
             instance = null
         }
+        syncWakeLock()
         FluxTileService.refresh()
         try {
             unregisterReceiver(screenReceiver)
         } catch (e: IllegalArgumentException) {
             // 没注册成功过（onCreate 里注册失败）时注销会抛，忽略即可
             Log.w(TAG, "注销屏幕广播失败：$e")
+        }
+        try {
+            getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "注销网络回调失败：$e")
         }
         // VPN 停了就不用省电了：不收尾的话引擎会一直按熄屏的低频调度，直到下次亮屏广播
         NativeBridge.nativeOnScreen(true)
@@ -286,6 +340,7 @@ class FluxVpnService : VpnService() {
             }
             val fd = descriptor.detachFd()
             running = true
+            syncWakeLock()
             // 只记状态，内核由 Rust 处理：首次连接等 CoreManager 下一轮 tick 拉起，
             // 换名单时 Rust 会先停旧内核再用这个 fd 立刻拉起（V12）
             NativeBridge.nativeOnTun(fd)
@@ -446,6 +501,7 @@ class FluxVpnService : VpnService() {
             NativeBridge.nativeOnTunClosed()
         }
         synchronized(notifyLock) { running = false }
+        syncWakeLock()
         FluxTileService.refresh()
         NativeBridge.nativeOnVpnError(message)
         // onRevoke 时服务可能还没 startForeground 过，stopForeground 是空操作
@@ -457,6 +513,7 @@ class FluxVpnService : VpnService() {
         Log.i(TAG, "停止 VPN：$reason")
         stopped = true
         synchronized(notifyLock) { running = false }
+        syncWakeLock()
         FluxTileService.refresh()
         NativeBridge.nativeOnTunClosed()
         stopForeground(STOP_FOREGROUND_REMOVE)

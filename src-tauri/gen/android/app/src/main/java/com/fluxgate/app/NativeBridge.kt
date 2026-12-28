@@ -37,6 +37,9 @@ object NativeBridge {
     /** 熄屏 / 亮屏：引擎据此把探测降频（M9）。只改一个布尔，不会阻塞。 */
     @JvmStatic external fun nativeOnScreen(on: Boolean)
 
+    /** 底层网络换了（Wi-Fi ↔ 流量）：组网立即重连。只发一个通知，不会阻塞。 */
+    @JvmStatic external fun nativeOnNetwork()
+
     /** 通知栏「切换模式」：真正的设置变更在 Rust 里做（要重新编译并下发配置）。 */
     @JvmStatic external fun nativeSetMode(mode: String)
 
