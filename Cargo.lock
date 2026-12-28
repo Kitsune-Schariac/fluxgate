@@ -1247,6 +1247,7 @@ version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "getrandom 0.4.3",
  "insta",
  "minisign-verify",
  "percent-encoding",

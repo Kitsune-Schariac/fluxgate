@@ -160,6 +160,7 @@ impl StatsManager {
             .unwrap_or_default()
             .iter()
             .zip(deltas)
+            .filter(|(c, _)| !collect::is_mesh_transport(c))
             .map(|(c, d)| ConnectionView {
                 id: c.id.clone(),
                 host: collect::host_of(c).to_owned(),

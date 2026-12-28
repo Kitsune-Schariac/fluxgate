@@ -154,6 +154,8 @@ pub struct Metadata {
     /// `normal` / `fake-ip`（内核字段名是 `dnsMode`）。fake-ip 时应用连的是假 IP，
     /// `destinationIP` 拼不出归属查询的四元组，要以 `host` 回问内核的 DNS（design §6）
     pub dns_mode: String,
+    /// 从哪个监听进来的，只有配置里 `listeners` 的连接才有
+    pub inbound_name: String,
 }
 
 /// 订阅 `/connections?interval=1000`，每秒一份全量快照。

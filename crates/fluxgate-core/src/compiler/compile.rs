@@ -283,6 +283,8 @@ pub struct Compiled {
     pub smart_groups: Vec<SmartPlan>,
     /// 本次编译在 TUN 模式下实际绑定的出站网卡名（`None` 表示未开 TUN 或交由内核自动检测）
     pub outbound_interface: Option<String>,
+    /// 组网开着时的注入结果，Err 是没能加入配置的原因
+    pub mesh: Option<Result<super::mesh::MeshPlan, String>>,
 }
 
 /// 组是不是靠内核动态展开成员。值为 false / null / 空数组时视为没开。
@@ -1028,6 +1030,7 @@ pub fn compile(input: &Input<'_>) -> Result<Compiled, Vec<Issue>> {
         warnings: prepared.warnings,
         smart_groups: prepared.smart_groups,
         outbound_interface,
+        mesh: None,
     })
 }
 
