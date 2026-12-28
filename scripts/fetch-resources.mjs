@@ -25,9 +25,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
-const MIHOMO_VERSION = 'v1.19.33';
+const MIHOMO_VERSION = 'v1.19.34';
 const MIHOMO_ASSET = `mihomo-windows-amd64-compatible-${MIHOMO_VERSION}.zip`;
-const MIHOMO_SHA256 = '7aaf636a4f2172dcd8ec34ac4f52797b059195e5afd6409508c963e545f8864d';
+const MIHOMO_SHA256 = 'cd6738d4648cc1a5f48049a1343b697ab510889d648f045c5c780fc1ab443a79';
 const MIHOMO_URL = `https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${MIHOMO_ASSET}`;
 const GEO_BASE = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest';
 const GEO_FILES = ['geosite.dat', 'country.mmdb'];
@@ -40,14 +40,14 @@ const ANDROID_KERNELS = [
     abi: 'arm64-v8a',
     asset: `mihomo-linux-arm64-${MIHOMO_VERSION}.gz`,
     // 压缩包与 GitHub Releases API 的 digest 一致；解压后的哈希在写入前再校验一次
-    gzSha256: 'ba408b317080ee265c46cb923a50018c1b82cbd708551cdd46a1e3e307396187',
-    sha256: '8c73570d9a5f388bc2f58eee0b347ccfab84fb3cf1a0f8f2cf5eac7005fbcdc0',
+    gzSha256: 'daaf78a6240a282cdfd75bcbf98fe321f6bd52765cc29e79f344191198f0b50f',
+    sha256: '022da41e03ce70641a2f50c485b4f69ade8f1c7aeeece2cf1ec45c614a029441',
   },
   {
     abi: 'x86_64',
     asset: `mihomo-linux-amd64-${MIHOMO_VERSION}.gz`,
-    gzSha256: '132f6f3edf9a65e62f04853aed3358472e0b2b7666daa8419edfa2ddf5bb6323',
-    sha256: '09c2cb429cf45fb56884ceb91a0e5b17cc8b2c866c07811bcf75dfb59fef7662',
+    gzSha256: '223fab877e5795ce780ba39902e5f0b1113c1256ae244a7160f1165e017e9ccc',
+    sha256: '0a68807c7c93963bb66d07717fe0f3ac3945b422b525f8a1e19438d278d7ae11',
   },
 ];
 
