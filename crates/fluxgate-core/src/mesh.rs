@@ -50,7 +50,7 @@ pub struct MeshSettings {
     pub server: String,
     pub network_name: String,
     pub network_secret: String,
-    /// 本机在组网里的地址，带前缀长度，如 `10.144.77.3/24`。每台设备不同，不随配置导入
+    /// 本机在组网里的地址，带前缀长度，如 `100.100.77.3/24`。每台设备不同，不随配置导入
     pub virtual_ip: String,
     /// 允许组网里的其他设备访问本机
     pub allow_access: bool,
@@ -125,7 +125,7 @@ pub struct Subnet {
 impl Subnet {
     /// 解析并检查本机虚拟 IP。
     pub fn parse(raw: &str) -> Result<Self, String> {
-        let subnet = Self::parse_any(raw).ok_or("虚拟 IP 要写成 10.144.77.3 这样的地址")?;
+        let subnet = Self::parse_any(raw).ok_or("虚拟 IP 要写成 100.100.77.3 这样的地址")?;
         let (addr, prefix) = (subnet.addr, subnet.prefix);
         if !(16..=30).contains(&prefix) {
             return Err("虚拟 IP 的前缀长度要在 16 到 30 之间".into());
@@ -133,7 +133,7 @@ impl Subnet {
         // 公网地址段会把正常网站的流量引进组网
         let shared = addr.octets()[0] == 100 && (64..128).contains(&addr.octets()[1]);
         if !addr.is_private() && !shared {
-            return Err("虚拟 IP 要用私有地址，如 10.144.77.3".into());
+            return Err("虚拟 IP 要用私有地址或共享地址，如 100.100.77.3".into());
         }
         let last = u32::from(subnet.network()) | (u32::MAX >> prefix);
         if addr == subnet.network() || u32::from(addr) == last {

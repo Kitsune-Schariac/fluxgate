@@ -30,11 +30,11 @@ const settings: MeshSettings = {
 };
 
 const updateCore = vi.fn();
-const core = (tun: boolean): CoreStatusController => ({
+const core = (tun: boolean, systemProxy = false): CoreStatusController => ({
   status: {
     backend: 'service',
     core: { state: 'running', pid: 1 },
-    settings: { mode: 'rule', tun, allowLan: false, mixedPort: 7890, systemProxy: false },
+    settings: { mode: 'rule', tun, allowLan: false, mixedPort: 7890, systemProxy },
     tunAvailable: true,
     error: null,
   } satisfies CoreStatus,
@@ -46,9 +46,9 @@ const core = (tun: boolean): CoreStatusController => ({
 
 let push: (status: MeshStatus) => void;
 
-async function open(over: Partial<MeshSettings> = {}, status: MeshStatus = { state: 'connected' }, tun = true) {
+async function open(over: Partial<MeshSettings> = {}, status: MeshStatus = { state: 'connected' }, tun = true, systemProxy = false) {
   vi.mocked(getMesh).mockResolvedValue({ settings: { ...settings, ...over }, status });
-  render(<MeshPage core={core(tun)} />);
+  render(<MeshPage core={core(tun, systemProxy)} />);
   await screen.findByRole('status');
 }
 
@@ -102,7 +102,7 @@ describe('MeshPage', () => {
     const user = userEvent.setup();
     await open({ enabled: false, virtualIp: '' }, { state: 'disabled' });
     const ip = screen.getByLabelText<HTMLInputElement>('本机虚拟 IP（每台设备不能相同）').value;
-    expect(ip).toMatch(/^10\.144\.77\.\d+$/);
+    expect(ip).toMatch(/^100\.100\.77\.\d+$/);
     const host = Number(ip.split('.')[3]);
     expect(host).toBeGreaterThanOrEqual(10);
     expect(host).toBeLessThanOrEqual(254);
@@ -123,9 +123,20 @@ describe('MeshPage', () => {
     expect(screen.getByLabelText<HTMLInputElement>('服务器').value).toBe('tcp://a.example:1x');
   });
 
+  it('explains access through the system proxy for shared addresses', async () => {
+    await open({ virtualIp: '100.100.77.12/24' }, { state: 'connected' }, false, true);
+    expect(screen.getByText(/跟随系统代理的应用可访问/)).toBeDefined();
+  });
+
+  it('suggests enabling the system proxy for shared addresses when both switches are off', async () => {
+    await open({ virtualIp: '100.64.1.2/24' }, { state: 'connected' }, false);
+    expect(screen.getByText(/开启系统代理后/)).toBeDefined();
+  });
+
   it('offers TUN only while it is off', async () => {
     const user = userEvent.setup();
-    await open({}, { state: 'connected' }, false);
+    await open({}, { state: 'connected' }, false, true);
+    expect(screen.getByText(/系统代理会绕过此网段/)).toBeDefined();
     await user.click(screen.getByRole('button', { name: '打开 TUN' }));
     expect(updateCore).toHaveBeenCalledWith({ tun: true });
   });

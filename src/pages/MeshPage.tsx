@@ -31,7 +31,7 @@ const fieldsOf = ({ server, networkName, networkSecret, virtualIp }: MeshSetting
  * 给没填过地址的设备挑一个。每台设备不能相同，又没连上、问不到别的设备用了哪些，只能随机；
  * 前面几个留给服务器和手填的设备，254 之后是广播地址。
  */
-const randomIp = () => `10.144.77.${String(10 + Math.floor(Math.random() * 245))}`;
+const randomIp = () => `100.100.77.${String(10 + Math.floor(Math.random() * 245))}`;
 
 /** 组网：桌面和手机共用一页，外层的标题和滚动由各自的外壳给 */
 export function MeshPage({ core }: { core: CoreStatusController }) {
@@ -64,6 +64,9 @@ export function MeshPage({ core }: { core: CoreStatusController }) {
     if (await save({ ...settings, ...fields, enabled })) setDraft(null);
   };
   const { text, tone } = STATUS[status.state];
+  // 后端只接受私有地址和共享地址。Windows 系统代理会绕过前者，按已生效的地址判断。
+  const shared = settings.virtualIp.startsWith('100.');
+  const viaProxy = shared && core.status?.settings.systemProxy;
 
   return (
     <div className="flex flex-col gap-3">
@@ -96,10 +99,15 @@ export function MeshPage({ core }: { core: CoreStatusController }) {
             <dd className="font-semibold select-text">{settings.virtualIp.split('/')[0]}</dd>
           </dl>
         )}
-        {/* 系统代理会绕过私有地址，不开 TUN 时别的程序的流量到不了组网 */}
-        {!IS_ANDROID && settings.enabled && core.status?.settings.tun === false && (
+        {!IS_ANDROID && status.state === 'connected' && core.status?.settings.tun === false && (
           <div className="flex items-center gap-3 border-t border-rule pt-3">
-            <p className="min-w-0 flex-1 text-warn">TUN 没开，其他程序访问不了组网里的设备</p>
+            <p className={`min-w-0 flex-1 ${viaProxy ? 'text-fg-muted' : 'text-warn'}`}>
+              {viaProxy
+                ? '浏览器等跟随系统代理的应用可访问组网设备，其他应用需开启 TUN'
+                : shared
+                  ? '开启系统代理后，浏览器等应用可访问组网设备。其他应用需开启 TUN'
+                  : '系统代理会绕过此网段，请开启 TUN 访问组网设备'}
+            </p>
             {core.status.tunAvailable && (
               <button
                 type="button"
@@ -160,7 +168,7 @@ export function MeshPage({ core }: { core: CoreStatusController }) {
             <Field label="本机虚拟 IP（每台设备不能相同）">
               <input
                 className={INPUT}
-                placeholder="10.144.77.3"
+                placeholder="100.100.77.3"
                 autoCapitalize="none"
                 spellCheck={false}
                 value={fields.virtualIp}

@@ -78,7 +78,7 @@ export interface MeshSettings {
   server: string;
   networkName: string;
   networkSecret: string;
-  /** 带前缀长度，如 `10.144.77.3/24` */
+  /** 带前缀长度，如 `100.100.77.3/24` */
   virtualIp: string;
   allowAccess: boolean;
 }

@@ -216,7 +216,7 @@ let core: CoreStatus = {
 const meshOn = scene === 'mesh' || scene === 'meshfail';
 let mesh: MeshSettings = {
   enabled: meshOn, server: meshOn ? 'tcp://mesh.example.com:11010' : '', networkName: meshOn ? 'home' : '',
-  networkSecret: meshOn ? 'demo-secret' : '', virtualIp: meshOn ? '10.144.77.3/24' : '', allowAccess: false,
+  networkSecret: meshOn ? 'demo-secret' : '', virtualIp: meshOn ? '100.100.77.3/24' : '', allowAccess: false,
 };
 let meshStatus: MeshStatus =
   scene === 'mesh' ? { state: 'connected' }
