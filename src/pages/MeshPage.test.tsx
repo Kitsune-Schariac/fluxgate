@@ -98,6 +98,20 @@ describe('MeshPage', () => {
     expect(screen.getByRole('switch', { name: '组网' }).getAttribute('aria-checked')).toBe('true');
   });
 
+  it('fills in an address for a device that has none, and saves it when turned on', async () => {
+    const user = userEvent.setup();
+    await open({ enabled: false, virtualIp: '' }, { state: 'disabled' });
+    const ip = screen.getByLabelText<HTMLInputElement>('本机虚拟 IP（每台设备不能相同）').value;
+    expect(ip).toMatch(/^10\.144\.77\.\d+$/);
+    const host = Number(ip.split('.')[3]);
+    expect(host).toBeGreaterThanOrEqual(10);
+    expect(host).toBeLessThanOrEqual(254);
+    // 只是预填，不算改过
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存' }).disabled).toBe(true);
+    await user.click(screen.getByRole('switch', { name: '组网' }));
+    expect(saveMesh).toHaveBeenLastCalledWith({ ...settings, virtualIp: ip });
+  });
+
   it('switches off and changes access without saving a half-edited form', async () => {
     const user = userEvent.setup();
     await open();

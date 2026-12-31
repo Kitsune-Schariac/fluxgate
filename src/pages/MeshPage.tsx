@@ -27,11 +27,18 @@ const fieldsOf = ({ server, networkName, networkSecret, virtualIp }: MeshSetting
   virtualIp,
 });
 
+/**
+ * 给没填过地址的设备挑一个。每台设备不能相同，又没连上、问不到别的设备用了哪些，只能随机；
+ * 前面几个留给服务器和手填的设备，254 之后是广播地址。
+ */
+const randomIp = () => `10.144.77.${String(10 + Math.floor(Math.random() * 245))}`;
+
 /** 组网：桌面和手机共用一页，外层的标题和滚动由各自的外壳给 */
 export function MeshPage({ core }: { core: CoreStatusController }) {
   const { view, loadError, busy, saveError, save } = useMesh();
   // 没改过就是 null，跟着后端走；保存成功后清掉，显示规整过的值
   const [draft, setDraft] = useState<NetworkFields | null>(null);
+  const [suggestedIp] = useState(randomIp);
   const [revealed, setRevealed] = useState(false);
   const secretId = useId();
 
@@ -46,8 +53,10 @@ export function MeshPage({ core }: { core: CoreStatusController }) {
   }
 
   const { settings, status } = view;
-  const fields = draft ?? fieldsOf(settings);
-  const dirty = JSON.stringify(fields) !== JSON.stringify(fieldsOf(settings));
+  const saved = fieldsOf(settings);
+  const initial = saved.virtualIp === '' ? { ...saved, virtualIp: suggestedIp } : saved;
+  const fields = draft ?? initial;
+  const dirty = JSON.stringify(fields) !== JSON.stringify(initial);
   const edit = (patch: Partial<NetworkFields>) => {
     setDraft({ ...fields, ...patch });
   };
