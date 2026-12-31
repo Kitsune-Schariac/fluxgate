@@ -236,9 +236,9 @@ fn check_entry(key: &str, child: &Value) -> Result<(), SanitizeError> {
     if let Value::String(s) = child {
         let is_path_key = PATH_KEYS.contains(&key);
         let is_cert_key = CERT_KEYS.contains(&key);
-        // 证书字段允许直接内嵌 PEM 内容
-        let inline_pem = is_cert_key && s.contains("-----BEGIN");
-        if (is_path_key || is_cert_key) && !inline_pem && !is_safe_relative_path(s) {
+        // 证书字段允许直接内嵌 PEM 内容；留空时内核不读文件，监听会自己生成随机证书
+        let no_file = is_cert_key && (s.is_empty() || s.contains("-----BEGIN"));
+        if (is_path_key || is_cert_key) && !no_file && !is_safe_relative_path(s) {
             return Err(SanitizeError::UnsafePath {
                 key: key.to_owned(),
                 value: s.clone(),
@@ -385,6 +385,17 @@ tls:
 "#);
         assert_eq!(v["rule-providers"]["local"]["path"], "./rules/local.yaml");
         assert_eq!(v["tls"]["private-key"], "certs/key.pem");
+    }
+
+    #[test]
+    fn empty_certificates_mean_no_file_but_other_paths_still_need_one() {
+        // 组网的快速通道靠它让内核自己生成证书
+        let v = run("listeners:\n  - name: in\n    certificate: ''\n    private-key: ''\n");
+        assert_eq!(v["listeners"][0]["certificate"], "");
+        for key in PATH_KEYS {
+            let yaml = format!("listeners:\n  - name: in\n    {key}: ''\n");
+            assert!(sanitize(&yaml, &policy()).is_err(), "{key}");
+        }
     }
 
     #[test]
