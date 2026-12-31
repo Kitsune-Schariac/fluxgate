@@ -13,6 +13,7 @@ pub mod dns_query;
 pub mod engine;
 pub mod error;
 pub mod http;
+pub mod mesh;
 pub mod per_app;
 pub mod stats;
 pub mod subscription;
@@ -32,6 +33,7 @@ use crate::core::api::Endpoint;
 use crate::core::{Backend, CoreManager};
 use crate::engine::EngineManager;
 use crate::error::{AppError, AppResult};
+use crate::mesh::MeshManager;
 use crate::stats::StatsManager;
 use crate::subscription::SubscriptionManager;
 use crate::update::UpdateManager;
@@ -138,6 +140,7 @@ pub struct Core {
     stats: OnceLock<Arc<StatsManager>>,
     subscriptions: OnceLock<Arc<SubscriptionManager>>,
     updates: OnceLock<Arc<UpdateManager>>,
+    mesh: OnceLock<Arc<MeshManager>>,
 }
 
 /// Manager 只在 `Core::start` 填好全部 `OnceLock` 之后才开始跑任务，取的时候一定已经就绪。
@@ -172,6 +175,7 @@ impl Core {
             stats: OnceLock::new(),
             subscriptions: OnceLock::new(),
             updates: OnceLock::new(),
+            mesh: OnceLock::new(),
         });
 
         // compiler 和 core 互相调用，但都发生在 spawn 之后的任务里；先全部建好、填进 OnceLock，再统一 spawn
@@ -182,6 +186,7 @@ impl Core {
         let stats = StatsManager::new(Arc::clone(&ctx), &ctx.db_path)?;
         let subscriptions = SubscriptionManager::new(Arc::clone(&ctx));
         let updates = UpdateManager::new(Arc::clone(&ctx));
+        let mesh = MeshManager::new(Arc::clone(&ctx));
         // 刚建的 OnceLock 一定是空的，set 不会失败
         let _ = ctx.compiler.set(Arc::clone(&compiler));
         let _ = ctx.core.set(Arc::clone(&core));
@@ -189,6 +194,7 @@ impl Core {
         let _ = ctx.stats.set(Arc::clone(&stats));
         let _ = ctx.subscriptions.set(Arc::clone(&subscriptions));
         let _ = ctx.updates.set(Arc::clone(&updates));
+        let _ = ctx.mesh.set(Arc::clone(&mesh));
 
         // 顺序沿用原来的注册顺序：编译器先于内核（内核首次拉起就要编译结果），引擎和统计要用前两者
         compiler.spawn();
@@ -197,6 +203,7 @@ impl Core {
         stats.spawn();
         subscriptions.spawn();
         updates.spawn();
+        mesh.spawn();
         Ok(ctx)
     }
 
@@ -222,6 +229,10 @@ impl Core {
 
     pub fn updates(&self) -> &Arc<UpdateManager> {
         self.updates.get().expect(READY)
+    }
+
+    pub fn mesh(&self) -> &Arc<MeshManager> {
+        self.mesh.get().expect(READY)
     }
 
     pub fn platform(&self) -> &Arc<dyn Platform> {

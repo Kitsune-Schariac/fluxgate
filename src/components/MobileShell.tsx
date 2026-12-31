@@ -81,7 +81,7 @@ const TABS: readonly MobileTabItem[] = [
 ];
 
 /** 「更多」里放桌面侧边栏的其余页面，顺序同桌面；调试页在 fg-android-runtime 验收完之前保留 */
-const MORE_PAGES: readonly PageId[] = ['subs', 'stats', 'logs', 'settings', 'android-debug'];
+const MORE_PAGES: readonly PageId[] = ['subs', 'mesh', 'stats', 'logs', 'settings', 'android-debug'];
 
 /** 一层界面：哪个标签 + 压在上面的二级页（空表示标签自己的页面） */
 interface Route {
@@ -481,7 +481,7 @@ function IssueTag({ issues, onOpen }: { issues: Issues; onOpen: () => void }) {
   );
 }
 
-/** 「更多」：订阅、统计、日志、设置、调试，一行一个入口 */
+/** 「更多」：订阅、组网、统计、日志、设置、调试，一行一个入口 */
 function MoreList({
   hasUpdate,
   onOpen,

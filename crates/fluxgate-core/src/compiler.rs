@@ -7,6 +7,7 @@
 
 mod chain;
 mod compile;
+mod mesh;
 // 配置导出导入要按名称重映射模型里的节点、智能组目标，直接复用这里的类型与校验
 pub(crate) mod model;
 mod preset;
@@ -27,6 +28,10 @@ pub use compile::{
     Compiled, GroupView, Issue, LocationKind, ProviderView, SmartGroupView, SmartPlan, TUN_DEVICE,
     TargetOs, fallback,
 };
+pub use mesh::{
+    Device, FAST_HOSTNAME, FAST_NAME, FAST_PORT, GUARD_NAME, MeshPlan, NODE_NAME, ProxyAuth,
+    proxy_auth_for,
+};
 pub use model::{
     CompilerSettings, NodeFront, Rule, RuleInput, RuleType, Select, SmartGroup, SmartGroupInput,
     Target,
@@ -34,6 +39,7 @@ pub use model::{
 
 use crate::core::{CoreSettings, api};
 use crate::error::{AppError, AppResult};
+use crate::mesh::{Guard, MeshSettings, known_devices};
 use crate::subscription::store::{self as subscription_store, MainSubscription};
 use crate::{Core, runtime};
 
@@ -233,6 +239,35 @@ impl CompilerManager {
         core: &CoreSettings,
         tun_allowed: bool,
         detected_outbound_interface: Option<&str>,
+        mesh: Option<(&MeshSettings, &Guard)>,
+    ) -> AppResult<Result<Compiled, Vec<Issue>>> {
+        let mut compiled = self.compile_base(core, tun_allowed, detected_outbound_interface)?;
+        if let (Ok(compiled), Some((settings, guard))) = (&mut compiled, mesh) {
+            let plan = mesh::inject(
+                &mut compiled.yaml,
+                settings,
+                &known_devices(&self.ctx, settings),
+                guard,
+                core.mode,
+                TargetOs::current(),
+            );
+            if let Err(reason) = &plan {
+                compiled.warnings.push(Issue::new(
+                    LocationKind::Settings,
+                    None,
+                    format!("组网没有生效：{reason}"),
+                ));
+            }
+            compiled.mesh = Some(plan);
+        }
+        Ok(compiled)
+    }
+
+    fn compile_base(
+        &self,
+        core: &CoreSettings,
+        tun_allowed: bool,
+        detected_outbound_interface: Option<&str>,
     ) -> AppResult<Result<Compiled, Vec<Issue>>> {
         let inputs = self.read_inputs()?;
         // 桌面和 Android 共用这一份编译，只有 TUN 模板按编译目标分叉
@@ -257,6 +292,7 @@ impl CompilerManager {
                 outbound_interface: (target == TargetOs::Desktop && core.tun && tun_allowed)
                     .then(|| outbound.map(str::to_owned))
                     .flatten(),
+                mesh: None,
             }));
         };
         let base = match &main.config {

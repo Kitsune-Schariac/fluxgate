@@ -14,6 +14,7 @@ use fluxgate_core::core::{CoreManager, CoreStatus, LogLevel, SettingsPatch};
 use fluxgate_core::db;
 use fluxgate_core::engine::{EngineManager, SmartGroupStatus, SwitchEvent};
 use fluxgate_core::error::{AppError, AppResult};
+use fluxgate_core::mesh::{MeshSettings, MeshView};
 use fluxgate_core::stats::{Dimension, Granularity, StatsManager, TrafficPoint, TrafficTop};
 use fluxgate_core::subscription::{
     LocalInput, NodeView, RemoteInput, SubscriptionManager, SubscriptionPatch, SubscriptionView,
@@ -92,6 +93,17 @@ pub async fn update_core_settings(
     patch: SettingsPatch,
 ) -> AppResult<CoreStatus> {
     core.update_settings(patch).await.map_err(AppError::Core)
+}
+
+#[tauri::command]
+pub async fn get_mesh(core: State<'_, Arc<Core>>) -> AppResult<MeshView> {
+    Ok(core.mesh().view())
+}
+
+/// 保存后重新下发配置；连没连上以 `mesh-status` 事件推送。
+#[tauri::command]
+pub async fn save_mesh(core: State<'_, Arc<Core>>, settings: MeshSettings) -> AppResult<MeshView> {
+    core.mesh().save(&settings)
 }
 
 #[tauri::command]

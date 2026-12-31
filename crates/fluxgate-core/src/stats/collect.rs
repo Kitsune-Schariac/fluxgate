@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use crate::compiler::{FAST_NAME, GUARD_NAME, NODE_NAME};
 use crate::core::api::{Connection, ConnectionsSnapshot, Endpoint};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -122,10 +123,20 @@ impl Collector {
             }
         };
 
-        let global = Bytes {
+        let mut global = Bytes {
             up: total.up - session.total.up,
             down: total.down - session.total.down,
         };
+        // 组网的传输连接不是用户的流量，内核却把从监听进来的那些也算进了总量。
+        // 内核自己拨出的（Inner）只列在连接里、不进总量，再减就把用户的流量减没了
+        for c in conns
+            .iter()
+            .filter(|c| is_mesh_transport(c) && !c.is_inner())
+        {
+            let delta = delta_of(c, &session);
+            global.up = global.up.saturating_sub(delta.up);
+            global.down = global.down.saturating_sub(delta.down);
+        }
         let hour = now - now.rem_euclid(3600);
         let minute = now - now.rem_euclid(60);
         if !global.is_zero() {
@@ -144,14 +155,8 @@ impl Collector {
         let mut deltas = Vec::with_capacity(conns.len());
         let mut next = HashMap::with_capacity(conns.len());
         for c in conns {
-            let cur = bytes_of(c);
-            // 未知 id = 上一份快照之后新建的连接，累计值全部是新流量
-            let prev = session.conns.get(&c.id).copied().unwrap_or_default();
-            let delta = Bytes {
-                up: cur.up.saturating_sub(prev.up),
-                down: cur.down.saturating_sub(prev.down),
-            };
-            if !delta.is_zero() {
+            let delta = delta_of(c, &session);
+            if !delta.is_zero() && !is_mesh_transport(c) {
                 self.pending
                     .hourly
                     .entry((hour, dims_of(c)))
@@ -160,7 +165,7 @@ impl Collector {
             }
             deltas.push(delta);
             // 快照里没有的 id 不再带进下一轮，视为已关闭
-            next.insert(c.id.clone(), cur);
+            next.insert(c.id.clone(), bytes_of(c));
         }
 
         self.session = Some(Session {
@@ -179,6 +184,28 @@ impl Collector {
     pub fn restore(&mut self, pending: Pending) {
         self.pending.merge(pending);
     }
+}
+
+fn delta_of(c: &Connection, session: &Session) -> Bytes {
+    let cur = bytes_of(c);
+    // 未知 id = 上一份快照之后新建的连接，累计值全部是新流量
+    let prev = session.conns.get(&c.id).copied().unwrap_or_default();
+    Bytes {
+        up: cur.up.saturating_sub(prev.up),
+        down: cur.down.saturating_sub(prev.down),
+    }
+}
+
+/// 组网自己连服务器用的连接。限制访问时它先走限制节点、再从本机监听进来，同一份流量会出现两次，
+/// 加上用户访问设备的那条就是三次。快速通道还会多一条 QUIC 自己的，由内核经组网节点拨出。
+///
+/// 别的设备经快速通道连进来的也不算：它们走普通通道时内核不会列出来，两种情况要一致。
+pub fn is_mesh_transport(c: &Connection) -> bool {
+    let first = |name: &str| c.chains.first().is_some_and(|n| n.starts_with(name));
+    c.metadata.inbound_name.starts_with(GUARD_NAME)
+        || c.metadata.inbound_name.starts_with(FAST_NAME)
+        || first(GUARD_NAME)
+        || (c.is_inner() && first(NODE_NAME))
 }
 
 fn bytes_of(c: &Connection) -> Bytes {
@@ -273,6 +300,33 @@ mod tests {
             .get(&(HOUR, dims(host)))
             .copied()
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn mesh_transport_counts_neither_as_detail_nor_in_the_total() {
+        let mut c = Collector::default();
+        c.observe(&ep(1), HOUR, &snap(0, 0, vec![]));
+        // 总量按内核的算法给：dial 和 quic 是 Inner，不在里面
+        let mut dial = conn("dial", "", 100, 100);
+        dial.chains = vec![GUARD_NAME.into()];
+        dial.metadata.kind = "Inner".into();
+        let mut inbound = conn("inbound", "", 100, 100);
+        inbound.chains = vec!["DIRECT".into()];
+        inbound.metadata.inbound_name = GUARD_NAME.into();
+        let mut quic = conn("quic", "", 100, 100);
+        quic.chains = vec![NODE_NAME.into()];
+        quic.metadata.kind = "Inner".into();
+        let mut visitor = conn("visitor", "", 100, 100);
+        visitor.chains = vec![NODE_NAME.into()];
+        visitor.metadata.inbound_name = FAST_NAME.into();
+        let user = conn("user", "example.com", 90, 80);
+        let all = vec![dial, inbound, quic, visitor, user];
+        let deltas = c.observe(&ep(1), HOUR, &snap(290, 280, all));
+        assert_eq!(deltas.len(), 5);
+        let p = c.take_pending();
+        assert_eq!(total(&p), Bytes { up: 90, down: 80 });
+        assert_eq!(p.hourly.len(), 1);
+        assert_eq!(hourly(&p, "example.com"), Bytes { up: 90, down: 80 });
     }
 
     fn total(p: &Pending) -> Bytes {

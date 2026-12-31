@@ -150,6 +150,8 @@ pub fn run() {
             commands::get_app_info,
             commands::list_network_interfaces,
             commands::get_core_status,
+            commands::get_mesh,
+            commands::save_mesh,
             commands::update_core_settings,
             commands::restart_core,
             commands::start_core_logs,

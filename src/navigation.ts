@@ -6,6 +6,7 @@ import {
   House,
   Link2,
   ListFilter,
+  Network,
   Route,
   Rss,
   ScrollText,
@@ -23,6 +24,7 @@ export type PageId =
   | 'stats'
   | 'logs'
   | 'settings'
+  | 'mesh'
   // 只在 Android 上出现（调试页归 fg-android-runtime，正式界面归 fg-mobile-ui）
   | 'android-debug'
   // 设置 → 分应用代理（Android 二级页）
@@ -40,7 +42,7 @@ export interface NavItem {
   hint?: string;
 }
 
-// 顺序即侧边栏顺序，也是 Ctrl+1…9 的顺序
+// 顺序即侧边栏里各分组内的顺序，也是 Ctrl+1…9 的顺序。组网放最后，不挪动已有的快捷键
 export const NAV_ITEMS: readonly NavItem[] = [
   { id: 'home', label: '首页', icon: House, section: 'use' },
   { id: 'proxy', label: '代理', icon: Route, section: 'use', hint: '选组，挑节点，看延迟' },
@@ -57,6 +59,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: 'stats', label: '统计', icon: ChartColumn, section: 'observe', hint: '按小时聚合，保留 90 天' },
   { id: 'logs', label: '日志', icon: ScrollText, section: 'observe' },
   { id: 'settings', label: '设置', icon: SlidersHorizontal, section: 'bottom' },
+  { id: 'mesh', label: '组网', icon: Network, section: 'config' },
 ];
 
 /** Android 上多一个调试页和分应用代理，但没有单独的链式代理页：

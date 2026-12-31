@@ -154,6 +154,18 @@ pub struct Metadata {
     /// `normal` / `fake-ip`（内核字段名是 `dnsMode`）。fake-ip 时应用连的是假 IP，
     /// `destinationIP` 拼不出归属查询的四元组，要以 `host` 回问内核的 DNS（design §6）
     pub dns_mode: String,
+    /// 从哪个监听进来的，只有配置里 `listeners` 的连接才有
+    pub inbound_name: String,
+    /// 入站类型，如 `Tun`、`Socks5`
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+impl Connection {
+    /// 内核自己发起的连接，例如某个节点经另一个节点拨号。
+    pub fn is_inner(&self) -> bool {
+        self.metadata.kind == "Inner"
+    }
 }
 
 /// 订阅 `/connections?interval=1000`，每秒一份全量快照。
@@ -405,6 +417,64 @@ pub async fn proxy_now(
         .await
         .map_err(|e| format!("读取当前选择失败：{e}"))?;
     Ok(entry.now)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DnsReply {
+    #[serde(default)]
+    answer: Vec<DnsAnswer>,
+}
+
+#[derive(Deserialize)]
+struct DnsAnswer {
+    data: String,
+}
+
+/// `GET /dns/query`：反查地址对应的域名，查不到是 `Ok(None)`。
+pub async fn reverse_lookup(
+    client: &reqwest::Client,
+    ep: &Endpoint,
+    ip: std::net::Ipv4Addr,
+) -> Result<Option<String>, String> {
+    let [a, b, c, d] = ip.octets();
+    let resp = client
+        .get(format!(
+            "http://127.0.0.1:{}/dns/query?name={d}.{c}.{b}.{a}.in-addr.arpa&type=PTR",
+            ep.port
+        ))
+        .bearer_auth(&ep.secret)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| format!("反查失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("反查失败：HTTP {}", resp.status()));
+    }
+    let reply: DnsReply = resp.json().await.map_err(|e| format!("反查失败：{e}"))?;
+    Ok(reply.answer.into_iter().next().map(|answer| answer.data))
+}
+
+/// `GET /connections`：当前的全部连接。
+pub async fn connections(
+    client: &reqwest::Client,
+    ep: &Endpoint,
+) -> Result<Vec<Connection>, String> {
+    let resp = client
+        .get(format!("http://127.0.0.1:{}/connections", ep.port))
+        .bearer_auth(&ep.secret)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| format!("读取连接列表失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("读取连接列表失败：HTTP {}", resp.status()));
+    }
+    let snapshot: ConnectionsSnapshot = resp
+        .json()
+        .await
+        .map_err(|e| format!("读取连接列表失败：{e}"))?;
+    Ok(snapshot.connections.unwrap_or_default())
 }
 
 #[derive(Deserialize)]

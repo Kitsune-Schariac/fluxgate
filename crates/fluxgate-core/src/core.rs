@@ -21,7 +21,9 @@ pub use api::LogLevel;
 pub use config::{CoreSettings, Mode};
 
 use crate::compiler;
+use crate::compiler::NODE_NAME;
 use crate::db;
+use crate::mesh::{Applied, Guard};
 use crate::{Core, SysProxyOp, runtime};
 
 // 配置导出导入要读同一份内核设置
@@ -114,6 +116,8 @@ struct Inner {
     settings: CoreSettings,
     /// 最近一次 TUN 配置下发时实际生效的出站网卡名，用于自动模式下检测网络切换后热重载
     last_tun_interface: Option<String>,
+    /// 组网限制访问用的本机监听，启动内核前清空、下发时重新生成
+    mesh_guard: Option<Guard>,
     error: Option<String>,
 }
 
@@ -124,6 +128,7 @@ pub struct CoreManager {
     /// 给壳刷新托盘用。`publish(force)` 时照样发送：watch 不管值变没变都会通知接收方
     status_tx: watch::Sender<CoreStatus>,
     logs_task: StdMutex<Option<JoinHandle<()>>>,
+    mesh_tx: watch::Sender<Applied>,
 }
 
 impl CoreManager {
@@ -139,6 +144,7 @@ impl CoreManager {
             endpoint_pid: None,
             settings,
             last_tun_interface: None,
+            mesh_guard: None,
             error: None,
         };
         let initial = status_of(&inner, ctx.platform().backend());
@@ -148,6 +154,7 @@ impl CoreManager {
             last_status: StdMutex::new(None),
             status_tx: watch::Sender::new(initial),
             logs_task: StdMutex::new(None),
+            mesh_tx: watch::Sender::default(),
         })
     }
 
@@ -170,6 +177,17 @@ impl CoreManager {
     /// 内核状态的订阅（桌面壳据此刷新托盘）。订阅那一刻的值算作已读，接收方要先自己读一次。
     pub fn subscribe_status(&self) -> watch::Receiver<CoreStatus> {
         self.status_tx.subscribe()
+    }
+
+    /// 组网配置的下发结果。订阅那一刻的值算作已读。
+    pub fn subscribe_mesh(&self) -> watch::Receiver<Applied> {
+        self.mesh_tx.subscribe()
+    }
+
+    /// 组网的本机监听没起来（端口被抢）：换端口和密码重新下发。
+    pub async fn renew_mesh_guard(&self) {
+        self.inner.lock().await.mesh_guard = None;
+        self.reapply().await;
     }
 
     async fn tick(&self) {
@@ -274,6 +292,7 @@ impl CoreManager {
                 // 混合端口被别的程序占着时内核照样能起来，只在日志里记一条 error（实测）：界面显示「运行中」，
                 // 流量却进了别人的端口。所以启动前先查；端口空出来或用户换了端口后，下一轮轮询自然会启动
                 ensure_port_free(&inner.settings).await?;
+                inner.mesh_guard = None;
                 let detected = self
                     .detect_outbound_interface(inner.settings.tun && self.tun_allowed())
                     .await;
@@ -283,6 +302,7 @@ impl CoreManager {
                     Err(PushError::Failed(e)) => return Err(e),
                 }
                 self.start_core(inner, detected.as_deref()).await?;
+                self.mesh_tx.send_modify(|applied| applied.generation += 1);
             }
             _ => {}
         }
@@ -302,10 +322,18 @@ impl CoreManager {
         detected_outbound_interface: Option<&str>,
     ) -> Result<(), PushError> {
         let compiler = self.ctx.compiler();
+        let mesh = self.ctx.mesh().settings();
+        let guard = match (&inner.mesh_guard, mesh.enabled) {
+            (_, false) => None,
+            (Some(guard), true) => Some(guard.clone()),
+            (None, true) => Some(Guard::generate().map_err(PushError::Failed)?),
+        };
+        inner.mesh_guard = guard.clone();
         let compiled = match compiler.compile_current(
             &inner.settings,
             self.tun_allowed(),
             detected_outbound_interface,
+            guard.as_ref().map(|guard| (&mesh, guard)),
         ) {
             Ok(Ok(c)) => c,
             Ok(Err(issues)) => {
@@ -330,13 +358,42 @@ impl CoreManager {
         }
         let yaml = compiled.yaml.clone();
         let outbound_interface = compiled.outbound_interface.clone();
-        match platform.apply_config(yaml).await {
+        let plan = compiled.mesh.clone();
+        let (old_nodes, had_fast) = match &self.mesh_tx.borrow().plan {
+            Some(Ok(plan)) => {
+                let mut nodes = vec![plan.node.clone()];
+                nodes.extend(plan.devices.iter().map(|device| device.fast.clone()));
+                (nodes, !plan.devices.is_empty())
+            }
+            _ => (vec![NODE_NAME.to_owned()], false),
+        };
+        let since = tokio::time::Instant::now();
+        self.close_mesh_connections(&old_nodes).await;
+        let again = had_fast.then(|| yaml.clone());
+        let result = platform.apply_config(yaml).await;
+        // 下发期间又连上来的也算在旧节点上
+        self.close_mesh_connections(&old_nodes).await;
+        // 快速通道的会话还引用着旧的组网节点。内核每次重载只回收一轮：这轮收掉快速通道，
+        // 下一轮才轮到组网节点。不紧接着再来一次，新旧节点会抢同一个虚拟 IP 几十秒，组网全断
+        if let (Ok(()), Some(yaml)) = (&result, again) {
+            if let Err(e) = platform.apply_config(yaml).await {
+                tracing::warn!(error = %e, "回收旧的组网节点失败");
+            }
+            self.close_mesh_connections(&old_nodes).await;
+        }
+        match result {
             Ok(()) => {
                 inner.last_tun_interface = outbound_interface.clone();
                 if inner.settings.tun && self.tun_allowed() {
                     tracing::info!(interface = ?outbound_interface, "TUN 配置已下发");
                 }
                 compiler.record_compiled(compiled, true);
+                self.mesh_tx.send_modify(|applied| {
+                    applied.generation += 1;
+                    applied.since = Some(since);
+                    applied.settings = Some(mesh);
+                    applied.plan = plan;
+                });
                 Ok(())
             }
             Err(e) => {
@@ -344,6 +401,37 @@ impl CoreManager {
                 compiler.record_rejected(&e);
                 Err(PushError::Failed(e))
             }
+        }
+    }
+
+    /// 断开经过组网节点的连接。每次重载内核都会新建节点，旧的要等没有连接用它了才退出；
+    /// 它不退，就和新节点抢同一个虚拟 IP，其他设备的回包会发错地方（一个 SSH 或 UDP 会话就能让组网一直不通）。
+    async fn close_mesh_connections(&self, nodes: &[String]) {
+        let Ok(ep) = self.ctx.platform().endpoint().await else {
+            return;
+        };
+        let items = match api::controller_client() {
+            Ok(client) => api::connections(&client, &ep).await,
+            Err(e) => Err(e),
+        };
+        let items = match items {
+            Ok(items) => items,
+            Err(e) => {
+                tracing::debug!(error = %e, "断开组网连接失败");
+                return;
+            }
+        };
+        let mut count = 0;
+        for c in &items {
+            // 单条失败多半是它恰好自己结束了
+            if c.chains.iter().any(|name| nodes.contains(name))
+                && api::close_connection(&ep, &c.id).await.is_ok()
+            {
+                count += 1;
+            }
+        }
+        if count > 0 {
+            tracing::info!(count, "重载前后断开了经过组网的连接");
         }
     }
 
@@ -492,6 +580,7 @@ impl CoreManager {
             if matches!(inner.core, CoreState::Stopped | CoreState::Faulted { .. }) {
                 ensure_port_free(&inner.settings).await?;
             }
+            inner.mesh_guard = None;
             let detected = self
                 .detect_outbound_interface(inner.settings.tun && self.tun_allowed())
                 .await;
@@ -501,6 +590,7 @@ impl CoreManager {
                 Err(PushError::Failed(e)) => return Err(e),
             }
             platform.restart_core().await?;
+            self.mesh_tx.send_modify(|applied| applied.generation += 1);
             inner.endpoint_pid = None;
         }
         self.tick().await;

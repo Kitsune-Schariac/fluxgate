@@ -24,6 +24,8 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 # sync：切换引擎在 tokio 任务里持有 Engine / AST，不开时它们内部是 Rc、不能跨任务
 rhai = { version = "1.27.0", features = ["sync"] }
 regex = "1.13.1"
+# 组网的本机监听每次启动换端口和密码
+getrandom.workspace = true
 # 检查更新：校验清单签名、安装包哈希、比较版本号
 minisign-verify = "0.3"
 sha2 = "0.10.9"

@@ -27,6 +27,7 @@ use crate::compiler::store as compiler_store;
 use crate::core::{CoreSettings, Mode, SETTINGS_KEY, SettingsPatch};
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::mesh::{self, MeshSettings};
 use crate::subscription::DEFAULT_USER_AGENT;
 use crate::subscription::fetch;
 use crate::subscription::parse::{self, Parsed};
@@ -116,6 +117,18 @@ struct Data {
     node_fronts: Vec<FrontEntry>,
     compiler_settings: CompilerSettings,
     core_settings: CoreSelection,
+    /// 没配过组网就不写。导入没有这一段的文件时不动本机的组网设置
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mesh: Option<MeshEntry>,
+}
+
+/// 可移植的组网设置。虚拟 IP 每台设备必须不同，不导出；密钥要带上，否则换设备还得重填。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MeshEntry {
+    server: String,
+    network_name: String,
+    network_secret: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -223,6 +236,7 @@ struct Prepared {
     fronts: Vec<(i64, String, Target)>,
     settings: CompilerSettings,
     core: CoreSelection,
+    mesh: Option<MeshEntry>,
 }
 
 struct PreparedSubscription {
@@ -294,6 +308,11 @@ pub async fn import(ctx: &Arc<Core>, text: &str) -> AppResult<ImportReport> {
 
     ctx.emit(SUBSCRIPTIONS_CHANGED, &());
     ctx.compiler().schedule();
+    if let Some(settings) =
+        ctx.with_db(|conn| db::get_setting::<MeshSettings>(conn, mesh::SETTINGS_KEY))?
+    {
+        ctx.mesh().use_settings(settings);
+    }
 
     let refresh_failed = refresh_remote(ctx).await;
 
@@ -413,6 +432,14 @@ fn export_text(conn: &Connection) -> AppResult<String> {
     portable.main_subscription_id = None;
     portable.outbound_interface = None;
 
+    let mesh = db::get_setting::<MeshSettings>(conn, mesh::SETTINGS_KEY)?
+        .filter(|mesh| !mesh.server.is_empty() || !mesh.network_name.is_empty())
+        .map(|mesh| MeshEntry {
+            server: mesh.server,
+            network_name: mesh.network_name,
+            network_secret: mesh.network_secret,
+        });
+
     let file = ConfigFile {
         format: FORMAT.to_owned(),
         version: FORMAT_VERSION,
@@ -429,6 +456,7 @@ fn export_text(conn: &Connection) -> AppResult<String> {
                 allow_lan: core.allow_lan,
                 mixed_port: core.mixed_port,
             },
+            mesh,
         },
     };
     serde_json::to_string_pretty(&file).map_err(|e| AppError::Internal(e.to_string()))
@@ -588,6 +616,7 @@ async fn prepare(file: ConfigFile) -> AppResult<Prepared> {
         node_fronts,
         compiler_settings,
         core_settings,
+        mut mesh,
     } = file.data;
 
     let mut main_count = 0;
@@ -744,6 +773,20 @@ async fn prepare(file: ConfigFile) -> AppResult<Prepared> {
     settings.outbound_interface = None;
     let settings = model::validate_settings(&settings).map_err(AppError::Transfer)?;
 
+    if let Some(entry) = &mut mesh {
+        let checked = MeshSettings {
+            server: entry.server.clone(),
+            network_name: entry.network_name.clone(),
+            network_secret: entry.network_secret.clone(),
+            ..MeshSettings::default()
+        }
+        .normalized()
+        .map_err(|e| AppError::Transfer(format!("配置文件已损坏：{e}")))?;
+        entry.server = checked.server;
+        entry.network_name = checked.network_name;
+        entry.network_secret = checked.network_secret;
+    }
+
     Ok(Prepared {
         subscriptions: prepared_subs,
         rules,
@@ -751,6 +794,7 @@ async fn prepare(file: ConfigFile) -> AppResult<Prepared> {
         fronts,
         settings,
         core: core_settings,
+        mesh,
     })
 }
 
@@ -866,6 +910,17 @@ fn apply_import(
     settings.main_subscription_id = main_id;
     settings.outbound_interface = outbound_interface;
     compiler_store::save_settings(tx, &settings)?;
+
+    if let Some(entry) = &prepared.mesh {
+        // 开关、访问权限和虚拟 IP 都是这台设备自己的选择，只换网络信息
+        let mut mesh = db::get_setting::<MeshSettings>(tx, mesh::SETTINGS_KEY)?.unwrap_or_default();
+        mesh.server = entry.server.clone();
+        mesh.network_name = entry.network_name.clone();
+        mesh.network_secret = entry.network_secret.clone();
+        // 网络信息不全就开不了，留着「开」会让配置每次都注入失败
+        mesh.enabled = mesh.enabled && mesh.normalized().is_ok();
+        db::set_setting(tx, mesh::SETTINGS_KEY, &mesh)?;
+    }
 
     // 本地订阅的节点已经在库里：全部是本地订阅时 reattach 的前置条件就满足，这里能立刻接上；
     // 还有远程订阅没加载时会自己跳过，等它们全部到齐再一次性接
@@ -1847,6 +1902,70 @@ mod tests {
         assert!(text.contains("DOMAIN-SUFFIX"));
         assert!(text.contains("手选"));
         assert!(text.contains("nodeFronts"));
+    }
+
+    fn mesh(conn: &Connection) -> MeshSettings {
+        db::get_setting(conn, mesh::SETTINGS_KEY)
+            .expect("read")
+            .unwrap_or_default()
+    }
+
+    fn mesh_settings(server: &str, ip: &str) -> MeshSettings {
+        MeshSettings {
+            enabled: true,
+            server: server.into(),
+            network_name: "home".into(),
+            network_secret: "test-secret".into(),
+            virtual_ip: ip.into(),
+            allow_access: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn mesh_moves_the_network_but_not_this_device() {
+        let source = conn();
+        let sent = mesh_settings("tcp://new.example:1", "10.144.77.2/24");
+        db::set_setting(&source, mesh::SETTINGS_KEY, &sent).expect("save");
+        let text = export_text(&source).expect("export");
+        assert!(!text.contains("10.144.77.2"), "虚拟 IP 不能进文件");
+
+        // 没配过组网的设备：带上网络信息，但不会自己打开
+        let mut fresh = conn();
+        import_into(&mut fresh, &text).await;
+        let got = mesh(&fresh);
+        assert_eq!(got.server, "tcp://new.example:1");
+        assert_eq!(got.network_secret, "test-secret");
+        assert!(!got.enabled && !got.allow_access && got.virtual_ip.is_empty());
+
+        // 已经在用的设备：开关、访问权限和虚拟 IP 保持自己的
+        let mut used = conn();
+        let own = MeshSettings {
+            allow_access: false,
+            ..mesh_settings("tcp://old.example:1", "10.144.77.3/24")
+        };
+        db::set_setting(&used, mesh::SETTINGS_KEY, &own).expect("save");
+        import_into(&mut used, &text).await;
+        let got = mesh(&used);
+        assert_eq!(got.server, "tcp://new.example:1");
+        assert_eq!(got.virtual_ip, "10.144.77.3/24");
+        assert!(got.enabled && !got.allow_access);
+    }
+
+    #[tokio::test]
+    async fn files_without_mesh_leave_it_alone_and_bad_ones_are_rejected() {
+        let text = export_text(&conn()).expect("export");
+        assert!(!text.contains("\"mesh\""));
+        let mut target = conn();
+        let own = mesh_settings("tcp://old.example:1", "10.144.77.3/24");
+        db::set_setting(&target, mesh::SETTINGS_KEY, &own).expect("save");
+        import_into(&mut target, &text).await;
+        assert_eq!(mesh(&target), own);
+
+        let bad = export_text(&target)
+            .expect("export")
+            .replace("tcp://old.example:1", "udp://old.example:1");
+        assert!(try_import(&mut target, &bad).await.is_err());
+        assert_eq!(mesh(&target), own);
     }
 
     #[tokio::test]

@@ -23,7 +23,8 @@ const FORBIDDEN_TOP_LEVEL_KEYS: &[&str] = &[
 ];
 
 /// 值为文件路径的键（出现在树的任意位置都要检查；节点传输层参数里的 URL 路径除外，见 `check_proxy`）。
-const PATH_KEYS: &[&str] = &["path"];
+/// `state-dir` 是 easytier / tailscale 节点存身份的目录，内核会往里写文件。
+const PATH_KEYS: &[&str] = &["path", "state-dir"];
 /// 值可能是路径、也可能是内嵌 PEM 内容的键。`ca` 是 hysteria 节点的自定义 CA 文件（内嵌内容用 `ca-str`）。
 const CERT_KEYS: &[&str] = &["certificate", "private-key", "ech-key", "ca"];
 
@@ -39,6 +40,9 @@ pub struct Policy {
     /// Android 上本机任何应用都能连 127.0.0.1 的 mixed-port，必须加鉴权（父任务 design §4、V11）；
     /// 桌面没有这个暴露面，服务传 None，输出与加这个字段之前逐字节一致。
     pub proxy_auth: Option<String>,
+    /// 设了 `proxy_auth` 时仍然免密码的来源网段。组网和局域网共享同时开着时用，局域网用户的用法不变；
+    /// 空表示所有来源都要密码。
+    pub skip_auth_prefixes: Vec<String>,
     /// Android 上给连接归属反查用的本机 DNS 监听端口（`127.0.0.1:<port>`）。
     ///
     /// fake-ip 模式下应用连的是假 IP，`/connections` 里的 `destinationIP` 要么为空要么是真实地址，
@@ -91,6 +95,12 @@ pub fn sanitize(yaml: &str, policy: &Policy) -> Result<String, SanitizeError> {
         );
         // 机场可能自带 skip-auth-prefixes；对 Android 而言这等于把本机 mixed-port 对全机开放
         map.shift_remove("skip-auth-prefixes");
+        if !policy.skip_auth_prefixes.is_empty() {
+            map.insert(
+                "skip-auth-prefixes".into(),
+                policy.skip_auth_prefixes.clone().into(),
+            );
+        }
     }
 
     // 只改机场自己的 DNS，不凭空建一个：没有 dns 段或没开 enable 时内核根本不会监听，
@@ -226,9 +236,9 @@ fn check_entry(key: &str, child: &Value) -> Result<(), SanitizeError> {
     if let Value::String(s) = child {
         let is_path_key = PATH_KEYS.contains(&key);
         let is_cert_key = CERT_KEYS.contains(&key);
-        // 证书字段允许直接内嵌 PEM 内容
-        let inline_pem = is_cert_key && s.contains("-----BEGIN");
-        if (is_path_key || is_cert_key) && !inline_pem && !is_safe_relative_path(s) {
+        // 证书字段允许直接内嵌 PEM 内容；留空时内核不读文件，监听会自己生成随机证书
+        let no_file = is_cert_key && (s.is_empty() || s.contains("-----BEGIN"));
+        if (is_path_key || is_cert_key) && !no_file && !is_safe_relative_path(s) {
             return Err(SanitizeError::UnsafePath {
                 key: key.to_owned(),
                 value: s.clone(),
@@ -268,6 +278,7 @@ mod tests {
             secret: "s3cr3t".into(),
             force_tun_off: false,
             proxy_auth: None,
+            skip_auth_prefixes: Vec::new(),
             dns_listen: None,
         }
     }
@@ -377,6 +388,17 @@ tls:
     }
 
     #[test]
+    fn empty_certificates_mean_no_file_but_other_paths_still_need_one() {
+        // 组网的快速通道靠它让内核自己生成证书
+        let v = run("listeners:\n  - name: in\n    certificate: ''\n    private-key: ''\n");
+        assert_eq!(v["listeners"][0]["certificate"], "");
+        for key in PATH_KEYS {
+            let yaml = format!("listeners:\n  - name: in\n    {key}: ''\n");
+            assert!(sanitize(&yaml, &policy()).is_err(), "{key}");
+        }
+    }
+
+    #[test]
     fn rewrites_http_provider_paths_into_home() {
         let v = run(r#"
 rule-providers:
@@ -455,6 +477,7 @@ proxies:
     fn proxy_auth_adds_authentication_and_drops_skip_prefixes() {
         let p = Policy {
             proxy_auth: Some("fg1a2b3c4d:0123456789abcdef0123456789abcdef".into()),
+            skip_auth_prefixes: Vec::new(),
             ..policy()
         };
         let out = sanitize(
@@ -594,6 +617,45 @@ mixed-port: 7890
 ",
         );
         assert!(sanitize(&small, &policy()).is_ok());
+    }
+
+    #[test]
+    fn proxy_auth_exempts_only_the_prefixes_given_by_the_caller() {
+        let p = Policy {
+            proxy_auth: Some("u:p".into()),
+            skip_auth_prefixes: vec!["192.168.0.0/16".into()],
+            ..policy()
+        };
+        let v = run_with("skip-auth-prefixes: ['127.0.0.0/8', '0.0.0.0/0']\n", &p);
+        assert_eq!(
+            v["skip-auth-prefixes"],
+            serde_json::json!(["192.168.0.0/16"])
+        );
+    }
+
+    #[test]
+    fn easytier_state_dir_must_stay_inside_the_working_dir() {
+        let config = |dir: &str| {
+            format!("proxies:\n  - {{ name: m, type: easytier, state-dir: '{dir}' }}\n")
+        };
+        for bad in [
+            r"C:\Windows\Temp",
+            "/data/x",
+            "../out",
+            r"\\srv\share",
+            "~/x",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    sanitize(&config(bad), &policy()),
+                    Err(SanitizeError::UnsafePath { key, .. }) if key == "state-dir"
+                ),
+                "{bad}"
+            );
+        }
+        let ok = run(&config("easytier/fluxgate"));
+        assert_eq!(ok["proxies"][0]["state-dir"], "easytier/fluxgate");
     }
 
     #[test]

@@ -123,6 +123,7 @@ pub fn ensure_core() -> AppResult<Arc<Core>> {
     watch_mode(core.core());
     // 通知标题里的实时速率
     watch_rate(core.core());
+    watch_mesh_access(&core);
     let _ = CORE.set(Arc::clone(&core));
     Ok(core)
 }
@@ -310,6 +311,19 @@ pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnScreen(
     SCREEN_ON.send_replace(on != 0);
     if let Some(core) = CORE.get() {
         core.engine().set_screen(on != 0);
+        core.mesh().set_screen(on != 0);
+    }
+}
+
+/// `NativeBridge.nativeOnNetwork()`：手机换了底层网络（Wi-Fi ↔ 流量）。组网的旧连接已经没用了，尽快重连。
+#[allow(unsafe_code)] // 只为 `#[unsafe(no_mangle)]` 这个 unsafe 属性，函数体没有 unsafe
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fluxgate_app_NativeBridge_nativeOnNetwork(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    if let Some(core) = CORE.get() {
+        core.mesh().wake();
     }
 }
 
@@ -386,6 +400,32 @@ fn watch_rate(core: &Arc<CoreManager>) {
                 notify_rate(0, 0);
             }
             tokio::time::sleep(RATE_RECONNECT).await;
+        }
+    });
+}
+
+/// 组网允许被访问时要持唤醒锁：熄屏后系统会让 CPU 睡下去，别的设备就连不进来了。
+/// 只告诉服务需不需要，持有和释放都由服务按 VPN 是否在跑决定。
+fn watch_mesh_access(core: &Core) {
+    let mut rx = core.mesh().subscribe_settings();
+    runtime().spawn(async move {
+        loop {
+            let needed = {
+                let settings = rx.borrow_and_update();
+                settings.enabled && settings.allow_access
+            };
+            call_service(|env, class| {
+                env.call_static_method(
+                    class,
+                    "updateMeshAccess",
+                    "(Z)V",
+                    &[JValue::Bool(needed.into())],
+                )
+                .map(|_| ())
+            });
+            if rx.changed().await.is_err() {
+                break;
+            }
         }
     });
 }

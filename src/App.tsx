@@ -31,6 +31,7 @@ import { AndroidDebugPage } from './pages/AndroidDebugPage';
 import { ConnectionsPage } from './pages/ConnectionsPage';
 import { HomePage } from './pages/HomePage';
 import { LogsPage } from './pages/LogsPage';
+import { MeshPage } from './pages/MeshPage';
 import { PerAppPage } from './pages/PerAppPage';
 import { ProxyPage } from './pages/ProxyPage';
 import { RulesPage } from './pages/RulesPage';
@@ -235,6 +236,8 @@ function renderPage(item: NavItem, shared: Shared) {
       return <StatsPage />;
     case 'android-debug':
       return <AndroidDebugPage core={shared.core} />;
+    case 'mesh':
+      return <MeshPage core={shared.core} />;
     case 'per-app':
       return <PerAppPage onBeforeLeave={shared.onBeforeLeave} />;
   }
