@@ -3,6 +3,7 @@
 //! 内核的 EasyTier 节点是懒启动的，没人用就不连，也没有查询状态的接口。所以这里做两件事：
 //! 内核启动、重载、亮屏、换网之后主动碰它一下；订阅内核日志，从组网事件判断连没连上。
 
+mod devices;
 mod track;
 
 use std::collections::VecDeque;
@@ -23,6 +24,8 @@ use crate::error::{AppError, AppResult};
 use crate::{Core, runtime};
 
 use track::Tracker;
+
+pub(crate) use devices::known as known_devices;
 
 pub(crate) const SETTINGS_KEY: &str = "mesh.settings";
 const STATUS_EVENT: &str = "mesh-status";
@@ -151,6 +154,13 @@ impl Subnet {
     pub(crate) fn network(&self) -> Ipv4Addr {
         let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix));
         Ipv4Addr::from(u32::from(self.addr) & mask.unwrap_or(0))
+    }
+
+    pub(crate) fn contains(&self, ip: Ipv4Addr) -> bool {
+        self.overlaps(&Self {
+            addr: ip,
+            prefix: 32,
+        })
     }
 
     pub(crate) fn overlaps(&self, other: &Self) -> bool {
@@ -513,6 +523,14 @@ impl MeshManager {
         let Some(feed) = feed else {
             return;
         };
+
+        let watch = devices::watch(
+            Arc::clone(&self.ctx),
+            ep.clone(),
+            settings.clone(),
+            plan.clone(),
+        );
+        let _devices = Task(runtime().spawn(watch));
 
         let started = Instant::now();
         let mut tracker = Tracker::new(&plan.node, &settings.server, &settings.network_secret);

@@ -359,15 +359,28 @@ impl CoreManager {
         let yaml = compiled.yaml.clone();
         let outbound_interface = compiled.outbound_interface.clone();
         let plan = compiled.mesh.clone();
-        let old_node = match &self.mesh_tx.borrow().plan {
-            Some(Ok(plan)) => plan.node.clone(),
-            _ => NODE_NAME.to_owned(),
+        let (old_nodes, had_fast) = match &self.mesh_tx.borrow().plan {
+            Some(Ok(plan)) => {
+                let mut nodes = vec![plan.node.clone()];
+                nodes.extend(plan.devices.iter().map(|device| device.fast.clone()));
+                (nodes, !plan.devices.is_empty())
+            }
+            _ => (vec![NODE_NAME.to_owned()], false),
         };
         let since = tokio::time::Instant::now();
-        self.close_mesh_connections(&old_node).await;
+        self.close_mesh_connections(&old_nodes).await;
+        let again = had_fast.then(|| yaml.clone());
         let result = platform.apply_config(yaml).await;
         // 下发期间又连上来的也算在旧节点上
-        self.close_mesh_connections(&old_node).await;
+        self.close_mesh_connections(&old_nodes).await;
+        // 快速通道的会话还引用着旧的组网节点。内核每次重载只回收一轮：这轮收掉快速通道，
+        // 下一轮才轮到组网节点。不紧接着再来一次，新旧节点会抢同一个虚拟 IP 几十秒，组网全断
+        if let (Ok(()), Some(yaml)) = (&result, again) {
+            if let Err(e) = platform.apply_config(yaml).await {
+                tracing::warn!(error = %e, "回收旧的组网节点失败");
+            }
+            self.close_mesh_connections(&old_nodes).await;
+        }
         match result {
             Ok(()) => {
                 inner.last_tun_interface = outbound_interface.clone();
@@ -393,18 +406,32 @@ impl CoreManager {
 
     /// 断开经过组网节点的连接。每次重载内核都会新建节点，旧的要等没有连接用它了才退出；
     /// 它不退，就和新节点抢同一个虚拟 IP，其他设备的回包会发错地方（一个 SSH 或 UDP 会话就能让组网一直不通）。
-    async fn close_mesh_connections(&self, node: &str) {
+    async fn close_mesh_connections(&self, nodes: &[String]) {
         let Ok(ep) = self.ctx.platform().endpoint().await else {
             return;
         };
-        let closed = match api::controller_client() {
-            Ok(client) => api::close_connections_via(&client, &ep, node, node).await,
+        let items = match api::controller_client() {
+            Ok(client) => api::connections(&client, &ep).await,
             Err(e) => Err(e),
         };
-        match closed {
-            Ok(0) => {}
-            Ok(count) => tracing::info!(count, "重载前后断开了经过组网的连接"),
-            Err(e) => tracing::debug!(error = %e, "断开组网连接失败"),
+        let items = match items {
+            Ok(items) => items,
+            Err(e) => {
+                tracing::debug!(error = %e, "断开组网连接失败");
+                return;
+            }
+        };
+        let mut count = 0;
+        for c in &items {
+            // 单条失败多半是它恰好自己结束了
+            if c.chains.iter().any(|name| nodes.contains(name))
+                && api::close_connection(&ep, &c.id).await.is_ok()
+            {
+                count += 1;
+            }
+        }
+        if count > 0 {
+            tracing::info!(count, "重载前后断开了经过组网的连接");
         }
     }
 

@@ -28,7 +28,10 @@ pub use compile::{
     Compiled, GroupView, Issue, LocationKind, ProviderView, SmartGroupView, SmartPlan, TUN_DEVICE,
     TargetOs, fallback,
 };
-pub use mesh::{GUARD_NAME, MeshPlan, NODE_NAME, ProxyAuth, proxy_auth_for};
+pub use mesh::{
+    Device, FAST_HOSTNAME, FAST_NAME, FAST_PORT, GUARD_NAME, MeshPlan, NODE_NAME, ProxyAuth,
+    proxy_auth_for,
+};
 pub use model::{
     CompilerSettings, NodeFront, Rule, RuleInput, RuleType, Select, SmartGroup, SmartGroupInput,
     Target,
@@ -36,7 +39,7 @@ pub use model::{
 
 use crate::core::{CoreSettings, api};
 use crate::error::{AppError, AppResult};
-use crate::mesh::{Guard, MeshSettings};
+use crate::mesh::{Guard, MeshSettings, known_devices};
 use crate::subscription::store::{self as subscription_store, MainSubscription};
 use crate::{Core, runtime};
 
@@ -243,6 +246,7 @@ impl CompilerManager {
             let plan = mesh::inject(
                 &mut compiled.yaml,
                 settings,
+                &known_devices(&self.ctx, settings),
                 guard,
                 core.mode,
                 TargetOs::current(),

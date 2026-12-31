@@ -2,6 +2,7 @@
 //!
 //! 默认不跑，要先指定内核（文件名必须是 mihomo.exe，桌面靠进程名拦代理口）：
 //! `FLUXGATE_MIHOMO=<路径> cargo test -p fluxgate-core --test mesh_kernel -- --ignored --nocapture`
+//! 快速通道的端口是固定的，几个测试不能同时跑：逐个指定名字，或加 `--test-threads=1`。
 //! 只用本机随机端口，不开 TUN、不设系统代理。
 
 #![cfg(windows)]
@@ -16,6 +17,7 @@ use fluxgate_core::core::api::Endpoint;
 use fluxgate_core::core::{Backend, Mode, SettingsPatch};
 use fluxgate_core::error::AppResult;
 use fluxgate_core::mesh::{MeshSettings, MeshStatus};
+use fluxgate_core::stats::Dimension;
 use fluxgate_core::{Core, Platform, SysProxyOp, runtime, transfer};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -725,4 +727,418 @@ async fn stun() {
             assert!(asked.is_empty(), "名单外的服务器：{asked:?}");
         }
     }
+}
+
+const FAST_IP: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 3);
+const BROKEN_IP: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 4);
+const VISITOR_IP: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 5);
+
+/// 往返多加 100ms 的 TCP 中继，模拟远处的服务器。
+async fn far_away(target: u16) -> u16 {
+    async fn pipe(mut from: impl AsyncReadExt + Unpin, mut to: impl AsyncWriteExt + Unpin) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Instant, Vec<u8>)>();
+        let write = async {
+            while let Some((at, data)) = rx.recv().await {
+                tokio::time::sleep_until(at).await;
+                if to.write_all(&data).await.is_err() {
+                    return;
+                }
+            }
+        };
+        let read = async move {
+            let mut buf = vec![0; 65536];
+            while let Ok(n @ 1..) = from.read(&mut buf).await {
+                let _ = tx.send((
+                    Instant::now() + Duration::from_millis(50),
+                    buf[..n].to_vec(),
+                ));
+            }
+        };
+        tokio::join!(read, write);
+    }
+    let listener = TcpListener::bind("0.0.0.0:0").await.expect("relay");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let Ok(server) = TcpStream::connect(("127.0.0.1", target)).await else {
+                continue;
+            };
+            let _ = (client.set_nodelay(true), server.set_nodelay(true));
+            let ((cr, cw), (sr, sw)) = (client.into_split(), server.into_split());
+            tokio::spawn(pipe(cr, sw));
+            tokio::spawn(pipe(sr, cw));
+        }
+    });
+    port
+}
+
+/// 收到第一个字节后一直发数据的「本机服务」。
+async fn source_service() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("source");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                // 先收到要多少字节，0 是一直发
+                let size = s.read_u64().await.unwrap_or_default();
+                if size == 0 {
+                    while s.write_all(&[0; 16384]).await.is_ok() {}
+                } else {
+                    let _ = s.write_all(&vec![0; size as usize]).await;
+                    let _ = s.read(&mut [0; 1]).await;
+                }
+            });
+        }
+    });
+    port
+}
+
+/// 单条连接在几秒内下载了多少字节。
+async fn download(proxy: u16, target: SocketAddr, secs: u64) -> u64 {
+    let mut s = TcpStream::connect(("127.0.0.1", proxy))
+        .await
+        .expect("proxy");
+    socks_connect(&mut s, target).await.expect("socks");
+    s.write_u64(0).await.expect("go");
+    let (until, mut total, mut buf) = (
+        Instant::now() + Duration::from_secs(secs),
+        0,
+        vec![0; 65536],
+    );
+    while let Ok(Ok(n @ 1..)) = tokio::time::timeout_at(until, s.read(&mut buf)).await {
+        total += n as u64;
+    }
+    total
+}
+
+/// 下载正好 `size` 字节，然后让连接再开一会儿：连接列表一秒一份快照，马上断开的话最后一段进不了明细。
+async fn download_exact(proxy: u16, target: SocketAddr, size: u64) {
+    let mut s = TcpStream::connect(("127.0.0.1", proxy))
+        .await
+        .expect("proxy");
+    socks_connect(&mut s, target).await.expect("socks");
+    s.write_u64(size).await.expect("go");
+    let mut data = vec![0; size as usize];
+    timeout(Duration::from_secs(20), s.read_exact(&mut data))
+        .await
+        .expect("timeout")
+        .expect("read");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+}
+
+/// 组网里的另一台设备，手写配置，不经过编译器：两端约定的端口、主机名、密码在这里再写一遍，改了一边会测出来。
+fn device_config(ip: Ipv4Addr, listen: u16, mixed: u16, control: u16) -> Value {
+    json!({
+        "mixed-port": mixed,
+        "log-level": "debug",
+        "dns": {
+            "enable": true, "nameserver": ["127.0.0.1:1"],
+            "nameserver-policy": { "+.0.77.10.in-addr.arpa": "easytier://m" }
+        },
+        "proxies": [{
+            "name": "m", "type": "easytier", "network-name": "lab", "network-secret": "right",
+            "ipv4": format!("{ip}/24"), "peers": [format!("tcp://127.0.0.1:{listen}")],
+            "private-mode": true, "udp": true
+        }],
+        "rules": ["IP-CIDR,10.77.0.0/24,m,no-resolve", "MATCH,DIRECT"],
+        "external-controller": format!("127.0.0.1:{control}"),
+        "secret": "lab"
+    })
+}
+
+fn start_device(exe: &PathBuf, config: &Value) -> (Kernel, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(dir.path().join("config.json"), config.to_string()).expect("write");
+    (start_kernel(exe, dir.path()), dir)
+}
+
+async fn get(ep: &Endpoint, path: &str) -> Value {
+    let resp = client()
+        .get(format!("http://127.0.0.1:{}{path}", ep.port))
+        .bearer_auth(&ep.secret)
+        .send()
+        .await
+        .expect("api");
+    resp.json().await.expect("json")
+}
+
+/// 从 `ep` 这台设备反查组网里 `ip` 的主机名。
+async fn hostname(ep: &Endpoint, ip: Ipv4Addr) -> Option<String> {
+    let last = ip.octets()[3];
+    // 查过的结果内核会缓存一分钟，这里要看实时的
+    let flush = client()
+        .post(format!("http://127.0.0.1:{}/cache/dns/flush", ep.port))
+        .bearer_auth(&ep.secret)
+        .send()
+        .await
+        .expect("flush");
+    assert!(flush.status().is_success());
+    let path = format!("/dns/query?name={last}.0.77.10.in-addr.arpa&type=PTR");
+    let reply = get(ep, &path).await;
+    reply["Answer"][0]["data"].as_str().map(str::to_owned)
+}
+
+#[test]
+#[ignore = "要真实内核，见文件头"]
+fn fast_path() {
+    runtime().block_on(fast());
+}
+
+async fn fast() {
+    let exe = PathBuf::from(std::env::var("FLUXGATE_MIHOMO").expect("FLUXGATE_MIHOMO"));
+    let password = {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(b"fluxgate-mesh-fast-1\0lab\0right\0");
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let (service, source) = (echo_service().await, source_service().await);
+    let (listen, own) = (free_port(), free_port());
+    let far = far_away(listen).await;
+
+    let mut server = server_config(free_port(), listen);
+    server["dns"] = device_config(SERVER_IP, 1, 1, 1)["dns"].clone();
+    server["secret"] = json!("lab");
+    let server_ep = Endpoint {
+        port: free_port(),
+        secret: "lab".into(),
+    };
+    server["external-controller"] = json!(format!("127.0.0.1:{}", server_ep.port));
+    let server_mixed = u16::try_from(server["mixed-port"].as_u64().expect("port")).expect("u16");
+    let _server = start_device(&exe, &server);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tcp(server_mixed, (SERVER_IP, 9).into()).await;
+
+    // 一台有快速通道；一台报了主机名但监听没起来（端口被占）
+    let (fast_mixed, broken_mixed) = (free_port(), free_port());
+    let mut config = device_config(FAST_IP, listen, fast_mixed, free_port());
+    config["proxies"][0]["hostname"] = json!("fluxgate-1");
+    let broken = {
+        let mut c = config.clone();
+        c["mixed-port"] = json!(broken_mixed);
+        c["external-controller"] = json!(format!("127.0.0.1:{}", free_port()));
+        c["proxies"][0]["ipv4"] = json!(format!("{BROKEN_IP}/24"));
+        c
+    };
+    config["listeners"] = json!([
+        { "name": "f", "type": "hysteria2", "listen": "127.0.0.1", "port": 18202, "users": { "mesh": password },
+          "certificate": "", "private-key": "", "rule": "f" },
+        { "name": "t", "type": "http", "listen": "127.0.0.1", "port": 18202,
+          "users": [{ "username": "u", "password": "p" }], "rule": "t" }
+    ]);
+    config["sub-rules"] = json!({
+        "f": [format!("IP-CIDR,{FAST_IP}/32,m,no-resolve"), "MATCH,REJECT"], "t": ["MATCH,REJECT"]
+    });
+    let device = start_device(&exe, &config);
+    let _broken = start_device(&exe, &broken);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::join!(
+        tcp(fast_mixed, (SERVER_IP, 9).into()),
+        tcp(broken_mixed, (SERVER_IP, 9).into())
+    );
+
+    let (own_dir, data_dir) = (
+        tempfile::tempdir().expect("dir"),
+        tempfile::tempdir().expect("dir"),
+    );
+    let platform = Arc::new(TestPlatform {
+        exe: exe.clone(),
+        dir: own_dir.path().to_owned(),
+        source: Mutex::new(None),
+        kernel: Mutex::new(None),
+    });
+    let core = Core::start(
+        data_dir.path().to_owned(),
+        Arc::clone(&platform) as Arc<dyn Platform>,
+        None,
+    )
+    .expect("core");
+    let _stop = StopKernel(Arc::clone(&platform));
+    let lab = Lab { core };
+    let airport = json!({
+        "dns": { "enable": true, "nameserver": ["127.0.0.1:1"] },
+        "proxies": [{ "name": "节点", "type": "http", "server": "192.0.2.1", "port": 1 }],
+        "proxy-groups": [{ "name": "全部", "type": "select", "include-all": true }],
+        "rules": ["MATCH,DIRECT"]
+    });
+    let file = json!({
+        "format": "fluxgate-config", "version": 1,
+        "data": {
+            "subscriptions": [{ "name": "本地", "kind": "local", "main": true, "content": airport.to_string() }],
+            "coreSettings": { "mode": "rule", "allowLan": false, "mixedPort": own }
+        }
+    });
+    transfer::import(&lab.core, &file.to_string())
+        .await
+        .expect("import");
+
+    println!("自动找到设备，测通的切到快速通道，测不通的留在普通通道");
+    lab.save(|s| {
+        *s = MeshSettings {
+            enabled: true,
+            server: format!("tcp://{}:{far}", lan_ip()),
+            network_name: "lab".into(),
+            network_secret: "right".into(),
+            virtual_ip: format!("{OWN_IP}/24"),
+            allow_access: false,
+        }
+    })
+    .await;
+    lab.wait(30, |s| *s == MeshStatus::Connected).await;
+    let start = Instant::now();
+    let chosen = async |ip: Ipv4Addr| {
+        let ep = platform.current().expect("endpoint");
+        let group = format!("/proxies/FluxGate%E7%BB%84%E7%BD%91%E8%AE%BE%E5%A4%87%20{ip}");
+        get(&ep, &group).await["now"].as_str().map(str::to_owned)
+    };
+    let fast_node = format!("FluxGate组网加速 {FAST_IP}");
+    while chosen(FAST_IP).await.as_ref() != Some(&fast_node) {
+        assert!(
+            start.elapsed() < Duration::from_secs(40),
+            "没有切到快速通道"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    println!("  用时 {:.1}s", start.elapsed().as_secs_f32());
+    // 等测不通的那台也测完
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(chosen(BROKEN_IP).await.as_deref(), Some("FluxGate组网"));
+    assert_eq!(chosen(SERVER_IP).await, None, "没报主机名的不该有快速通道");
+    for ip in [FAST_IP, BROKEN_IP, SERVER_IP] {
+        assert!(tcp(own, (ip, service).into()).await, "TCP {ip}");
+    }
+    assert!(udp(own, None, (FAST_IP, service).into()).await, "UDP");
+
+    println!("单连接速度");
+    let slow = download(own, (BROKEN_IP, source).into(), 4).await;
+    let fast = download(own, (FAST_IP, source).into(), 4).await;
+    println!("  普通 {} KB/s，快速 {} KB/s", slow / 4096, fast / 4096);
+    assert!(fast >= slow * 5);
+
+    println!("同一份流量只统计一次");
+    let counted = async || {
+        let top = lab.core.stats().top(0, 1 << 40, Dimension::Node, 10).await;
+        let top = top.expect("top");
+        let items: u64 = top.items.iter().map(|i| i.download).sum();
+        (top.total.download, items)
+    };
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    for (ip, size) in [(BROKEN_IP, 400_000), (FAST_IP, 10_000_000)] {
+        let before = counted().await;
+        download_exact(own, (ip, source).into(), size).await;
+        let after = counted().await;
+        println!("  下载 {size}，统计 {before:?} → {after:?}");
+        for counted in [after.0 - before.0, after.1 - before.1] {
+            let ratio = counted as f64 / size as f64;
+            assert!((0.95..1.05).contains(&ratio), "{ratio}");
+        }
+    }
+
+    println!("被访问的一方：经快速通道能用本机的服务，借不了代理口，也去不了别处");
+    drop(device);
+    let (http, visitor) = (free_port(), free_port());
+    let mut airport = airport.clone();
+    airport["listeners"] =
+        json!([{ "name": "h", "type": "http", "listen": "127.0.0.1", "port": http }]);
+    let subs = lab.core.subscriptions().list().expect("subs");
+    lab.core
+        .subscriptions()
+        .replace_local(subs[0].id, airport.to_string())
+        .await
+        .expect("replace");
+    lab.save(|s| s.allow_access = true).await;
+    lab.wait(30, |s| *s == MeshStatus::Connected).await;
+    let visitor_ep = Endpoint {
+        port: free_port(),
+        secret: "lab".into(),
+    };
+    let mut config = device_config(VISITOR_IP, listen, visitor, visitor_ep.port);
+    config["proxies"]
+        .as_array_mut()
+        .expect("proxies")
+        .push(json!({
+            "name": "f", "type": "hysteria2", "server": OWN_IP, "port": 18202, "password": password,
+            "sni": "fluxgate", "skip-cert-verify": true, "alpn": ["h3"], "dialer-proxy": "m"
+        }));
+    // 全部 TCP 都强制走快速通道，测的才是它
+    config["rules"] = json!([
+        "NETWORK,TCP,f",
+        "IP-CIDR,10.77.0.0/24,m,no-resolve",
+        "MATCH,DIRECT"
+    ]);
+    let _visitor = start_device(&exe, &config);
+    let start = Instant::now();
+    while !tcp(visitor, (OWN_IP, service).into()).await {
+        assert!(start.elapsed() < Duration::from_secs(30), "连不上本机");
+    }
+    let local: SocketAddr = (Ipv4Addr::LOCALHOST, service).into();
+    for port in [own, http] {
+        assert!(!abuse_socks(visitor, port, local).await, "SOCKS {port}");
+        assert!(!abuse_http(visitor, port, local).await, "HTTP {port}");
+    }
+    // 服务器的中继口监听在局域网地址上，本机够得着
+    let elsewhere = SocketAddr::from((lan_ip(), far));
+    let reach = async |proxy: u16| {
+        within(async {
+            let mut s = TcpStream::connect(("127.0.0.1", proxy)).await?;
+            socks_connect(&mut s, elsewhere).await?;
+            // 被拒绝的连接会马上断开；中继接了就一直等着
+            let read = timeout(Duration::from_secs(2), s.read(&mut [0; 1])).await;
+            Ok(read.is_err())
+        })
+        .await
+    };
+    assert!(reach(own).await, "对照：本机自己到得了");
+    assert!(!reach(visitor).await, "快速通道只能到本机");
+
+    println!("对照：去掉拦截规则，代理口就能借用");
+    let source = platform
+        .source
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("source");
+    let mut open: Value = serde_json::from_str(&source).expect("json");
+    let rules = open["rules"].as_array_mut().expect("rules");
+    assert!(rules.remove(0).to_string().contains("PROCESS-NAME"));
+    // 直接下发，绕过了核心：和核心一样重载两次，旧的组网节点才会马上退出
+    for _ in 0..2 {
+        platform
+            .apply_config(open.to_string())
+            .await
+            .expect("apply");
+    }
+    let start = Instant::now();
+    while !abuse_socks(visitor, own, local).await {
+        assert!(start.elapsed() < Duration::from_secs(40), "对照不成立");
+    }
+    for _ in 0..2 {
+        let restored = platform.apply_config(source.clone()).await;
+        restored.expect("restore");
+    }
+
+    println!("关掉访问：监听没了，别的设备也查不到主机名");
+    let start = Instant::now();
+    while hostname(&visitor_ep, OWN_IP).await.as_deref() != Some("fluxgate-1.et.net.") {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "对照：开着时查得到"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    lab.save(|s| s.allow_access = false).await;
+    lab.wait(30, |s| *s == MeshStatus::Connected).await;
+    assert!(!tcp(visitor, (OWN_IP, service).into()).await);
+    let free = UdpSocket::bind(("127.0.0.1", 18202)).await;
+    assert!(free.is_ok(), "监听还在");
+    // 旧的路由信息要过一会儿才更新
+    let start = Instant::now();
+    while hostname(&server_ep, OWN_IP).await.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(90), "主机名还在");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    println!("  主机名 {:.0}s 后消失", start.elapsed().as_secs_f32());
+    assert!(hostname(&server_ep, BROKEN_IP).await.is_some(), "对照");
 }
